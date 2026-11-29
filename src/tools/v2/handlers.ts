@@ -20,6 +20,7 @@ import type { McpToolDefinition, ToolCallResponse } from '../types';
 import { V2_TOOL_CATALOG, type StrataToolName } from './catalog';
 import {
   buildEnvelopeResponse,
+  fitEnvelopeResponseToBudget,
   formatCodeSearchText,
   formatFileInspectionText,
   formatGraphQueryText,
@@ -47,6 +48,17 @@ function resolveRoot(args: Record<string, unknown>): string {
 
 function resolveFormat(args: Record<string, unknown>): 'text' | 'json' {
   return args.format === 'json' ? 'json' : 'text';
+}
+
+function resolveBudgetOptions(
+  args: Record<string, unknown>,
+  format: 'text' | 'json',
+  hasUiResource = false
+): { maxBytes?: number; includeStructured: boolean } {
+  const maxBytes = typeof args.max_bytes === 'number' ? args.max_bytes : undefined;
+  const includeStructured =
+    format === 'json' || Boolean(args.include_structured) || hasUiResource;
+  return { maxBytes, includeStructured };
 }
 
 const QUERY_KIND_MAP: Record<string, GraphQueryKind> = {
@@ -82,7 +94,12 @@ async function handleMapWorkspace(args: Record<string, unknown>): Promise<ToolCa
       limit: typeof args.limit === 'number' ? args.limit : undefined,
       cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
     });
-    return buildEnvelopeResponse(env, format, formatWorkspaceMapText);
+    return fitEnvelopeResponseToBudget(
+      env,
+      format,
+      formatWorkspaceMapText,
+      resolveBudgetOptions(args, format, true)
+    );
   } catch (err) {
     return formatToolError(err);
   }
@@ -136,7 +153,12 @@ async function handleQueryGraph(args: Record<string, unknown>): Promise<ToolCall
       limit: typeof args.limit === 'number' ? args.limit : undefined,
       cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
     });
-    return buildEnvelopeResponse(env, format, formatGraphQueryText);
+    return fitEnvelopeResponseToBudget(
+      env,
+      format,
+      formatGraphQueryText,
+      resolveBudgetOptions(args, format, false)
+    );
   } catch (err) {
     return formatToolError(err);
   }
@@ -182,7 +204,12 @@ async function handleSearchCode(args: Record<string, unknown>): Promise<ToolCall
       limit: typeof args.limit === 'number' ? args.limit : undefined,
       cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
     });
-    return buildEnvelopeResponse(env, format, formatCodeSearchText);
+    return fitEnvelopeResponseToBudget(
+      env,
+      format,
+      formatCodeSearchText,
+      resolveBudgetOptions(args, format, false)
+    );
   } catch (err) {
     return formatToolError(err);
   }
