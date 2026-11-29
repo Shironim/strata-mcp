@@ -2,9 +2,14 @@ import { extname } from 'node:path';
 import { parse as parseSfc } from '@vue/compiler-sfc';
 import { NodeTypes, parse as parseVueDom } from '@vue/compiler-dom';
 import { VirtualDocumentBuilder } from './virtual-doc';
+import {
+  extractVueTemplateFingerprints,
+  type TemplateSubtreeFingerprint,
+} from '../engine/v2/template-clones';
 import type {
   FrameworkPlugin,
   ProjectionOmission,
+  SfcBlockMetrics,
   Tier1FileFacts,
   Tier1TemplateComponentUsage,
   VirtualDocument,
@@ -16,7 +21,9 @@ const VUE_BUILTINS = new Set([
   'component',
   'transition',
   'transition-group',
+  'transitiongroup',
   'keep-alive',
+  'keepalive',
   'teleport',
   'suspense',
 ]);
@@ -49,8 +56,12 @@ function kebabToCamel(name: string): string {
 
 function isCustomVueComponent(tag: string): boolean {
   const lower = tag.toLowerCase();
-  if (VUE_BUILTINS.has(lower) || HTML_TAGS.has(lower)) return false;
-  return /^[A-Z]/.test(tag) || tag.includes('-');
+  if (VUE_BUILTINS.has(lower)) return false;
+  // PascalCase tags (e.g. <Button>, <Select>, <Dialog>, <Input>, <Table>, <Label>)
+  // are always Vue components, never native HTML elements.
+  if (/^[A-Z]/.test(tag)) return true;
+  if (HTML_TAGS.has(lower)) return false;
+  return tag.includes('-');
 }
 
 function safeJsxPropName(raw: string): string {
@@ -68,6 +79,13 @@ interface VueProjectionScan {
   componentUsages: Tier1TemplateComponentUsage[];
   slots: string[];
   omissions: ProjectionOmission[];
+  blockMetrics: SfcBlockMetrics;
+  templateFingerprints: TemplateSubtreeFingerprint[];
+}
+
+function blockLineCount(block: { loc: { start: { line: number }; end: { line: number } } } | null | undefined): number {
+  if (!block) return 0;
+  return Math.max(0, block.loc.end.line - block.loc.start.line + 1);
 }
 
 function projectVueSfc(
@@ -79,6 +97,7 @@ function projectVueSfc(
   const componentUsages: Tier1TemplateComponentUsage[] = [];
   const slots = new Set<string>();
   const omissions: ProjectionOmission[] = [];
+  let templateFingerprints: TemplateSubtreeFingerprint[] = [];
 
   const parsed = parseSfc(content, { filename: filePath, pad: false });
   for (const err of parsed.errors) {
@@ -325,6 +344,12 @@ function projectVueSfc(
       };
 
       visitNode(domAst);
+      if (blockLineCount(descriptor.template) >= 20) {
+        templateFingerprints = extractVueTemplateFingerprints(
+          domAst,
+          descriptor.template.loc.start.line
+        );
+      }
     } catch (err) {
       const om: ProjectionOmission = {
         code: 'PARSE_DIAGNOSTIC',
@@ -352,12 +377,23 @@ function projectVueSfc(
     builder.appendSynthetic('\nexport default {} as Record<string, any>;\n');
   }
 
+  const totalLines = content.length === 0 ? 0 : content.split('\n').length;
+  const blockMetrics: SfcBlockMetrics = {
+    totalLines,
+    scriptLines: blockLineCount(descriptor.script),
+    scriptSetupLines: blockLineCount(descriptor.scriptSetup),
+    templateLines: blockLineCount(descriptor.template),
+    styleLines: (descriptor.styles ?? []).reduce((sum, st) => sum + blockLineCount(st), 0),
+  };
+
   return {
     doc: builder.build(),
     scan: {
       componentUsages,
       slots: [...slots],
       omissions,
+      blockMetrics,
+      templateFingerprints,
     },
   };
 }
@@ -382,6 +418,8 @@ export const vuePlugin: FrameworkPlugin = {
       componentUsages: scan.componentUsages,
       slots: scan.slots,
       omissions: scan.omissions,
+      blockMetrics: scan.blockMetrics,
+      templateFingerprints: scan.templateFingerprints,
     };
   },
 };

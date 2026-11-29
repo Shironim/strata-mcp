@@ -75,6 +75,8 @@ export interface Tier1ExtractionResult {
   relPath: string;
   framework: string;
   contentHash: string;
+  lineCount: number;
+  templateLines: number;
   isPage: boolean;
   isLayout: boolean;
   renderBoundary: string;
@@ -1216,6 +1218,8 @@ export function extractTier1File(
     relPath,
     framework: facts.framework,
     contentHash,
+    lineCount: rawContent.length === 0 ? 0 : rawLineStarts.length,
+    templateLines: facts.blockMetrics?.templateLines ?? 0,
     isPage,
     isLayout,
     renderBoundary: facts.renderBoundary ?? 'universal',
@@ -1227,6 +1231,10 @@ export function extractTier1File(
       slots: facts.slots,
       emits: [...emitsSet],
       models: modelsList,
+      ...(facts.blockMetrics ? { blockMetrics: facts.blockMetrics } : {}),
+      ...(facts.templateFingerprints && facts.templateFingerprints.length > 0
+        ? { templateFingerprints: facts.templateFingerprints }
+        : {}),
       omissions: [...doc.omissions, ...facts.omissions],
     },
   };

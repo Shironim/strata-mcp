@@ -76,6 +76,14 @@ export interface Tier1TemplateComponentUsage {
   hasDynamicSpread: boolean;
 }
 
+export interface SfcBlockMetrics {
+  totalLines: number;
+  scriptLines: number;
+  scriptSetupLines: number;
+  templateLines: number;
+  styleLines: number;
+}
+
 export interface Tier1FileFacts {
   framework: FrontendFrameworkId;
   renderBoundary?: 'client' | 'server' | 'island' | 'universal' | 'unknown';
@@ -83,6 +91,8 @@ export interface Tier1FileFacts {
   componentUsages: Tier1TemplateComponentUsage[];
   slots: string[];
   omissions: ProjectionOmission[];
+  blockMetrics?: SfcBlockMetrics;
+  templateFingerprints?: unknown[];
   /** Optional pre-parsed TypeScript AST when doc.isIdentity is true, to avoid duplicate parsing. */
   sourceFile?: ts.SourceFile;
 }

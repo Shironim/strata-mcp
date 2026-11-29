@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { canonicalizePath } from '../path-resolver';
 
-export const SCHEMA_V3_VERSION = 4;
+export const SCHEMA_V3_VERSION = 5;
 
 export interface WarmDbOptions {
   /** Defaults to 'graph.db' (Schema v3). */
@@ -80,6 +80,8 @@ export function initSchemaV3(db: Database): void {
         content_hash       TEXT NOT NULL,
         is_page            INTEGER DEFAULT 0,
         is_layout          INTEGER DEFAULT 0,
+        line_count         INTEGER DEFAULT 0,
+        template_lines     INTEGER DEFAULT 0,
         render_boundary    TEXT,
         boundary_directive TEXT,
         contract_json      TEXT

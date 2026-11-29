@@ -1,9 +1,15 @@
 import { extname } from 'node:path';
 import { parse as parseSvelteCompiler } from 'svelte/compiler';
 import { VirtualDocumentBuilder } from './virtual-doc';
+import { lineStarts, positionFromLineStarts } from '../utils/source-position';
+import {
+  extractSvelteTemplateFingerprints,
+  type TemplateSubtreeFingerprint,
+} from '../engine/v2/template-clones';
 import type {
   FrameworkPlugin,
   ProjectionOmission,
+  SfcBlockMetrics,
   Tier1FileFacts,
   Tier1TemplateComponentUsage,
   VirtualDocument,
@@ -13,6 +19,21 @@ interface SvelteScanResult {
   componentUsages: Tier1TemplateComponentUsage[];
   slots: string[];
   omissions: ProjectionOmission[];
+  blockMetrics: SfcBlockMetrics;
+  templateFingerprints: TemplateSubtreeFingerprint[];
+}
+
+function svelteSpanLines(
+  starts: number[],
+  rawLen: number,
+  node: { start?: number; end?: number } | null | undefined
+): number {
+  if (!node || typeof node.start !== 'number' || typeof node.end !== 'number' || node.end <= node.start) {
+    return 0;
+  }
+  const s = Math.max(0, Math.min(node.start, rawLen));
+  const e = Math.max(s, Math.min(node.end - 1, rawLen));
+  return Math.max(1, positionFromLineStarts(starts, e).line - positionFromLineStarts(starts, s).line + 1);
 }
 
 function projectSvelteSfc(
@@ -43,7 +64,19 @@ function projectSvelteSfc(
     builder.addOmission(om);
     return {
       doc: builder.build(),
-      scan: { componentUsages, slots: [], omissions },
+      scan: {
+        componentUsages,
+        slots: [],
+        omissions,
+        blockMetrics: {
+          totalLines: content.length === 0 ? 0 : content.split('\n').length,
+          scriptLines: 0,
+          scriptSetupLines: 0,
+          templateLines: 0,
+          styleLines: 0,
+        },
+        templateFingerprints: [],
+      },
     };
   }
 
@@ -219,12 +252,32 @@ function projectSvelteSfc(
     builder.appendSynthetic('}\nvoid __strata_template__;\n');
   }
 
+  const totalLines = content.length === 0 ? 0 : content.split('\n').length;
+  const starts = lineStarts(content);
+  const scriptLines = svelteSpanLines(starts, content.length, ast.module);
+  const scriptSetupLines = svelteSpanLines(starts, content.length, ast.instance);
+  const styleLines = svelteSpanLines(starts, content.length, ast.css);
+  const templateLines = Math.max(0, totalLines - scriptLines - scriptSetupLines - styleLines);
+  const blockMetrics: SfcBlockMetrics = {
+    totalLines,
+    scriptLines,
+    scriptSetupLines,
+    templateLines,
+    styleLines,
+  };
+  const templateFingerprints =
+    templateLines >= 20 && ast.fragment
+      ? extractSvelteTemplateFingerprints(ast.fragment, content)
+      : [];
+
   return {
     doc: builder.build(),
     scan: {
       componentUsages,
       slots: [...slots],
       omissions,
+      blockMetrics,
+      templateFingerprints,
     },
   };
 }
@@ -249,6 +302,8 @@ export const sveltePlugin: FrameworkPlugin = {
       componentUsages: scan.componentUsages,
       slots: scan.slots,
       omissions: scan.omissions,
+      blockMetrics: scan.blockMetrics,
+      templateFingerprints: scan.templateFingerprints,
     };
   },
 };

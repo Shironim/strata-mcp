@@ -5,6 +5,7 @@ import { VirtualDocumentBuilder } from './virtual-doc';
 import type {
   FrameworkPlugin,
   ProjectionOmission,
+  SfcBlockMetrics,
   Tier1FileFacts,
   Tier1TemplateComponentUsage,
   VirtualDocument,
@@ -16,6 +17,14 @@ interface AstroScanResult {
   omissions: ProjectionOmission[];
   hasClientIsland: boolean;
   clientDirective?: string;
+  blockMetrics: SfcBlockMetrics;
+}
+
+function astroBlockLineCount(
+  block: { loc: { start: { line: number }; end: { line: number } } } | null | undefined
+): number {
+  if (!block) return 0;
+  return Math.max(0, block.loc.end.line - block.loc.start.line + 1);
 }
 
 function projectAstroFile(
@@ -184,6 +193,19 @@ function projectAstroFile(
     builder.appendSynthetic('}\nvoid __strata_template__;\n');
   }
 
+  const totalLines = content.length === 0 ? 0 : content.split('\n').length;
+  const scriptSetupLines = astroBlockLineCount(descriptor.frontmatter);
+  const scriptLines = (descriptor.scripts ?? []).reduce((sum, s) => sum + astroBlockLineCount(s), 0);
+  const styleLines = (descriptor.styles ?? []).reduce((sum, s) => sum + astroBlockLineCount(s), 0);
+  const templateLines = Math.max(0, astroBlockLineCount(descriptor.template) - scriptLines - styleLines);
+  const blockMetrics: SfcBlockMetrics = {
+    totalLines,
+    scriptLines,
+    scriptSetupLines,
+    templateLines,
+    styleLines,
+  };
+
   return {
     doc: builder.build(),
     scan: {
@@ -192,6 +214,7 @@ function projectAstroFile(
       omissions,
       hasClientIsland,
       clientDirective,
+      blockMetrics,
     },
   };
 }
@@ -217,6 +240,7 @@ export const astroPlugin: FrameworkPlugin = {
       componentUsages: scan.componentUsages,
       slots: scan.slots,
       omissions: scan.omissions,
+      blockMetrics: scan.blockMetrics,
     };
   },
 };

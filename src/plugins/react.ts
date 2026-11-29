@@ -1,9 +1,12 @@
 import { extname } from 'node:path';
 import ts from 'typescript';
 import { createIdentityVirtualDocument } from './virtual-doc';
+import { extractJsxTemplateFingerprints } from '../engine/v2/template-clones';
+import { computeJsxBlockMetrics } from '../engine/v2/template-outline';
 import type {
   FrameworkPlugin,
   ProjectionOmission,
+  SfcBlockMetrics,
   Tier1FileFacts,
   Tier1TemplateComponentUsage,
   VirtualDocument,
@@ -101,6 +104,14 @@ function extractReactTier1Facts(filePath: string, rawContent: string): Tier1File
     visit(sf);
   }
 
+  const blockMetrics: SfcBlockMetrics | undefined = isJsx
+    ? computeJsxBlockMetrics(sf, rawContent)
+    : undefined;
+  const templateFingerprints =
+    isJsx && (blockMetrics?.templateLines ?? 0) >= 20
+      ? extractJsxTemplateFingerprints(sf, rawContent)
+      : undefined;
+
   return {
     framework: isJsx ? 'react' : 'ts',
     renderBoundary,
@@ -108,6 +119,8 @@ function extractReactTier1Facts(filePath: string, rawContent: string): Tier1File
     componentUsages,
     slots: [],
     omissions,
+    ...(blockMetrics ? { blockMetrics } : {}),
+    ...(templateFingerprints && templateFingerprints.length > 0 ? { templateFingerprints } : {}),
     sourceFile: sf,
   };
 }

@@ -7,6 +7,7 @@ export interface ExtractionCandidateItem {
   relPath: string;
   componentName: string;
   lineCount: number;
+  templateLines: number;
   symbolCount: number;
   renderedComponentCount: number;
   dialogRenderCount: number;
@@ -148,13 +149,21 @@ const GENERIC_SYMBOL_NAMES = new Set([
   'isSubmitting', 'isOpen', 'isEditing', 'selectedId', 'activeTab',
 ]);
 
+export type ExtractionSortBy = 'score' | 'lines' | 'templateLines' | 'fanOut';
+
+export interface HealthSignalOptions {
+  excludeMatcher?: (relPath: string) => boolean;
+  sortBy?: ExtractionSortBy;
+}
+
 /**
  * Computes multi-signal component extraction candidates across all supported frameworks
  * (Vue, Nuxt, React, Next.js, Svelte, Astro) using only indexed SQLite data.
  */
 export function computeExtractionCandidates(
   db: Database,
-  packageKey?: string
+  packageKey?: string,
+  options?: HealthSignalOptions
 ): ExtractionCandidateItem[] {
   const compRows = db
     .query(
@@ -164,7 +173,8 @@ export function computeExtractionCandidates(
          f.path AS file_path,
          f.rel_path,
          s.name AS component_name,
-         (s.end_line - s.start_line + 1) AS line_count,
+         MAX(f.line_count, s.end_line - s.start_line + 1) AS line_count,
+         f.template_lines AS template_lines,
          (
            SELECT count(*) FROM symbols s2
            WHERE s2.file_id = f.id AND s2.kind NOT IN ('component', 'slot', 'prop')
@@ -178,7 +188,7 @@ export function computeExtractionCandidates(
        JOIN packages p ON p.id = s.package_id
        WHERE s.kind = 'component'
          AND (? IS NULL OR p.package_key = ?)
-       ORDER BY (s.end_line - s.start_line + 1) DESC, p.package_key ASC, f.rel_path ASC`
+       ORDER BY MAX(f.line_count, s.end_line - s.start_line + 1) DESC, p.package_key ASC, f.rel_path ASC`
     )
     .all(packageKey ?? null, packageKey ?? null) as Array<{
     package_key: string;
@@ -187,15 +197,17 @@ export function computeExtractionCandidates(
     rel_path: string;
     component_name: string;
     line_count: number;
+    template_lines: number;
     symbol_count: number;
     inline_http_count: number;
   }>;
 
   if (compRows.length === 0) return [];
 
+  // Query all render edges (not DISTINCT) so multiple inline overlays (e.g. 6 <Dialog> blocks) are counted accurately
   const renderRows = db
     .query(
-      `SELECT DISTINCT e.source_file_id AS file_id, e.target_name
+      `SELECT e.source_file_id AS file_id, e.target_name
        FROM symbol_edges e
        JOIN files f ON f.id = e.source_file_id
        JOIN packages p ON p.id = f.package_id
@@ -218,30 +230,57 @@ export function computeExtractionCandidates(
     list.push(r.target_name);
   }
 
+  const excludeMatcher = options?.excludeMatcher;
   const candidates: ExtractionCandidateItem[] = [];
 
   for (const row of compRows) {
+    if (excludeMatcher && excludeMatcher(row.rel_path)) continue;
+
     const rawRenders = rendersByFile.get(row.file_id) ?? [];
     const families = new Set<string>();
-    const overlayRoots = new Set<string>();
+    const overlayRootNames = new Set<string>();
+    let overlayInstanceCount = 0;
     for (const target of rawRenders) {
       families.add(collapseCompoundFamily(target));
       if (isOverlayRootComponent(target)) {
-        overlayRoots.add(target);
+        overlayRootNames.add(target);
+        overlayInstanceCount++;
       }
     }
 
     const renderedComponentCount = families.size;
-    const dialogRenderCount = overlayRoots.size;
+    const dialogRenderCount = overlayInstanceCount;
+    const templateLines = row.template_lines ?? 0;
     const reasons: string[] = [];
     let score = 0;
 
-    if (row.line_count > 500) {
+    if (row.line_count > 1000) {
+      score += 5;
+      reasons.push(`Monolithic component (${row.line_count} lines > 1000)`);
+    } else if (row.line_count > 700) {
+      score += 4;
+      reasons.push(`Very large component (${row.line_count} lines > 700)`);
+    } else if (row.line_count > 500) {
       score += 3;
       reasons.push(`Very large component (${row.line_count} lines > 500)`);
-    } else if (row.line_count > 300 && row.symbol_count >= 8) {
+    } else if (
+      row.line_count > 300 &&
+      (row.symbol_count >= 8 || (templateLines >= 300 && (renderedComponentCount >= 3 || dialogRenderCount >= 1)))
+    ) {
       score += 2;
-      reasons.push(`Large component with substantial logic (${row.line_count} lines, ${row.symbol_count} local symbols)`);
+      reasons.push(
+        row.symbol_count >= 8
+          ? `Large component with substantial logic (${row.line_count} lines, ${row.symbol_count} local symbols)`
+          : `Large interactive template component (${row.line_count} lines, ${templateLines} template lines)`
+      );
+    }
+
+    if (templateLines >= 600 && (renderedComponentCount >= 2 || dialogRenderCount >= 1 || row.symbol_count >= 4)) {
+      score += 3;
+      reasons.push(`Massive template block (${templateLines} lines) — candidate for child component extraction`);
+    } else if (templateLines >= 350 && (renderedComponentCount >= 3 || dialogRenderCount >= 1)) {
+      score += 2;
+      reasons.push(`Large template block (${templateLines} lines) — candidate for child component extraction`);
     }
 
     if (row.symbol_count >= 15) {
@@ -261,7 +300,9 @@ export function computeExtractionCandidates(
 
     if (dialogRenderCount >= 3) {
       score += 2;
-      reasons.push(`Renders ${dialogRenderCount} distinct overlay/dialog components inline (${[...overlayRoots].slice(0, 4).join(', ')})`);
+      reasons.push(
+        `Renders ${dialogRenderCount} inline overlay/dialog instances (${[...overlayRootNames].slice(0, 4).join(', ')})`
+      );
     }
 
     if (score < 2) continue;
@@ -272,6 +313,7 @@ export function computeExtractionCandidates(
       relPath: row.rel_path,
       componentName: row.component_name,
       lineCount: row.line_count,
+      templateLines,
       symbolCount: row.symbol_count,
       renderedComponentCount,
       dialogRenderCount,
@@ -282,15 +324,27 @@ export function computeExtractionCandidates(
     });
   }
 
-  return candidates
-    .sort(
-      (a, b) =>
-        b.score - a.score ||
-        b.lineCount - a.lineCount ||
-        b.symbolCount - a.symbolCount ||
-        a.relPath.localeCompare(b.relPath)
-    )
-    .slice(0, 25);
+  const sortBy = options?.sortBy ?? 'score';
+  const compare = (a: ExtractionCandidateItem, b: ExtractionCandidateItem): number => {
+    if (sortBy === 'lines') {
+      return b.lineCount - a.lineCount || b.score - a.score || a.relPath.localeCompare(b.relPath);
+    }
+    if (sortBy === 'templateLines') {
+      return b.templateLines - a.templateLines || b.lineCount - a.lineCount || a.relPath.localeCompare(b.relPath);
+    }
+    if (sortBy === 'fanOut') {
+      return b.renderedComponentCount - a.renderedComponentCount || b.score - a.score || a.relPath.localeCompare(b.relPath);
+    }
+    return (
+      b.score - a.score ||
+      b.lineCount - a.lineCount ||
+      b.templateLines - a.templateLines ||
+      b.symbolCount - a.symbolCount ||
+      a.relPath.localeCompare(b.relPath)
+    );
+  };
+
+  return candidates.sort(compare).slice(0, 25);
 }
 
 interface SymbolOccurrence {
@@ -309,7 +363,8 @@ interface SymbolOccurrence {
  */
 export function computeDuplicateCandidates(
   db: Database,
-  packageKey?: string
+  packageKey?: string,
+  options?: Pick<HealthSignalOptions, 'excludeMatcher'>
 ): DuplicateCandidateItem[] {
   const pkgCounts = db
     .query(
@@ -359,10 +414,12 @@ export function computeDuplicateCandidates(
 
   if (symRows.length === 0) return [];
 
+  const excludeMatcher = options?.excludeMatcher;
   // Group by (packageKey, symbolKind, symbolName), deduplicating multiple declarations in the same file
   const byPkgKindName = new Map<string, Map<number, SymbolOccurrence>>();
   for (const row of symRows) {
     if (GENERIC_SYMBOL_NAMES.has(row.symbol_name)) continue;
+    if (excludeMatcher && excludeMatcher(row.rel_path)) continue;
     const key = `${row.package_key}\0${row.symbol_kind}\0${row.symbol_name}`;
     let fileMap = byPkgKindName.get(key);
     if (!fileMap) {

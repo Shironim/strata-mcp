@@ -143,9 +143,9 @@ function persistSyncBatch(
   const upsertFileStmt = db.prepare(`
     INSERT INTO files(
       package_id, path, rel_path, framework, mtime, size, content_hash,
-      is_page, is_layout, render_boundary, boundary_directive, contract_json
+      is_page, is_layout, line_count, template_lines, render_boundary, boundary_directive, contract_json
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(path) DO UPDATE SET
       package_id = excluded.package_id,
       rel_path = excluded.rel_path,
@@ -155,6 +155,8 @@ function persistSyncBatch(
       content_hash = excluded.content_hash,
       is_page = excluded.is_page,
       is_layout = excluded.is_layout,
+      line_count = excluded.line_count,
+      template_lines = excluded.template_lines,
       render_boundary = excluded.render_boundary,
       boundary_directive = excluded.boundary_directive,
       contract_json = excluded.contract_json
@@ -194,6 +196,8 @@ function persistSyncBatch(
       r.contentHash,
       r.isPage ? 1 : 0,
       r.isLayout ? 1 : 0,
+      r.lineCount,
+      r.templateLines,
       r.renderBoundary,
       r.boundaryDirective ?? null,
       JSON.stringify(r.contractSummary)
