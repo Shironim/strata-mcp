@@ -1,5 +1,5 @@
 import type {
-  CodeSearchMatchItem,
+  CodeSearchResultData,
   ComponentTreeNodeItem,
   FileInspectionData,
   GraphQueryData,
@@ -187,34 +187,40 @@ export function fitEnvelopeResponseToBudget<T>(
         unusedComponents?: unknown[];
         extractionCandidates?: unknown[];
         duplicateCandidates?: unknown[];
+        templateClones?: unknown[];
       }
     | undefined;
   if (
     rawHealth &&
     ((Array.isArray(rawHealth.extractionCandidates) && rawHealth.extractionCandidates.length > 0) ||
-      (Array.isArray(rawHealth.duplicateCandidates) && rawHealth.duplicateCandidates.length > 0))
+      (Array.isArray(rawHealth.duplicateCandidates) && rawHealth.duplicateCandidates.length > 0) ||
+      (Array.isArray(rawHealth.templateClones) && rawHealth.templateClones.length > 0))
   ) {
     const extList = rawHealth.extractionCandidates ?? [];
     const dupList = rawHealth.duplicateCandidates ?? [];
+    const cloneList = rawHealth.templateClones ?? [];
     const unusedList = rawHealth.unusedComponents ?? [];
-    const healthCaps: Array<[number, number, number]> = [
-      [unusedList.length, 10, 8],
-      [unusedList.length, 6, 5],
-      [Math.min(unusedList.length, 25), 5, 4],
-      [Math.min(unusedList.length, 15), 4, 3],
-      [Math.min(unusedList.length, 8), 3, 2],
-      [Math.min(unusedList.length, 5), 2, 1],
-      [Math.min(unusedList.length, 2), 1, 1],
-      [Math.min(unusedList.length, 1), 1, 0],
-      [Math.min(unusedList.length, 1), 0, 0],
+    const healthCaps: Array<[number, number, number, number]> = [
+      [unusedList.length, 20, 15, 10],
+      [unusedList.length, 15, 10, 8],
+      [unusedList.length, 10, 8, 5],
+      [unusedList.length, 6, 5, 4],
+      [Math.min(unusedList.length, 25), 5, 4, 3],
+      [Math.min(unusedList.length, 15), 4, 3, 2],
+      [Math.min(unusedList.length, 8), 3, 2, 1],
+      [Math.min(unusedList.length, 5), 2, 1, 1],
+      [Math.min(unusedList.length, 2), 1, 1, 0],
+      [Math.min(unusedList.length, 1), 1, 0, 0],
+      [Math.min(unusedList.length, 1), 0, 0, 0],
     ];
     const baseOffset = env.pagination?.offset ?? 0;
     const totalUnused = env.pagination?.total ?? unusedList.length;
 
-    for (const [uCap, eCap, dCap] of healthCaps) {
+    for (const [uCap, eCap, dCap, cCap] of healthCaps) {
       const slicedUnused = unusedList.slice(0, uCap);
       const slicedExt = extList.slice(0, eCap);
       const slicedDup = dupList.slice(0, dCap);
+      const slicedClones = cloneList.slice(0, cCap);
       const nextOffset = baseOffset + slicedUnused.length;
       const hasMoreUnused = nextOffset < totalUnused;
       const nextCursor = hasMoreUnused ? encodeOffsetCursor(nextOffset) : null;
@@ -227,6 +233,7 @@ export function fitEnvelopeResponseToBudget<T>(
             unusedComponents: slicedUnused,
             extractionCandidates: slicedExt,
             duplicateCandidates: slicedDup,
+            ...(Array.isArray(rawHealth.templateClones) ? { templateClones: slicedClones } : {}),
           },
         } as T,
         ...(env.pagination
@@ -244,7 +251,7 @@ export function fitEnvelopeResponseToBudget<T>(
           ...env.diagnostics,
           {
             code: 'BUDGET_AUTO_PAGINATED',
-            message: `Health view trimmed to fit max_bytes=${budget} (unused=${slicedUnused.length}/${totalUnused}, extraction=${slicedExt.length}/${extList.length}, duplicates=${slicedDup.length}/${dupList.length}). Pass package filter or increase max_bytes for full results.`,
+            message: `Health view trimmed to fit max_bytes=${budget} (unused=${slicedUnused.length}/${totalUnused}, extraction=${slicedExt.length}/${extList.length}, duplicates=${slicedDup.length}/${dupList.length}${cloneList.length > 0 ? `, templateClones=${slicedClones.length}/${cloneList.length}` : ''}). Pass package filter or increase max_bytes for full results.`,
           },
         ],
       };
@@ -389,7 +396,14 @@ export function formatWorkspaceMapText(env: QueryEnvelope<WorkspaceMapData>): st
       const flags = [f.isPage ? 'page' : '', f.isLayout ? 'layout' : '', f.renderBoundary ?? '']
         .filter(Boolean)
         .join(',');
-      lines.push(`- [${f.packageKey}] ${f.relPath} (${f.framework}${flags ? `, ${flags}` : ''})`);
+      const metrics: string[] = [];
+      if (f.lineCount > 0) metrics.push(`${f.lineCount}L`);
+      if (f.templateLines > 0) metrics.push(`tpl=${f.templateLines}L`);
+      if (f.fanOut > 0) metrics.push(`fanOut=${f.fanOut}`);
+      const metricsPart = metrics.length > 0 ? ` [${metrics.join(', ')}]` : '';
+      lines.push(
+        `- [${f.packageKey}] ${f.relPath} (${f.framework}${flags ? `, ${flags}` : ''})${metricsPart}`
+      );
     }
   }
 
@@ -401,8 +415,9 @@ export function formatWorkspaceMapText(env: QueryEnvelope<WorkspaceMapData>): st
     if (data.health.extractionCandidates && data.health.extractionCandidates.length > 0) {
       lines.push(`EXTRACTION CANDIDATES (${data.health.extractionCandidates.length}):`);
       for (const e of data.health.extractionCandidates) {
+        const tplPart = e.templateLines > 0 ? `, tpl=${e.templateLines}L` : '';
         lines.push(
-          `- [${e.packageKey}] ${e.componentName} (${e.relPath}, ${e.lineCount} lines, score=${e.score}, ${e.severity}) — ${e.reasons.join('; ')}`
+          `- [${e.packageKey}] ${e.componentName} (${e.relPath}, ${e.lineCount} lines${tplPart}, score=${e.score}, ${e.severity}) — ${e.reasons.join('; ')}`
         );
       }
     }
@@ -418,6 +433,39 @@ export function formatWorkspaceMapText(env: QueryEnvelope<WorkspaceMapData>): st
         );
       }
     }
+    if (data.health.templateClones && data.health.templateClones.length > 0) {
+      lines.push(`TEMPLATE CLONE CLUSTERS (${data.health.templateClones.length}):`);
+      for (const c of data.health.templateClones) {
+        const sampleList = c.samples
+          .slice(0, 4)
+          .map((s) => `${s.relPath}:L${s.startLine}-${s.endLine}`)
+          .join(', ');
+        lines.push(
+          `- [${c.packageKey}] ${c.patternSummary} [${c.confidence}, sim=${c.similarity}, ${c.fileCount} files] — ${sampleList}`
+        );
+      }
+    }
+    if (data.health.diff) {
+      const diff = data.health.diff;
+      lines.push(`HEALTH DIFF (vs "${diff.label}" @ ${diff.baselineCapturedAt}):`);
+      lines.push(
+        `- Unused components: ${diff.unusedComponents.before} -> ${diff.unusedComponents.after} (resolved=${diff.unusedComponents.resolved.length}, new=${diff.unusedComponents.added.length})`
+      );
+      lines.push(
+        `- Extraction candidates: ${diff.extractionCandidates.before} -> ${diff.extractionCandidates.after} (resolved=${diff.extractionCandidates.resolved.length}, improved=${diff.extractionCandidates.improved.length}, new=${diff.extractionCandidates.added.length})`
+      );
+      for (const imp of diff.extractionCandidates.improved.slice(0, 5)) {
+        lines.push(
+          `  * improved ${imp.relPath}: ${imp.beforeLines}L (score=${imp.beforeScore}) -> ${imp.afterLines}L (score=${imp.afterScore})`
+        );
+      }
+      lines.push(
+        `- Duplicate candidates: ${diff.duplicateCandidates.before} -> ${diff.duplicateCandidates.after} (resolved=${diff.duplicateCandidates.resolved.length}, new=${diff.duplicateCandidates.added.length})`
+      );
+      lines.push(
+        `- Template clone clusters: ${diff.templateClones.before} -> ${diff.templateClones.after} (resolved=${diff.templateClones.resolvedCount}, new=${diff.templateClones.addedCount})`
+      );
+    }
   }
 
   appendEnvelopeFooter(lines, env);
@@ -430,6 +478,18 @@ export function formatFileInspectionText(env: QueryEnvelope<FileInspectionData>)
     `FILE: ${data.filePath}`,
     `PACKAGE: ${data.packageKey} | FRAMEWORK: ${data.framework} | BOUNDARY: ${data.renderBoundary}${data.boundaryDirective ? ` (${data.boundaryDirective})` : ''} | VERIFICATION: tier=${env.verification}`,
   ];
+
+  if (data.blockMetrics) {
+    const bm = data.blockMetrics;
+    const parts: string[] = [];
+    if (bm.scriptLines > 0) parts.push(`script=${bm.scriptLines}L`);
+    if (bm.scriptSetupLines > 0) parts.push(`scriptSetup=${bm.scriptSetupLines}L`);
+    if (bm.templateLines > 0) parts.push(`template=${bm.templateLines}L`);
+    if (bm.styleLines > 0) parts.push(`style=${bm.styleLines}L`);
+    lines.push(
+      `BLOCKS: total=${bm.totalLines}L${parts.length > 0 ? ` (${parts.join(', ')})` : ''}`
+    );
+  }
 
   if (data.contract) {
     lines.push(`PROPS (${data.contract.props.length}):`);
@@ -460,6 +520,17 @@ export function formatFileInspectionText(env: QueryEnvelope<FileInspectionData>)
       const exp = s.isExported ? 'export ' : '';
       lines.push(
         `- [${s.kind}] ${exp}${s.name} (L${s.startLine}-${s.endLine}) id=${s.symbolId} (${s.sourceRef})`
+      );
+    }
+  }
+
+  if (data.templateOutline && data.templateOutline.length > 0) {
+    lines.push(`TEMPLATE OUTLINE (${data.templateOutline.length}):`);
+    for (const item of data.templateOutline) {
+      const details = [item.condition, item.label].filter(Boolean).join(' ');
+      const detailPart = details ? ` ${details}` : '';
+      lines.push(
+        `- [${item.kind}] <${item.tag}>${detailPart} (L${item.startLine}-${item.endLine}, ${item.lineCount}L)`
       );
     }
   }
@@ -541,10 +612,22 @@ export function formatSourceSliceText(env: QueryEnvelope<SourceSliceData>): stri
   return lines.join('\n');
 }
 
-export function formatCodeSearchText(
-  env: QueryEnvelope<{ kind: string; matches: CodeSearchMatchItem[] }>
-): string {
+export function formatCodeSearchText(env: QueryEnvelope<CodeSearchResultData>): string {
   const { data } = env;
+  if (data.summary) {
+    const lines: string[] = [
+      `SEARCH (${data.kind}, aggregate): ${data.summary.totalHits} hit(s) across ${data.summary.totalFiles} file(s)`,
+      `SCOPE: ${env.scope} | VERIFICATION: tier=${env.verification}`,
+    ];
+    if (data.summary.topFiles.length > 0) {
+      lines.push(`TOP FILES (${data.summary.topFiles.length}):`);
+      for (const f of data.summary.topFiles) {
+        lines.push(`- [${f.packageKey}] ${f.relPath}: ${f.hits} hit(s)`);
+      }
+    }
+    appendEnvelopeFooter(lines, env);
+    return lines.join('\n');
+  }
   const lines: string[] = [
     `SEARCH (${data.kind}): ${data.matches.length} match(es)`,
     `SCOPE: ${env.scope} | VERIFICATION: tier=${env.verification}`,

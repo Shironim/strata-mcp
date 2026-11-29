@@ -69,6 +69,37 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
           type: 'string',
           description: 'Optional relative directory prefix filter for view="files".',
         },
+        sort_by: {
+          type: 'string',
+          enum: ['path', 'lines', 'template_lines', 'fan_out'],
+          description:
+            'Sort order for view="files" (default: "path") or extraction candidates in view="health" (default: "score"). Use "lines" or "template_lines" to surface monolithic SFCs immediately.',
+        },
+        exclude_glob: {
+          oneOf: [
+            { type: 'string' },
+            { type: 'array', items: { type: 'string' } },
+          ],
+          description:
+            'Optional glob pattern(s) to exclude relative paths in view="files" or view="health" (e.g. "app/components/ui/**" or ["**/ui/**", "**/*.test.ts"]).',
+        },
+        force_sync: {
+          type: 'boolean',
+          default: false,
+          description:
+            'When true, forces a deterministic full workspace/package re-index before running the query (recommended after large multi-file refactors).',
+        },
+        snapshot: {
+          type: 'string',
+          enum: ['save', 'diff', 'clear'],
+          description:
+            'For view="health": "save" stores a baseline snapshot in SQLite meta, "diff" compares current health against the saved baseline (resolved, improved, regressions), and "clear" removes it.',
+        },
+        snapshot_label: {
+          type: 'string',
+          default: 'baseline',
+          description: 'Optional snapshot label used with snapshot="save"|"diff"|"clear" (default: "baseline").',
+        },
         limit: {
           type: 'integer',
           minimum: 1,
@@ -115,9 +146,10 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
           type: 'array',
           items: {
             type: 'string',
-            enum: ['outline', 'contract', 'boundaries', 'imports'],
+            enum: ['outline', 'template_outline', 'contract', 'boundaries', 'imports'],
           },
-          description: 'Sections to include (default: ["outline", "contract", "boundaries"]).',
+          description:
+            'Sections to include (default: ["outline", "contract", "boundaries"]). "outline" automatically includes SFC template landmarks when present; pass ["template_outline"] for template structure only.',
         },
         resolve_types: {
           type: 'boolean',
@@ -319,6 +351,23 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
         path_prefix: {
           type: 'string',
           description: 'Optional relative directory prefix filter.',
+        },
+        case_sensitive: {
+          type: 'boolean',
+          default: false,
+          description:
+            'When true, enforces case-sensitive matching (useful to distinguish PascalCase Vue components like "<Button" from native HTML "<button").',
+        },
+        regex: {
+          type: 'boolean',
+          default: false,
+          description: 'When true (kind="text" only), interprets query as a JavaScript RegExp pattern.',
+        },
+        aggregate_only: {
+          type: 'boolean',
+          default: false,
+          description:
+            'When true, returns compact per-file hit counts ({ totalHits, totalFiles, topFiles }) instead of raw match lines.',
         },
         limit: {
           type: 'integer',

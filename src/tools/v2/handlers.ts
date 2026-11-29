@@ -7,8 +7,10 @@ import {
   type CodeSearchKind,
   type GraphDirection,
   type GraphQueryKind,
+  type HealthSnapshotAction,
   type InspectSection,
   type SourceBlockKind,
+  type WorkspaceMapSortBy,
   type WorkspaceMapView,
 } from '../../engine/v2';
 import {
@@ -82,24 +84,48 @@ const SEARCH_KIND_MAP: Record<string, CodeSearchKind> = {
   text: 'text',
 };
 
+const SORT_BY_MAP: Record<string, WorkspaceMapSortBy> = {
+  path: 'path',
+  lines: 'lines',
+  template_lines: 'templateLines',
+  templateLines: 'templateLines',
+  fan_out: 'fanOut',
+  fanOut: 'fanOut',
+};
+
+const DEFAULT_HEALTH_BUDGET_BYTES = 32 * 1024;
+
 async function handleMapWorkspace(args: Record<string, unknown>): Promise<ToolCallResponse> {
   try {
     const workspaceRoot = resolveRoot(args);
     const format = resolveFormat(args);
+    const view = (args.view as WorkspaceMapView | undefined) ?? 'overview';
+    const rawSortBy = typeof args.sort_by === 'string' ? args.sort_by : undefined;
+    const mappedSortBy = rawSortBy ? (SORT_BY_MAP[rawSortBy] ?? (rawSortBy as WorkspaceMapSortBy)) : undefined;
+    const excludeGlob =
+      typeof args.exclude_glob === 'string'
+        ? args.exclude_glob
+        : Array.isArray(args.exclude_glob)
+          ? (args.exclude_glob.filter((v): v is string => typeof v === 'string'))
+          : undefined;
     const env = await mapWorkspace({
       workspaceRoot,
-      view: (args.view as WorkspaceMapView | undefined) ?? 'overview',
+      view,
       packageKey: typeof args.package === 'string' ? args.package : undefined,
       pathPrefix: typeof args.path_prefix === 'string' ? args.path_prefix : undefined,
+      sortBy: mappedSortBy,
+      excludeGlob,
+      forceSync: typeof args.force_sync === 'boolean' ? args.force_sync : undefined,
+      snapshot: typeof args.snapshot === 'string' ? (args.snapshot as HealthSnapshotAction) : undefined,
+      snapshotLabel: typeof args.snapshot_label === 'string' ? args.snapshot_label : undefined,
       limit: typeof args.limit === 'number' ? args.limit : undefined,
       cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
     });
-    return fitEnvelopeResponseToBudget(
-      env,
-      format,
-      formatWorkspaceMapText,
-      resolveBudgetOptions(args, format, true)
-    );
+    const budgetOpts = resolveBudgetOptions(args, format, true);
+    if (view === 'health' && budgetOpts.maxBytes === undefined) {
+      budgetOpts.maxBytes = DEFAULT_HEALTH_BUDGET_BYTES;
+    }
+    return fitEnvelopeResponseToBudget(env, format, formatWorkspaceMapText, budgetOpts);
   } catch (err) {
     return formatToolError(err);
   }
@@ -201,6 +227,9 @@ async function handleSearchCode(args: Record<string, unknown>): Promise<ToolCall
       symbolKinds: Array.isArray(args.symbol_kinds) ? (args.symbol_kinds as string[]) : undefined,
       packageKey: typeof args.package === 'string' ? args.package : undefined,
       pathPrefix: typeof args.path_prefix === 'string' ? args.path_prefix : undefined,
+      caseSensitive: typeof args.case_sensitive === 'boolean' ? args.case_sensitive : undefined,
+      regex: typeof args.regex === 'boolean' ? args.regex : undefined,
+      aggregateOnly: typeof args.aggregate_only === 'boolean' ? args.aggregate_only : undefined,
       limit: typeof args.limit === 'number' ? args.limit : undefined,
       cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
     });
