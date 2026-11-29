@@ -16,9 +16,11 @@ import { defaultSemanticPool } from './semantic';
 import {
   formatSourceRef,
   resolvePathWithinWorkspace,
+  resolveScopedPathWithinWorkspace,
   shortHash,
   shortHashFromFull,
 } from './source-ref';
+import { resolveMonorepoScope } from './workspace-packages';
 
 export type GraphQueryKind =
   | 'definition'
@@ -117,6 +119,7 @@ function lineSnippet(raw: string, line1Based: number): string {
 function resolveTarget(
   db: Database,
   absRoot: string,
+  requestedRoot: string,
   target: GraphQueryTarget
 ): ResolvedTarget {
   if (target.symbolId) {
@@ -149,7 +152,7 @@ function resolveTarget(
   }
 
   if (target.file) {
-    const absFile = resolvePathWithinWorkspace(absRoot, target.file);
+    const absFile = resolveScopedPathWithinWorkspace(absRoot, requestedRoot, target.file);
     const fileRow = db
       .query(
         `SELECT f.id AS file_id, f.path AS file_path, p.package_key
@@ -441,7 +444,11 @@ export async function queryGraph(
     );
   }
 
-  const absRoot = canonicalizePath(request.workspaceRoot);
+  const monorepoScope = request.db
+    ? { workspaceRoot: canonicalizePath(request.workspaceRoot), requestedRoot: canonicalizePath(request.workspaceRoot) }
+    : resolveMonorepoScope(request.workspaceRoot);
+  const absRoot = monorepoScope.workspaceRoot;
+  const requestedRoot = monorepoScope.requestedRoot;
   const db = request.db ?? defaultWarmDbPool.get(absRoot, { dbFilename: request.dbFilename });
   if (!request.skipSync) {
     await defaultSyncCoordinator.ensureSynced(absRoot, { db });
@@ -498,8 +505,8 @@ export async function queryGraph(
         )
         .get(
           stateName,
-          request.target.file ? resolvePathWithinWorkspace(absRoot, request.target.file) : null,
-          request.target.file ? resolvePathWithinWorkspace(absRoot, request.target.file) : null
+          request.target.file ? resolveScopedPathWithinWorkspace(absRoot, requestedRoot, request.target.file) : null,
+          request.target.file ? resolveScopedPathWithinWorkspace(absRoot, requestedRoot, request.target.file) : null
         ) as { state_key: string } | null;
 
       if (aliasRow?.state_key) {
@@ -550,7 +557,7 @@ export async function queryGraph(
     };
   }
 
-  const resolved = resolveTarget(db, absRoot, request.target);
+  const resolved = resolveTarget(db, absRoot, requestedRoot, request.target);
 
   if (request.query === 'definition') {
     const defs = semanticPool.getDefinitionsAtOffset(absRoot, resolved.filePath, resolved.offset);

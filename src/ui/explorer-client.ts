@@ -122,8 +122,18 @@ function getWorkspaceState(root?: string): WorkspaceViewState {
   return ws;
 }
 
+function normalizeScopeRoot(scope?: string): string | undefined {
+  const trimmed = scope?.trim();
+  if (!trimmed) return undefined;
+  const stripped = trimmed
+    .replace(/\s+\(package:\s*[^)]+\)\s*$/, '')
+    .replace(/\s+\(\d+\s+candidate\s+package\(s\):[^)]*\)\s*$/, '')
+    .trim();
+  return stripped || undefined;
+}
+
 function registerWorkspace(root?: string): void {
-  const trimmed = root?.trim();
+  const trimmed = normalizeScopeRoot(root);
   if (!trimmed) return;
   if (!knownWorkspaces.includes(trimmed)) {
     knownWorkspaces.push(trimmed);

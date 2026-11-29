@@ -10,6 +10,7 @@ import { ValidationError } from './errors';
 import { defaultSyncCoordinator } from './sync-coordinator';
 import { defaultWarmDbPool } from './schema-v3';
 import { formatSourceRef, shortHash, shortHashFromFull } from './source-ref';
+import { resolveMonorepoScope } from './workspace-packages';
 
 export type CodeSearchKind = 'symbol' | 'componentUsage' | 'propUsage' | 'text';
 
@@ -69,15 +70,19 @@ export async function searchCode(
     );
   }
 
-  const absRoot = canonicalizePath(request.workspaceRoot);
+  const monorepoScope = request.db
+    ? { workspaceRoot: canonicalizePath(request.workspaceRoot), requestedRoot: canonicalizePath(request.workspaceRoot) }
+    : resolveMonorepoScope(request.workspaceRoot);
+  const absRoot = monorepoScope.workspaceRoot;
+  const effectivePackageKey = request.packageKey ?? monorepoScope.impliedPackageKey;
   const db = request.db ?? defaultWarmDbPool.get(absRoot, { dbFilename: request.dbFilename });
   if (!request.skipSync) {
-    await defaultSyncCoordinator.ensureSynced(absRoot, { db, packageKey: request.packageKey });
+    await defaultSyncCoordinator.ensureSynced(absRoot, { db, packageKey: effectivePackageKey });
   }
 
   const limit = request.limit ?? 30;
   const prefix = request.pathPrefix ? request.pathPrefix.replace(/\\/g, '/').replace(/^\/+/, '') : null;
-  const scope = request.packageKey ? `${absRoot} (package: ${request.packageKey})` : absRoot;
+  const scope = effectivePackageKey ? `${absRoot} (package: ${effectivePackageKey})` : absRoot;
 
   if (kind === 'symbol') {
     const ftsExpr = sanitizeFtsQuery(query);
@@ -95,7 +100,7 @@ export async function searchCode(
                AND (? IS NULL OR f.rel_path LIKE ? || '%')
              ORDER BY bm25(symbols_fts), p.package_key ASC, f.rel_path ASC`
           )
-          .all(ftsExpr, request.packageKey ?? null, request.packageKey ?? null, prefix, prefix) as Array<{
+          .all(ftsExpr, effectivePackageKey ?? null, effectivePackageKey ?? null, prefix, prefix) as Array<{
           symbol_uid: string;
           name: string;
           kind: string;
@@ -169,8 +174,8 @@ export async function searchCode(
             .all(
               query,
               pascalQuery,
-              request.packageKey ?? null,
-              request.packageKey ?? null,
+              effectivePackageKey ?? null,
+              effectivePackageKey ?? null,
               prefix,
               prefix
             ) as Array<{
@@ -197,7 +202,7 @@ export async function searchCode(
                  AND (? IS NULL OR f.rel_path LIKE ? || '%')
                ORDER BY p.package_key ASC, f.rel_path ASC, e.line_number ASC`
             )
-            .all(query, request.packageKey ?? null, request.packageKey ?? null, prefix, prefix) as Array<{
+            .all(query, effectivePackageKey ?? null, effectivePackageKey ?? null, prefix, prefix) as Array<{
             target_name: string;
             line_number: number;
             start_offset: number;
@@ -267,7 +272,7 @@ export async function searchCode(
          AND (? IS NULL OR f.rel_path LIKE ? || '%')
        ORDER BY p.package_key ASC, f.rel_path ASC`
     )
-    .all(request.packageKey ?? null, request.packageKey ?? null, prefix, prefix) as Array<{
+    .all(effectivePackageKey ?? null, effectivePackageKey ?? null, prefix, prefix) as Array<{
     file_path: string;
     rel_path: string;
     package_key: string;

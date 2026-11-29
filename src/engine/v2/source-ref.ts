@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { canonicalizePath } from '../path-resolver';
 import { ValidationError, WorkspaceBoundaryError } from './errors';
@@ -68,4 +69,23 @@ export function resolvePathWithinWorkspace(workspaceRoot: string, requestedPath:
     );
   }
   return candidate;
+}
+
+/**
+ * Resolves a file path when a monorepo sub-package root was requested:
+ * tries resolving relative paths against `requestedRoot` first when it differs from `workspaceRoot`,
+ * then enforces that the resulting path remains strictly inside `workspaceRoot`.
+ */
+export function resolveScopedPathWithinWorkspace(
+  workspaceRoot: string,
+  requestedRoot: string,
+  requestedPath: string
+): string {
+  if (!isAbsolute(requestedPath) && canonicalizePath(requestedRoot) !== canonicalizePath(workspaceRoot)) {
+    const subCandidate = canonicalizePath(resolve(requestedRoot, requestedPath));
+    if (existsSync(subCandidate)) {
+      return resolvePathWithinWorkspace(workspaceRoot, subCandidate);
+    }
+  }
+  return resolvePathWithinWorkspace(workspaceRoot, requestedPath);
 }

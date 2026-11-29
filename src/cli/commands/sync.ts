@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { StrataTelemetry } from '../../engine/telemetry';
-import { defaultWarmDbPool, syncWorkspaceV3 } from '../../engine/v2';
+import { defaultWarmDbPool, resolveMonorepoScope, syncWorkspaceV3 } from '../../engine/v2';
 import { STRATA_VERSION } from '../../version';
 import {
   classifySyncError,
@@ -17,13 +17,16 @@ export interface StrataSyncOptions {
 }
 
 export async function handleStrataSync(options: StrataSyncOptions = {}): Promise<void> {
-  const cwd = resolve(options.cwd ?? process.cwd());
+  const rawCwd = resolve(options.cwd ?? process.cwd());
+  const monorepoScope = resolveMonorepoScope(rawCwd);
+  const cwd = monorepoScope.workspaceRoot;
+  const effectivePackageKey = options.packageKey ?? monorepoScope.impliedPackageKey;
   const { cyan, green, dim, bold, redBold, yellowBold, reset } = CLI_ANSI;
 
   if (options.json) {
     try {
       const stats = await syncWorkspaceV3(cwd, {
-        packageKey: options.packageKey,
+        packageKey: effectivePackageKey,
         force: options.force,
       });
       const totalFiles = stats.added + stats.modified + stats.unchanged;
@@ -48,8 +51,8 @@ export async function handleStrataSync(options: StrataSyncOptions = {}): Promise
   console.log(`${cyan}│${reset}  ${dim}Workspace: ${cwd}${reset}`);
   console.log(`${cyan}│${reset}`);
 
-  const scopeLabel = options.packageKey
-    ? `Syncing package '${options.packageKey}'`
+  const scopeLabel = effectivePackageKey
+    ? `Syncing package '${effectivePackageKey}'`
     : options.force
       ? 'Force rebuilding workspace index'
       : 'Syncing workspace index';
@@ -59,7 +62,7 @@ export async function handleStrataSync(options: StrataSyncOptions = {}): Promise
 
   try {
     const stats = await syncWorkspaceV3(cwd, {
-      packageKey: options.packageKey,
+      packageKey: effectivePackageKey,
       force: options.force,
       onProgress,
     });
@@ -83,9 +86,9 @@ export async function handleStrataSync(options: StrataSyncOptions = {}): Promise
       console.log(
         `${cyan}│${reset}  ${green}✔${reset} Clean Git HEAD fast-path — index already up to date (${totalFiles.toLocaleString()} files, ${stats.symbolsIndexed.toLocaleString()} symbols, ${stats.edgesIndexed.toLocaleString()} edges, ${stats.packagesSynced} package(s)) in ${durationLabel}`
       );
-    } else if (options.packageKey && stats.packagesSynced === 0) {
+    } else if (effectivePackageKey && stats.packagesSynced === 0) {
       console.log(
-        `${cyan}│${reset}  ${yellowBold}!${reset} Package '${options.packageKey}' did not match any discovered workspace package (${durationLabel}).`
+        `${cyan}│${reset}  ${yellowBold}!${reset} Package '${effectivePackageKey}' did not match any discovered workspace package (${durationLabel}).`
       );
     } else {
       console.log(

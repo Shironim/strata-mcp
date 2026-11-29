@@ -2,8 +2,13 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, relative, resolve, dirname, extname } from 'node:path';
 import ts from 'typescript';
-import { canonicalizePath } from '../path-resolver';
+import { canonicalizePath, isBroadOrHomeDirectory } from '../path-resolver';
 import type { FrontendFrameworkId } from '../../plugins/types';
+
+export interface PathAliasSource {
+  baseUrl: string;
+  paths: Record<string, string[]>;
+}
 
 export interface WorkspacePackageInfo {
   packageKey: string;            // e.g. "apps/web", "packages/ui", "."
@@ -17,6 +22,16 @@ export interface WorkspacePackageInfo {
   workspaceDeps: string[];       // names of other workspace packages referenced
   aliasBaseUrl?: string;         // resolved tsconfig baseUrl (or pkg.rootPath)
   pathAliases?: Record<string, string[]>; // tsconfig/jsconfig compilerOptions.paths
+  pathAliasSources?: PathAliasSource[];   // ordered per-tsconfig alias tables (supports Nuxt 4 project references)
+}
+
+export interface ResolvedMonorepoScope {
+  /** Canonical workspace root owning the unified `.strata/graph.db` index. */
+  workspaceRoot: string;
+  /** Canonical directory originally requested by the caller. */
+  requestedRoot: string;
+  /** Package key (e.g. "apps/retail-pos") when requestedRoot is a sub-package of a parent monorepo. */
+  impliedPackageKey?: string;
 }
 
 function readJsonSafe(filePath: string): Record<string, any> | null {
@@ -217,39 +232,153 @@ function findPackageTsconfig(pkgRoot: string): string | null {
   return null;
 }
 
-function extractTsconfigAliases(
-  pkgRoot: string,
-  tsconfigPath: string | null
-): { aliasBaseUrl?: string; pathAliases?: Record<string, string[]> } {
-  if (!tsconfigPath || !existsSync(tsconfigPath)) return {};
+function readSingleTsconfigAliases(
+  tsconfigFile: string
+): {
+  source?: PathAliasSource;
+  baseUrl?: string;
+  references: string[];
+  rawText: string;
+} {
+  if (!existsSync(tsconfigFile)) {
+    return { references: [], rawText: '' };
+  }
+  const rawText = (() => {
+    try {
+      return readFileSync(tsconfigFile, 'utf8');
+    } catch {
+      return '';
+    }
+  })();
   try {
-    const readRes = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
-    if (readRes.error || !readRes.config) return {};
+    const readRes = ts.readConfigFile(tsconfigFile, ts.sys.readFile);
+    if (readRes.error || !readRes.config) {
+      return { references: [], rawText };
+    }
+    const configDir = dirname(tsconfigFile);
+    const references: string[] = [];
+    if (Array.isArray(readRes.config.references)) {
+      for (const ref of readRes.config.references) {
+        if (!ref || typeof ref !== 'object' || typeof ref.path !== 'string') continue;
+        const resolvedRef = resolve(configDir, ref.path);
+        const candidate = resolvedRef.endsWith('.json')
+          ? resolvedRef
+          : join(resolvedRef, 'tsconfig.json');
+        if (existsSync(candidate)) {
+          references.push(canonicalizePath(candidate));
+        }
+      }
+    }
+
     const parsed = ts.parseJsonConfigFileContent(
       readRes.config,
       ts.sys,
-      dirname(tsconfigPath),
+      configDir,
       undefined,
-      tsconfigPath
+      tsconfigFile
     );
     const paths = parsed.options.paths;
     const baseUrl = parsed.options.baseUrl
-      ? canonicalizePath(resolve(dirname(tsconfigPath), parsed.options.baseUrl))
-      : dirname(tsconfigPath);
+      ? canonicalizePath(resolve(configDir, parsed.options.baseUrl))
+      : canonicalizePath(configDir);
+
     if (!paths || Object.keys(paths).length === 0) {
-      return parsed.options.baseUrl ? { aliasBaseUrl: baseUrl } : {};
+      return {
+        baseUrl: parsed.options.baseUrl ? baseUrl : undefined,
+        references,
+        rawText,
+      };
     }
+
     const cleanPaths: Record<string, string[]> = {};
     for (const [k, v] of Object.entries(paths)) {
       if (Array.isArray(v)) cleanPaths[k] = v.filter((x): x is string => typeof x === 'string');
     }
     return {
-      aliasBaseUrl: baseUrl || pkgRoot,
-      pathAliases: cleanPaths,
+      source: { baseUrl, paths: cleanPaths },
+      baseUrl,
+      references,
+      rawText,
     };
   } catch {
-    return {};
+    return { references: [], rawText };
   }
+}
+
+function extractTsconfigAliases(
+  pkgRoot: string,
+  tsconfigPath: string | null,
+  framework: FrontendFrameworkId | 'unknown'
+): {
+  aliasBaseUrl?: string;
+  pathAliases?: Record<string, string[]>;
+  pathAliasSources?: PathAliasSource[];
+  extraManifestTexts: string[];
+} {
+  const candidateFiles: string[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (p: string | null) => {
+    if (!p) return;
+    const canon = canonicalizePath(p);
+    if (!seen.has(canon) && existsSync(canon)) {
+      seen.add(canon);
+      candidateFiles.push(canon);
+    }
+  };
+
+  addCandidate(tsconfigPath);
+
+  const sources: PathAliasSource[] = [];
+  const extraManifestTexts: string[] = [];
+  let primaryBaseUrl: string | undefined;
+
+  for (let i = 0; i < candidateFiles.length; i++) {
+    const file = candidateFiles[i]!;
+    const res = readSingleTsconfigAliases(file);
+    if (i > 0 && res.rawText) {
+      extraManifestTexts.push(res.rawText);
+    }
+    if (!primaryBaseUrl && res.baseUrl) {
+      primaryBaseUrl = res.baseUrl;
+    }
+    if (res.source) {
+      sources.push(res.source);
+    }
+    // Follow project references (e.g. Nuxt 4 tsconfig.json -> ./.nuxt/tsconfig.app.json)
+    for (const refPath of res.references) {
+      addCandidate(refPath);
+    }
+  }
+
+  // Fallback: inspect Nuxt generated tsconfig files even if root tsconfig.json omits references/extends
+  if (framework === 'nuxt' || existsSync(join(pkgRoot, '.nuxt'))) {
+    for (const nuxtCfg of [
+      join(pkgRoot, '.nuxt', 'tsconfig.app.json'),
+      join(pkgRoot, '.nuxt', 'tsconfig.json'),
+    ]) {
+      const canon = canonicalizePath(nuxtCfg);
+      if (seen.has(canon) || !existsSync(canon)) continue;
+      seen.add(canon);
+      const res = readSingleTsconfigAliases(canon);
+      if (res.rawText) extraManifestTexts.push(res.rawText);
+      if (!primaryBaseUrl && res.baseUrl) primaryBaseUrl = res.baseUrl;
+      if (res.source) sources.push(res.source);
+    }
+  }
+
+  if (sources.length === 0) {
+    return {
+      ...(primaryBaseUrl ? { aliasBaseUrl: primaryBaseUrl } : {}),
+      extraManifestTexts,
+    };
+  }
+
+  return {
+    aliasBaseUrl: sources[0]!.baseUrl || primaryBaseUrl || pkgRoot,
+    pathAliases: sources[0]!.paths,
+    pathAliasSources: sources,
+    extraManifestTexts,
+  };
 }
 
 function buildPackageInfo(workspaceRoot: string, pkgRoot: string): WorkspacePackageInfo {
@@ -263,15 +392,19 @@ function buildPackageInfo(workspaceRoot: string, pkgRoot: string): WorkspacePack
   const tsconfigPath = findPackageTsconfig(canonicalPkgRoot);
   const rawTsconfig = tsconfigPath && existsSync(tsconfigPath) ? readFileSync(tsconfigPath, 'utf8') : '';
 
-  const manifestHash = createHash('sha256')
-    .update(rawPkg)
-    .update('\0')
-    .update(rawTsconfig)
-    .digest('hex');
-
   const { framework, router } = detectPackageFrameworkAndRouter(canonicalPkgRoot, pkg);
   const exportsMap = extractExportsMap(pkg);
-  const { aliasBaseUrl, pathAliases } = extractTsconfigAliases(canonicalPkgRoot, tsconfigPath);
+  const { aliasBaseUrl, pathAliases, pathAliasSources, extraManifestTexts } =
+    extractTsconfigAliases(canonicalPkgRoot, tsconfigPath, framework);
+
+  const hash = createHash('sha256')
+    .update(rawPkg)
+    .update('\0')
+    .update(rawTsconfig);
+  for (const extra of extraManifestTexts) {
+    hash.update('\0').update(extra);
+  }
+  const manifestHash = hash.digest('hex');
 
   const allDeps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) };
   const workspaceDeps = Object.keys(allDeps);
@@ -288,6 +421,7 @@ function buildPackageInfo(workspaceRoot: string, pkgRoot: string): WorkspacePack
     workspaceDeps,
     ...(aliasBaseUrl ? { aliasBaseUrl } : {}),
     ...(pathAliases ? { pathAliases } : {}),
+    ...(pathAliasSources ? { pathAliasSources } : {}),
   };
 }
 
@@ -576,8 +710,62 @@ export function resolveRelativeModuleFile(
 }
 
 /**
- * SSOT alias resolver for tsconfig/jsconfig `compilerOptions.paths` and common bundler
- * prefixes (`@/...`, `~/...`) within a workspace package.
+ * Resolves a requested directory against any enclosing monorepo root (pnpm-workspace.yaml or
+ * package.json#workspaces). When `requestedRoot` matches a workspace package of an enclosing
+ * monorepo, returns the monorepo root as `workspaceRoot` (enabling a single unified `.strata/graph.db`)
+ * and sets `impliedPackageKey` (e.g. "apps/retail-pos") as a virtual sub-scope.
+ */
+export function resolveMonorepoScope(requestedRoot: string): ResolvedMonorepoScope {
+  const absRequested = canonicalizePath(requestedRoot);
+  if (!absRequested) {
+    return { workspaceRoot: absRequested, requestedRoot: absRequested };
+  }
+
+  let current = dirname(absRequested);
+  while (current && current !== dirname(current)) {
+    if (isBroadOrHomeDirectory(current)) break;
+
+    const patterns = new Set<string>([
+      ...parsePnpmWorkspacePatterns(current),
+      ...parsePackageJsonWorkspaces(current),
+    ]);
+
+    if (patterns.size > 0) {
+      for (const pattern of patterns) {
+        for (const pkgRoot of expandWorkspacePattern(current, pattern)) {
+          const canonPkgRoot = canonicalizePath(pkgRoot);
+          if (canonPkgRoot === absRequested) {
+            const rel = relative(current, canonPkgRoot).replace(/\\/g, '/');
+            return {
+              workspaceRoot: canonicalizePath(current),
+              requestedRoot: absRequested,
+              impliedPackageKey: rel || undefined,
+            };
+          }
+        }
+      }
+    }
+
+    // Do not walk past a git repository boundary
+    if (existsSync(join(current, '.git'))) {
+      break;
+    }
+
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+
+  return {
+    workspaceRoot: absRequested,
+    requestedRoot: absRequested,
+  };
+}
+
+/**
+ * SSOT alias resolver for tsconfig/jsconfig `compilerOptions.paths` (including Nuxt 4
+ * `.nuxt/tsconfig.app.json` project references) and common bundler/Nuxt prefixes
+ * (`@/...`, `~/...`, `@@/...`, `~~/...`, `#shared/...`) within a workspace package.
  * Handles extensionless imports, `.vue`/`.svelte`/`.astro`/`.ts`/`.tsx` targets, and `/index.*`.
  */
 export function resolvePackageAliasImport(
@@ -585,10 +773,16 @@ export function resolvePackageAliasImport(
   pkg: WorkspacePackageInfo,
   fileSet?: ReadonlySet<string>
 ): string | null {
-  const base = pkg.aliasBaseUrl ?? pkg.rootPath;
+  const aliasSources: PathAliasSource[] =
+    pkg.pathAliasSources && pkg.pathAliasSources.length > 0
+      ? pkg.pathAliasSources
+      : pkg.pathAliases
+        ? [{ baseUrl: pkg.aliasBaseUrl ?? pkg.rootPath, paths: pkg.pathAliases }]
+        : [];
 
-  if (pkg.pathAliases) {
-    for (const [pattern, targets] of Object.entries(pkg.pathAliases)) {
+  for (const source of aliasSources) {
+    const base = source.baseUrl || pkg.rootPath;
+    for (const [pattern, targets] of Object.entries(source.paths)) {
       if (pattern === specifier) {
         for (const t of targets) {
           const hit = tryResolveCandidateFile(resolve(base, t), fileSet);
@@ -610,10 +804,32 @@ export function resolvePackageAliasImport(
     }
   }
 
-  // Fallback for Vite/Webpack `@/` or `~/` aliases when tsconfig paths are absent or incomplete
+  // Fallback for Nuxt rootDir aliases (`@@/`, `~~/`)
+  if (specifier.startsWith('@@/') || specifier.startsWith('~~/')) {
+    const rest = specifier.slice(3);
+    const hit = tryResolveCandidateFile(resolve(pkg.rootPath, rest), fileSet);
+    if (hit) return hit;
+  }
+
+  // Fallback for SvelteKit `$lib/` alias when .svelte-kit/tsconfig.json has not been generated yet
+  if (specifier.startsWith('$lib/')) {
+    const rest = specifier.slice('$lib/'.length);
+    const hit = tryResolveCandidateFile(resolve(pkg.rootPath, 'src', 'lib', rest), fileSet);
+    if (hit) return hit;
+  }
+
+  // Fallback for Nuxt 4 `#shared/` alias
+  if (specifier.startsWith('#shared/')) {
+    const rest = specifier.slice('#shared/'.length);
+    const hit = tryResolveCandidateFile(resolve(pkg.rootPath, 'shared', rest), fileSet);
+    if (hit) return hit;
+  }
+
+  // Fallback for Nuxt 4 (`app/`), Vite/Webpack (`src/`), and Nuxt 3 / root-level `@/` or `~/` aliases
   if (specifier.startsWith('@/') || specifier.startsWith('~/')) {
     const rest = specifier.slice(2);
     const candidates = [
+      resolve(pkg.rootPath, 'app', rest),
       resolve(pkg.rootPath, 'src', rest),
       resolve(pkg.rootPath, rest),
     ];

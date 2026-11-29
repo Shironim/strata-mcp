@@ -13,8 +13,10 @@ import {
   formatSourceRef,
   parseSourceRef,
   resolvePathWithinWorkspace,
+  resolveScopedPathWithinWorkspace,
   shortHash,
 } from './source-ref';
+import { resolveMonorepoScope } from './workspace-packages';
 
 export type SourceBlockKind = 'script' | 'scriptSetup' | 'template' | 'style';
 
@@ -47,7 +49,10 @@ export interface SourceSliceData {
 export async function readSlice(
   request: ReadSliceRequest
 ): Promise<QueryEnvelope<SourceSliceData>> {
-  const absRoot = canonicalizePath(request.workspaceRoot);
+  const monorepoScope = request.db
+    ? { workspaceRoot: canonicalizePath(request.workspaceRoot), requestedRoot: canonicalizePath(request.workspaceRoot) }
+    : resolveMonorepoScope(request.workspaceRoot);
+  const absRoot = monorepoScope.workspaceRoot;
   const contextLines = Math.max(0, Math.min(20, Math.trunc(request.contextLines ?? 2)));
   const maxLines = Math.max(1, Math.min(400, Math.trunc(request.maxLines ?? 80)));
 
@@ -59,7 +64,7 @@ export async function readSlice(
 
   if (request.sourceRef) {
     const parsed = parseSourceRef(request.sourceRef);
-    targetFile = resolvePathWithinWorkspace(absRoot, parsed.filePath);
+    targetFile = resolveScopedPathWithinWorkspace(absRoot, monorepoScope.requestedRoot, parsed.filePath);
     startOffset = parsed.startOffset;
     endOffset = parsed.endOffset;
     expectedHashPrefix = parsed.hashPrefix;
@@ -88,7 +93,7 @@ export async function readSlice(
     startOffset = row.start_offset;
     endOffset = row.end_offset;
   } else if (request.path) {
-    targetFile = resolvePathWithinWorkspace(absRoot, request.path);
+    targetFile = resolveScopedPathWithinWorkspace(absRoot, monorepoScope.requestedRoot, request.path);
 
     if (request.symbol) {
       const db = request.db ?? defaultWarmDbPool.get(absRoot, { dbFilename: request.dbFilename });

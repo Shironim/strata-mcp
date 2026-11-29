@@ -27,7 +27,7 @@ import { AnalysisSupervisor } from './analysis-supervisor';
 import { STRATA_INSTRUCTIONS } from './instructions';
 import { STRATA_VERSION } from './version';
 import { StrataTelemetry, runWithTelemetryStage } from './engine/telemetry';
-import { defaultSyncCoordinator } from './engine/v2';
+import { defaultSyncCoordinator, resolveMonorepoScope } from './engine/v2';
 import { enforceResponseLimit } from './engine/context-budget';
 import {
   canonicalizePath,
@@ -273,12 +273,24 @@ export function createMcpServer(): Server {
         const durationMs = Math.round(performance.now() - startTime);
 
         if (!response?.isError) {
-          const resolvedRoot = explicitRoot ?? response?.projectRoot;
-          if (resolvedRoot) {
-            if (sessionId) rememberSessionRoot(sessionId, resolvedRoot);
-            else setLastKnownProjectRoot(resolvedRoot);
-            if (existsSync(join(resolvedRoot, '.strata', 'graph.db'))) {
-              defaultSyncCoordinator.startWatching(resolvedRoot);
+          const rawResolvedRoot = explicitRoot ?? response?.projectRoot;
+          if (rawResolvedRoot) {
+            const normalizedRoot = resolveMonorepoScope(rawResolvedRoot).workspaceRoot;
+            if (sessionId) {
+              rememberSessionRoot(sessionId, normalizedRoot);
+            } else {
+              const currentGlobal = getLastKnownProjectRoot();
+              const isSubdirOfCurrent =
+                Boolean(currentGlobal) &&
+                normalizedRoot !== currentGlobal &&
+                (normalizedRoot.startsWith(`${currentGlobal}/`) ||
+                  normalizedRoot.startsWith(`${currentGlobal}\\`));
+              if (!isSubdirOfCurrent) {
+                setLastKnownProjectRoot(normalizedRoot);
+              }
+            }
+            if (existsSync(join(normalizedRoot, '.strata', 'graph.db'))) {
+              defaultSyncCoordinator.startWatching(normalizedRoot);
             }
           }
         }

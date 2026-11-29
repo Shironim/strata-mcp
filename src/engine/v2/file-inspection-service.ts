@@ -16,9 +16,10 @@ import { defaultWarmDbPool } from './schema-v3';
 import { defaultSemanticPool, type SemanticPropInfo } from './semantic';
 import {
   formatSourceRef,
-  resolvePathWithinWorkspace,
+  resolveScopedPathWithinWorkspace,
   shortHashFromFull,
 } from './source-ref';
+import { resolveMonorepoScope } from './workspace-packages';
 
 export type InspectSection = 'outline' | 'contract' | 'boundaries' | 'imports';
 
@@ -128,8 +129,15 @@ function normalizeHttpUrl(rawUrl: string): string {
 export async function inspectFile(
   request: InspectFileRequest
 ): Promise<QueryEnvelope<FileInspectionData>> {
-  const absRoot = canonicalizePath(request.workspaceRoot);
-  const targetFile = resolvePathWithinWorkspace(absRoot, request.path);
+  const monorepoScope = request.db
+    ? { workspaceRoot: canonicalizePath(request.workspaceRoot), requestedRoot: canonicalizePath(request.workspaceRoot) }
+    : resolveMonorepoScope(request.workspaceRoot);
+  const absRoot = monorepoScope.workspaceRoot;
+  const targetFile = resolveScopedPathWithinWorkspace(
+    absRoot,
+    monorepoScope.requestedRoot,
+    request.path
+  );
   if (!existsSync(targetFile)) {
     throw new NotFoundError(`File not found: "${targetFile}"`);
   }
