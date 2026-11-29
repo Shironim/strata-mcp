@@ -7,6 +7,13 @@ import {
 import { ValidationError } from './errors';
 import { defaultSyncCoordinator } from './sync-coordinator';
 import { defaultWarmDbPool } from './schema-v3';
+import { resolveMonorepoScope } from './workspace-packages';
+import {
+  computeDuplicateCandidates,
+  computeExtractionCandidates,
+  type DuplicateCandidateItem,
+  type ExtractionCandidateItem,
+} from './health-signals';
 
 export type WorkspaceMapView = 'overview' | 'packages' | 'routes' | 'files' | 'health';
 
@@ -72,6 +79,8 @@ export interface WorkspaceMapData {
   health?: {
     unusedComponents: HealthCandidateItem[];
     unusedExports: HealthCandidateItem[];
+    extractionCandidates?: ExtractionCandidateItem[];
+    duplicateCandidates?: DuplicateCandidateItem[];
   };
   totals?: {
     packages: number;
@@ -97,18 +106,22 @@ export async function mapWorkspace(
     );
   }
 
-  const absRoot = canonicalizePath(request.workspaceRoot);
+  const monorepoScope = request.db
+    ? { workspaceRoot: canonicalizePath(request.workspaceRoot), requestedRoot: canonicalizePath(request.workspaceRoot) }
+    : resolveMonorepoScope(request.workspaceRoot);
+  const absRoot = monorepoScope.workspaceRoot;
+  const effectivePackageKey = request.packageKey ?? monorepoScope.impliedPackageKey;
   const db = request.db ?? defaultWarmDbPool.get(absRoot, { dbFilename: request.dbFilename });
 
   if (!request.skipSync) {
     await defaultSyncCoordinator.ensureSynced(absRoot, {
       db,
-      packageKey: request.packageKey,
+      packageKey: effectivePackageKey,
     });
   }
 
   const limit = request.limit ?? 100;
-  const scope = request.packageKey ? `${absRoot} (package: ${request.packageKey})` : absRoot;
+  const scope = effectivePackageKey ? `${absRoot} (package: ${effectivePackageKey})` : absRoot;
 
   if (view === 'overview' || view === 'packages') {
     const rows = db
@@ -127,7 +140,7 @@ export async function mapWorkspace(
          WHERE (? IS NULL OR p.package_key = ?)
          ORDER BY p.package_key ASC`
       )
-      .all(request.packageKey ?? null, request.packageKey ?? null) as Array<{
+      .all(effectivePackageKey ?? null, effectivePackageKey ?? null) as Array<{
       package_key: string;
       name: string | null;
       framework: string;
@@ -195,7 +208,7 @@ export async function mapWorkspace(
          WHERE (? IS NULL OR p.package_key = ?)
          ORDER BY p.package_key ASC, r.url_path ASC`
       )
-      .all(request.packageKey ?? null, request.packageKey ?? null) as Array<{
+      .all(effectivePackageKey ?? null, effectivePackageKey ?? null) as Array<{
       package_key: string;
       url_path: string;
       file_path: string;
@@ -247,8 +260,8 @@ export async function mapWorkspace(
          ORDER BY p.package_key ASC, f.rel_path ASC`
       )
       .all(
-        request.packageKey ?? null,
-        request.packageKey ?? null,
+        effectivePackageKey ?? null,
+        effectivePackageKey ?? null,
         prefix,
         prefix
       ) as Array<{
@@ -315,7 +328,7 @@ export async function mapWorkspace(
          )
        ORDER BY p.package_key ASC, f.rel_path ASC`
     )
-    .all(request.packageKey ?? null, request.packageKey ?? null) as Array<{
+    .all(effectivePackageKey ?? null, effectivePackageKey ?? null) as Array<{
     package_key: string;
     symbol_uid: string;
     name: string;
@@ -351,24 +364,36 @@ export async function mapWorkspace(
       confidence: 'medium',
     }));
 
+  const { page: pagedUnused, pagination: healthPagination } = paginateItems(
+    unusedComponents,
+    limit,
+    request.cursor
+  );
+
+  const extractionCandidates = computeExtractionCandidates(db, effectivePackageKey);
+  const duplicateCandidates = computeDuplicateCandidates(db, effectivePackageKey);
+
   return {
     scope,
     verification: 'graph',
     data: {
       view,
       health: {
-        unusedComponents: unusedComponents.slice(0, limit),
+        unusedComponents: pagedUnused,
         unusedExports: [],
+        extractionCandidates,
+        duplicateCandidates,
       },
     },
+    pagination: healthPagination,
     omissions: [],
     diagnostics:
-      unusedComponents.length > 0
+      unusedComponents.length > 0 || extractionCandidates.length > 0 || duplicateCandidates.length > 0
         ? [
             {
               code: 'STATIC_CANDIDATE_ONLY',
               message:
-                'Health candidates reflect static graph edges; dynamically registered or externally consumed components require manual confirmation.',
+                'Health candidates reflect static graph symbols/edges; dynamically registered components and semantic equivalence require manual confirmation.',
             },
           ]
         : [],

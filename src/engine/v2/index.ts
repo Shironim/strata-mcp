@@ -8,6 +8,7 @@ export * from './graph-linker';
 export * from './fast-sync';
 export * from './sync-coordinator';
 export * from './semantic';
+export * from './health-signals';
 export * from './workspace-map-service';
 export * from './file-inspection-service';
 export * from './graph-query-service';
