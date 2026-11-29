@@ -10,17 +10,24 @@ Orient inside a single-repo frontend app, fullstack JS/TS project, monolith with
 | `view` | `'overview' \| 'packages' \| 'routes' \| 'files' \| 'health'` | `'overview'` | Orientation view to return. |
 | `package` | `string` | — | Restrict results to one monorepo `package_key` (e.g. `apps/web`, `packages/ui`). |
 | `path_prefix` | `string` | — | Optional relative directory prefix filter (for `view: "files"`). |
+| `sort_by` | `'path' \| 'lines' \| 'template_lines' \| 'fan_out'` | `'path'` (`'score'` for `health`) | Sort order for `view: "files"` or `extractionCandidates` in `view: "health"`. Use `"lines"` or `"template_lines"` to surface monolithic SFCs immediately. |
+| `exclude_glob` | `string \| string[]` | — | Optional glob pattern(s) to exclude relative paths in `view: "files"` or `view: "health"` (e.g. `"app/components/ui/**"` or `["**/ui/**", "**/*.test.ts"]`). |
+| `force_sync` | `boolean` | `false` | Forces a deterministic full workspace/package re-index before executing the query (emits `SYNC_FORCED` diagnostic). |
+| `snapshot` | `'save' \| 'diff' \| 'clear'` | — | For `view: "health"`: `"save"` stores a baseline snapshot in SQLite `meta`, `"diff"` compares current health against the saved baseline (`resolved`, `improved`, `added`), and `"clear"` deletes it. |
+| `snapshot_label` | `string` | `'baseline'` | Optional snapshot label used with `snapshot: "save" \| "diff" \| "clear"`. |
 | `limit` | `integer` (`1..500`) | `100` | Maximum items returned per page. |
 | `cursor` | `string` | — | Deterministic pagination cursor (`o_<offset>`) returned by a previous call. |
 | `format` | `'text' \| 'json'` | `'text'` | Output representation (`text` or structured `json`). |
-| `max_bytes` | `integer` (`>= 512`) | `16384` | Maximum UTF-8 response byte budget. Oversized pages auto-paginate gracefully with `BUDGET_AUTO_PAGINATED` and a `nextCursor` (falling back to `BUDGET_RESPONSE_TOO_LARGE` only if a single item cannot fit). |
+| `max_bytes` | `integer` (`>= 512`) | `16384` (`32768` for `health`) | Maximum UTF-8 response byte budget. Oversized pages auto-paginate gracefully with `BUDGET_AUTO_PAGINATED` and a `nextCursor` (falling back to `BUDGET_RESPONSE_TOO_LARGE` only if a single item cannot fit). |
 
 ## Views
 
 - **`overview` / `packages`**: Discovered monorepo packages (`pnpm-workspace.yaml`, `package.json#workspaces`, or standalone root), framework and router per package, file/symbol/route totals, and `exports`. In MCP clients that support MCP Apps, calling `map_workspace` also attaches the interactive **Strata Explorer** UI (`ui://strata/explorer.html`).
 - **`routes`**: Package-partitioned page and API route manifest (URL path → file → route type, params, layouts, and render boundary). Paginates SQLite rows before parsing JSON route metadata (`O(M metadata + P_page)`).
-- **`files`**: Bounded file inventory per package without reading file bodies. Paginates SQLite rows before building file DTOs (`O(M metadata + P_page)`).
-- **`health`**: Paginated component and refactoring health signals computed from the SQLite index (`src/engine/v2/health-signals.ts`):
+- **`files`**: Bounded file inventory per package without reading file bodies, including `lineCount`, `templateLines`, and `fanOut` (rendered component count). Supports `path_prefix`, `exclude_glob`, and `sort_by` (`path`, `lines`, `template_lines`, `fan_out`).
+- **`health`**: Paginated component and refactoring health signals computed from the SQLite index (`src/engine/v2/health-signals.ts`, `src/engine/v2/template-clones.ts`, `src/engine/v2/health-snapshot.ts`):
   - `unusedComponents`: Candidate unused non-page/non-layout components (excluding framework root entrypoints such as `app.vue` and `error.vue`).
-  - `extractionCandidates`: Multi-signal component extraction candidates (`score`, `severity: 'high' | 'medium'`, `reasons[]`) combining component line span (`end_line - start_line + 1`), local symbol density, collapsed UI fan-out, inline HTTP calls, and distinct overlay roots (deduplicating compound UI sub-parts such as shadcn/Radix `DialogTrigger`/`DialogContent`/`DialogHeader`).
+  - `extractionCandidates`: Multi-signal component extraction candidates (`score`, `severity: 'high' | 'medium'`, `lineCount`, `templateLines`, `dialogRenderCount`, `reasons[]`) combining total file size (`>500L`, `>700L`, `>1000L`), interactive `<template>` block size (`>=350L`, `>=600L`), local symbol density, collapsed UI fan-out, inline HTTP calls, and **total inline overlay/dialog instances** (deduplicating compound sub-parts such as shadcn/Radix `DialogTrigger`/`DialogContent`/`DialogHeader` while counting every `<Dialog>`/`<Sheet>`/`<Modal>`/`<Drawer>` root).
   - `duplicateCandidates`: 2-tier cross-file duplication candidates (`confidence: 'high' | 'medium'`) matching `(kind, name)` pairs within a package using adaptive IDF bounds, then verifying top candidates via normalized body similarity (`verifiedSimilarSymbols`) and shared rendered components.
+  - `templateClones`: Alpha-equivalent structural `<template>` clone clusters across `>= 2` files (variable-agnostic AST subtree fingerprinting + bounded near-clone Jaccard `>= 0.80`), surfacing copy-pasted UI blocks (e.g. KPI card grids, filter toolbars) with file samples and exact `startLine-endLine` ranges.
+  - `diff` *(when `snapshot: "diff"`)*: Before/after refactoring comparison against a saved baseline (`snapshot: "save"`), reporting resolved/added unused components, resolved/improved/added extraction candidates (with before/after line counts and scores), duplicate pairs, and template clone clusters.

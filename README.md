@@ -16,11 +16,11 @@ Strata is a local static and semantic analysis MCP server and CLI for Vue, Nuxt,
 
 Strata exposes **5 MCP tools** over the Model Context Protocol (MCP):
 
-- **Workspace Mapping (`map_workspace`):** Maps project packages, frameworks, routes, file inventories, and unused component candidates without reading file bodies (and opens the interactive **Strata Explorer** MCP App when supported).
-- **File Outline & Contract (`inspect_file`):** Extracts body-free symbol outlines, type-resolved props, emits, models, slots, render boundaries, and inline + 1-hop composable outbound HTTP calls (with `backendTargetHint`).
+- **Workspace Mapping (`map_workspace`):** Maps project packages, frameworks, routes, sortable/filterable file inventories (`sort_by`, `exclude_glob`), and architectural health signals (unused components, template-aware extraction candidates, symbol duplicates, structural `<template>` clone clusters, `force_sync`, and before/after health snapshot `diff`) without reading file bodies (and opens the interactive **Strata Explorer** MCP App when supported).
+- **File Outline & Contract (`inspect_file`):** Extracts body-free symbol outlines, block metrics (`script`/`scriptSetup`/`template`/`style` line counts), multi-framework template/JSX structural landmarks (`template_outline` for Vue, Nuxt, React, Next.js, Svelte, and Astro), type-resolved props, emits, models, slots, render boundaries, and inline + 1-hop composable outbound HTTP calls (with `backendTargetHint`).
 - **Unified Graph & Impact (`query_graph`):** Traces `definition`, `references`, `call_hierarchy`, `component_tree`, `state_flow`, and `impact` across files and packages, grouping results by package and flagging dynamic omissions.
 - **Selective Source Reading (`read_slice`):** Reads bounded, SHA-256 hash-verified slices by `source_ref`, `symbol_id`, SFC block, or line range with stale-file and workspace-boundary guards.
-- **In-Process Code Discovery (`search_code`):** Searches workspace symbols (FTS5), `component_usage`, `prop_usage`, and scoped literal text without spawning external processes.
+- **In-Process Code Discovery (`search_code`):** Searches workspace symbols (FTS5), `component_usage` (including PascalCase HTML-homonym Vue components & barrel re-exports), `prop_usage`, and scoped literal/regex text with `case_sensitive` and token-saving `aggregate_only` counts without spawning external processes.
 
 ### Supported Frameworks
 

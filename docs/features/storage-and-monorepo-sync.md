@@ -1,6 +1,6 @@
 # SQLite Index Storage (`Schema v3`) & Incremental Sync
 
-Strata MCP stores its persistent structural and symbol graph in `<workspaceRoot>/.strata/graph.db` using SQLite (`WAL` mode, `PRAGMA user_version = 3`).
+Strata MCP stores its persistent structural and symbol graph in `<workspaceRoot>/.strata/graph.db` using SQLite (`WAL` mode, `PRAGMA user_version = 5`).
 
 ## Single Monorepo Index, Virtual Sub-Scope & Alias Resolution
 
@@ -10,7 +10,8 @@ Strata MCP stores its persistent structural and symbol graph in `<workspaceRoot>
 ## Schema `v3` Overview
 
 - **`packages`**: Monorepo package partitions discovered via `pnpm-workspace.yaml`, `package.json#workspaces`, or standalone root (`package_key`, `name`, `root_path`, `tsconfig_path`, `framework`, `router`, `exports_json`, `manifest_hash`).
-- **`files`**: Tracked frontend source files per `package_id` with `mtime`, `size`, `content_hash`, `is_page`, `is_layout`, `render_boundary`, and cached `contract_json`.
+- **`files`**: Tracked frontend source files per `package_id` with `mtime`, `size`, `content_hash`, `is_page`, `is_layout`, `line_count`, `template_lines`, `render_boundary`, and cached `contract_json` (slots, emits, models, `blockMetrics`, and multi-framework `templateFingerprints` for Vue/Nuxt, React/Next.js JSX, and Svelte).
+- **`meta`**: Sync fingerprints, workspace metadata, and named before/after health baseline snapshots (`health_snapshot:<pkg>:<label>`).
 - **`symbols`**: First-class symbol table (`component`, `function`, `class`, `method`, `composable`, `store`, `context`, `type`, `interface`, `enum`, `variable`, `prop`, `emit`, `slot`, `model`) with deterministic `symbol_uid` and exact byte/line spans.
 - **`symbol_edges`**: Unified relationship table (`imports`, `reexports`, `renders`, `calls`, `reads_state`, `writes_state`, `watches_state`, `passes_prop`, `listens_event`, `provides_context`, `consumes_context`, `extends_type`, `outbound_http`, `submits_form`), indexed on `(source_file_id, edge_kind)`, `(target_file_id, edge_kind)`, `(target_symbol_id, edge_kind)`, `(target_name, edge_kind)`, and `(edge_kind)` (`idx_edges_kind`).
 - **`routes`**: Package-partitioned route manifest.
@@ -27,7 +28,7 @@ Full and incremental syncs run as 4 explicit stages with an optional `onProgress
 3. **`resolve`**: Scans framework routes per changed package.
 4. **`commit`**: Commits all `files`, `symbols`, `symbol_edges`, and `routes` updates in a single atomic SQLite transaction (`persistSyncBatch` in `src/engine/v2/fast-sync.ts`).
    - **Incremental FTS5 Updates**: On incremental syncs (not `force`, not initial sync, no deleted packages, and ≤ 50% files changed), updates `symbols_fts` incrementally via FTS5 `'delete'` + `INSERT` (`O(S_chg log S)`); uses bulk `VALUES ('rebuild')` only on initial/forced/majority rebuilds.
-   - **Scoped Cross-File Graph Linker** (`linkWorkspaceEdges` in `src/engine/v2/graph-linker.ts`): Resolves unlinked `renders` edges (`target_file_id IS NULL`) against workspace component symbols (supporting Nuxt/Vue global auto-imports, directory-prefixed names, layers, and `Lazy*` prefixes) and links auto-imported `use*` composable `calls`. On partial incremental edits (`!useFullFtsRebuild`, no deleted files, and no newly created file declaring a `component` or exported `use*` composable), `persistSyncBatch` passes `scopedSourceFileIds: upsertedFileIds` (guarded to `<= 500` SQLite bind variables), restricting edge queries to `AND e.source_file_id IN (...)` (`O(|D| · E_d)`) and returning immediately in `O(1)` when the edited files contain no unlinked renders or composable calls.
+   - **Scoped Cross-File Graph Linker** (`linkWorkspaceEdges` in `src/engine/v2/graph-linker.ts`): Resolves unlinked `renders` edges (`target_file_id IS NULL`) against workspace component symbols (supporting Nuxt/Vue global auto-imports, directory-prefixed names, layers, and `Lazy*` prefixes), follows multi-hop barrel `reexports` (e.g. `components/ui/button/index.ts` → `Button.vue`) up to 3 hops, and links auto-imported `use*` composable `calls`. On partial incremental edits (`!useFullFtsRebuild`, no deleted files, and no newly created file declaring a `component` or exported `use*` composable), `persistSyncBatch` passes `scopedSourceFileIds: upsertedFileIds` (guarded to `<= 500` SQLite bind variables), restricting edge queries to `AND e.source_file_id IN (...)` (`O(|D| · E_d)`) and returning immediately in `O(1)` when the edited files contain no unlinked renders or composable calls.
 
 ## Incremental Fast Paths & MCP Runtime (`WorkspaceSyncCoordinator`)
 

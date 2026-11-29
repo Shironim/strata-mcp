@@ -8,14 +8,16 @@ Inspect a frontend file's symbol outline, TypeChecker-resolved component contrac
 | :--- | :--- | :--- | :--- |
 | `path` | `string` *(required)* | — | Absolute or workspace-relative path (`.vue`, `.tsx`, `.jsx`, `.svelte`, `.astro`, `.ts`, `.js`). |
 | `root` | `string` | session root | Workspace root directory. |
-| `sections` | `Array<'outline' \| 'contract' \| 'boundaries' \| 'imports'>` | `['outline', 'contract', 'boundaries']` | Sections to include. |
+| `sections` | `Array<'outline' \| 'template_outline' \| 'contract' \| 'boundaries' \| 'imports'>` | `['outline', 'contract', 'boundaries']` | Sections to include. `"outline"` automatically includes `templateOutline` landmarks when present; pass `['template_outline']` for template/JSX structure only. |
 | `resolve_types` | `boolean` | `true` | Run the TypeScript `TypeChecker` to expand external prop/emit types and fall back on unresolved 1-hop composable HTTP calls. Set `false` for fast read-only graph inspection. |
 | `format` | `'text' \| 'json'` | `'text'` | Output representation (`text` or structured `json`). |
 | `max_bytes` | `integer` (`>= 512`) | `16384` | Maximum UTF-8 response byte budget. Increase when retrying after `BUDGET_RESPONSE_TOO_LARGE`. |
 
 ## Capabilities
 
+- **`blockMetrics`** *(always included)*: Per-block line breakdown (`totalLines`, `scriptLines`, `scriptSetupLines`, `templateLines`, `styleLines`) so agents immediately see script-vs-template weight without reading the file.
 - **`outline`**: Lists every symbol (`component`, `function`, `class`, `method`, `composable`, `store`, `type`, `interface`, `enum`, `variable`, `slot`) with line bounds, `symbolId`, and a hash-verified `sourceRef`.
+- **`template_outline`** *(Vue/Nuxt `.vue`, React/Next.js `.tsx`/`.jsx`, Svelte `.svelte`, Astro `.astro` — also included with `outline` when landmarks exist)*: Maps major template/JSX structural landmarks with exact 1-based `startLine-endLine` and `lineCount`—overlays (`<Dialog>`, `<Sheet>`, `<Modal>`, `<Drawer>` with `v-model:open`/`:open`/`open={...}`), `<Tabs>`/`<TabsContent>`, large conditional sections (`v-if`/`v-else-if`/`v-show`, JSX `{cond && ...}` / ternaries, Svelte `{#if ...}`), and large `<form>`/`<Table>`/`<section>`/`<Card>` blocks.
 - **`contract`**:
   - Expands external cross-package types, generics, `Omit<>`, `Pick<>`, and intersections via the TypeScript `TypeChecker` (such as Vue `defineProps<Omit<OrderDTO, 'internalNote'> & { compact?: boolean }>()`, type-based `defineEmits`, React `interface Props extends BaseProps`, and Svelte `$props<T>()`).
   - Reports `props`, `emits`, `models` (`defineModel` / `v-model`), declared `slots`, rendered child components, and `renderBoundary` (`client`, `server`, `island`, `universal`).
