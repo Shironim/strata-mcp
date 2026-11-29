@@ -4,7 +4,7 @@ Strata MCP exposes an interactive MCP App (`ui://strata/explorer.html`), read-on
 
 ## Resources
 
-All data resources accept an optional `?workspace=<path>` query parameter to target a specific workspace root:
+All data resources accept an optional `?workspace=<path>` query parameter to target a specific workspace root. Global resource root state (`strata://apps`, `strata://project/overview`) is normalized to the enclosing monorepo root and isolated from temporary sub-directory tool inspections; **Strata Explorer** also strips package-scope suffixes before registering workspaces.
 
 - **`ui://strata/explorer.html`** (`text/html;profile=mcp-app`): Interactive **Strata Explorer** MCP App for browsing workspace overview, page/API routes, component trees, TypeChecker contracts, impact sites, and unused component triage.
 - **`strata://project/overview`** (`application/json`): Detected monorepo packages, frameworks, routers, and file/symbol/route totals for the active workspace.

@@ -2,6 +2,11 @@
 
 Strata MCP stores its persistent structural and symbol graph in `<workspaceRoot>/.strata/graph.db` using SQLite (`WAL` mode, `PRAGMA user_version = 3`).
 
+## Single Monorepo Index, Virtual Sub-Scope & Alias Resolution
+
+- **Single Monorepo Index (`resolveMonorepoScope` in `src/engine/v2/workspace-packages.ts`)**: When any MCP tool or `strata sync` is invoked with a directory matching a workspace package inside an enclosing monorepo (`pnpm-workspace.yaml` or `package.json#workspaces`, bounded by `.git`), Strata resolves `workspaceRoot` to the enclosing monorepo root so only one `<monorepoRoot>/.strata/graph.db` is created, and applies the sub-package as a virtual `packageKey` filter (while still resolving sub-package-relative file paths).
+- **Multi-Framework Path Aliases & Project References**: `extractTsconfigAliases` reads `compilerOptions.paths` from `tsconfig.json` / `jsconfig.json` and follows TypeScript `references` (supporting Nuxt 4 `.nuxt/tsconfig.app.json` and Vite `tsconfig.app.json`), preserving per-config `baseUrl` and hashing referenced configs into `manifest_hash`. When tsconfig paths are absent, `resolvePackageAliasImport` falls back cleanly across frameworks (`app/`, `src/`, package root for `~/` & `@/`, `~~/` & `@@/`, `#shared/`, and SvelteKit `$lib/`).
+
 ## Schema `v3` Overview
 
 - **`packages`**: Monorepo package partitions discovered via `pnpm-workspace.yaml`, `package.json#workspaces`, or standalone root (`package_key`, `name`, `root_path`, `tsconfig_path`, `framework`, `router`, `exports_json`, `manifest_hash`).

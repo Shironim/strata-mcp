@@ -11,7 +11,7 @@ Every V2 service (`mapWorkspace`, `inspectFile`, `queryGraph`, `readSlice`, `sea
 | `data` | `TData` | Tool-specific payload (`packages`, `routes`, `files`, `health`, `outline`, `contract`, `boundaries`, `items`, `summaryByPackage`, `tree`, `content`, or `matches`). |
 | `pagination` | `PaginationMeta?` | Present on pageable collections: `{ total, limit, offset, hasMore, nextCursor }`, where `nextCursor` uses deterministic offset encoding (`o_<offset>`). |
 | `omissions` | `OmissionRecord[]` | Static analysis boundaries that require manual inspection (such as `DYNAMIC_SPREAD` for `v-bind="obj"` or `{...props}`), including `code`, `filePath`, `line`, `column`, `reason`, and a hash-bound `sourceRef`. |
-| `diagnostics` | `DiagnosticRecord[]` | Actionable warnings and boundaries (such as `CONTRACT_TYPES_UNRESOLVED`, `SEMANTIC_PROP_EXPANSION_FAILED`, `DYNAMIC_HTTP_METHOD`, `COMPONENT_TREE_TRUNCATED`, `SLICE_TRUNCATED`, or `STATE_FLOW_NO_MATCHES`). |
+| `diagnostics` | `DiagnosticRecord[]` | Actionable warnings and boundaries (such as `BUDGET_AUTO_PAGINATED`, `CONTRACT_TYPES_UNRESOLVED`, `SEMANTIC_PROP_EXPANSION_FAILED`, `DYNAMIC_HTTP_METHOD`, `COMPONENT_TREE_TRUNCATED`, `SLICE_TRUNCATED`, or `STATE_FLOW_NO_MATCHES`). |
 
 ## Hash-Verified `sourceRef` Handles
 
@@ -30,12 +30,13 @@ ref:<hash8>:<startOffset>-<endOffset>@<filePath>
 |---|---|---|
 | `format` | `'text'` | Compact, token-efficient text by default (`'text' \| 'json'`). In MCP stdio transport (`src/mcp.ts`), `'text'` responses omit `structuredContent` to avoid duplicating payloads in the client context window; `'json'` responses retain `structuredContent`. |
 | `limit` & `cursor` | `100` (`map_workspace`) / `30` (`query_graph`, `search_code`) | `paginateItems` slices the ordered collection before reading file snippets or building heavy DTOs, returning `nextCursor: "o_<nextOffset>"` when `hasMore` is `true`. |
-| `max_bytes` | `16384` (min `512`) | Enforced by `enforceResponseLimit` (`src/engine/context-budget.ts`) on the serialized MCP response. If a response exceeds `max_bytes`, the dispatcher returns a structured `[BUDGET_RESPONSE_TOO_LARGE]` error with `retryMaxBytes` and narrowing guidance (`limit`, `sections`, `package`, or `max_lines`). |
+| `max_bytes` | `16384` (min `512`) | `fitEnvelopeResponseToBudget` (`src/tools/v2/formatter.ts`) first fits oversized responses gracefully: list views (`routes`, `files`, `packages`, `items`, `matches`) auto-paginate via binary search with `nextCursor` + `BUDGET_AUTO_PAGINATED`, `view: "health"` progressively trims auxiliary candidate lists, and `componentTree` prunes depth/width with `COMPONENT_TREE_TRUNCATED`. `enforceResponseLimit` (`src/engine/context-budget.ts`) remains the final safety guard, returning `[BUDGET_RESPONSE_TOO_LARGE]` with `retryMaxBytes` only if even a minimal single-item response cannot fit. |
 
 ## Verification
 
 - `tests/core/v2-query-services.test.ts`: `QueryEnvelope` structure, `verification` tiers, `omissions`, and `diagnostics` across all 5 services.
 - `tests/core/scalability-optimizations.test.ts`: paginate-before-I/O, cursor pagination (`o_<offset>`), and `summaryByPackage` invariants.
+- `tests/core/evaluation-remediations.test.ts`: auto-pagination under `max_bytes`, `componentTree` pruning, health budget trimming, single monorepo index, and multi-framework alias/health signals.
 - `tests/core/source-reference.test.ts`: hash-bound `source_ref` validation and stale-source detection.
 - `tests/core/retrieval-evidence.test.ts`: evidence metadata, freshness, and omission reporting.
 - `tests/integration/mcp-v2-protocol.test.ts`: serialized `max_bytes` size limits and MCP transport framing.
