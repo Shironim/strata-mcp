@@ -298,5 +298,122 @@ export function linkWorkspaceEdges(
     }
   }
 
+  // Also resolve renders edges currently pointing at barrel files (e.g. components/ui/button/index.ts)
+  // through their `reexports` edges to the actual component implementation file (up to 3 hops).
+  const barrelRenderEdges = db
+    .query(
+      `SELECT e.id, e.target_file_id, e.target_name
+       FROM symbol_edges e
+       WHERE e.edge_kind = 'renders'
+         AND e.target_file_id IS NOT NULL
+         AND e.target_symbol_id IS NULL
+         AND e.target_name IS NOT NULL
+         AND EXISTS (
+           SELECT 1 FROM symbol_edges re
+           WHERE re.source_file_id = e.target_file_id
+             AND re.edge_kind = 'reexports'
+             AND re.target_file_id IS NOT NULL
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM symbols cs
+           WHERE cs.file_id = e.target_file_id
+             AND cs.kind = 'component'
+         )${scopedClause}`
+    )
+    .all(...scopedParams) as Array<{
+    id: number;
+    target_file_id: number;
+    target_name: string;
+  }>;
+
+  if (barrelRenderEdges.length > 0) {
+    const reexportRows = db
+      .query(
+        `SELECT source_file_id, target_file_id, payload_json
+         FROM symbol_edges
+         WHERE edge_kind = 'reexports'
+           AND target_file_id IS NOT NULL`
+      )
+      .all() as Array<{
+      source_file_id: number;
+      target_file_id: number;
+      payload_json: string | null;
+    }>;
+
+    // barrelFileId -> Array<{ targetFileId, names }>
+    const reexportsByFile = new Map<number, Array<{ targetFileId: number; names: string[] }>>();
+    for (const r of reexportRows) {
+      let names: string[] = ['*'];
+      if (r.payload_json) {
+        try {
+          const parsed = JSON.parse(r.payload_json) as { names?: string[] };
+          if (Array.isArray(parsed.names) && parsed.names.length > 0) {
+            names = parsed.names;
+          }
+        } catch {
+          // fallback to wildcard
+        }
+      }
+      let list = reexportsByFile.get(r.source_file_id);
+      if (!list) {
+        list = [];
+        reexportsByFile.set(r.source_file_id, list);
+      }
+      list.push({ targetFileId: r.target_file_id, names });
+    }
+
+    const compByFile = new Map<number, Array<{ symbolId: number; name: string }>>();
+    const allCompRows = db
+      .query(`SELECT id AS symbol_id, file_id, name FROM symbols WHERE kind = 'component'`)
+      .all() as Array<{ symbol_id: number; file_id: number; name: string }>;
+    for (const c of allCompRows) {
+      let list = compByFile.get(c.file_id);
+      if (!list) {
+        list = [];
+        compByFile.set(c.file_id, list);
+      }
+      list.push({ symbolId: c.symbol_id, name: c.name });
+    }
+
+    const resolveBarrelTarget = (
+      startFileId: number,
+      targetName: string,
+      maxHops = 3
+    ): { fileId: number; symbolId: number } | null => {
+      const visited = new Set<number>([startFileId]);
+      let frontier: number[] = [startFileId];
+      for (let hop = 0; hop < maxHops && frontier.length > 0; hop++) {
+        const nextFrontier: number[] = [];
+        for (const fid of frontier) {
+          const entries = reexportsByFile.get(fid);
+          if (!entries) continue;
+          // Prefer explicit named re-export match over wildcard '*'
+          const namedMatches = entries.filter((ent) => ent.names.includes(targetName));
+          const wildcardMatches = entries.filter((ent) => ent.names.includes('*'));
+          for (const ent of [...namedMatches, ...wildcardMatches]) {
+            const comps = compByFile.get(ent.targetFileId);
+            if (comps && comps.length > 0) {
+              const exact = comps.find((c) => c.name === targetName) ?? comps[0]!;
+              return { fileId: ent.targetFileId, symbolId: exact.symbolId };
+            }
+            if (!visited.has(ent.targetFileId)) {
+              visited.add(ent.targetFileId);
+              nextFrontier.push(ent.targetFileId);
+            }
+          }
+        }
+        frontier = nextFrontier;
+      }
+      return null;
+    };
+
+    for (const edge of barrelRenderEdges) {
+      const resolved = resolveBarrelTarget(edge.target_file_id, edge.target_name);
+      if (!resolved) continue;
+      updateEdgeStmt.run(resolved.fileId, resolved.symbolId, edge.id);
+      linkedRenders++;
+    }
+  }
+
   return { linkedRenders, linkedCalls };
 }
