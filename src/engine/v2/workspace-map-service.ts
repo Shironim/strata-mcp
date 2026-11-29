@@ -14,14 +14,33 @@ import {
   type DuplicateCandidateItem,
   type ExtractionCandidateItem,
 } from './health-signals';
+import {
+  buildHealthSnapshot,
+  clearHealthSnapshot,
+  computeHealthDiff,
+  loadHealthSnapshot,
+  saveHealthSnapshot,
+  type HealthDiffSummary,
+  type HealthSnapshotAction,
+} from './health-snapshot';
+import {
+  computeTemplateCloneClusters,
+  type TemplateCloneClusterItem,
+} from './template-clones';
 
 export type WorkspaceMapView = 'overview' | 'packages' | 'routes' | 'files' | 'health';
+export type WorkspaceMapSortBy = 'path' | 'lines' | 'templateLines' | 'fanOut';
 
 export interface MapWorkspaceRequest extends ServiceRuntimeOptions {
   workspaceRoot: string;
   view?: WorkspaceMapView;
   packageKey?: string;
   pathPrefix?: string;
+  sortBy?: WorkspaceMapSortBy;
+  excludeGlob?: string | string[];
+  forceSync?: boolean;
+  snapshot?: HealthSnapshotAction;
+  snapshotLabel?: string;
   limit?: number;
   cursor?: string;
 }
@@ -57,6 +76,9 @@ export interface FileInventoryItem {
   isPage: boolean;
   isLayout: boolean;
   renderBoundary: string | null;
+  lineCount: number;
+  templateLines: number;
+  fanOut: number;
 }
 
 export interface HealthCandidateItem {
@@ -81,6 +103,10 @@ export interface WorkspaceMapData {
     unusedExports: HealthCandidateItem[];
     extractionCandidates?: ExtractionCandidateItem[];
     duplicateCandidates?: DuplicateCandidateItem[];
+    templateClones?: TemplateCloneClusterItem[];
+    snapshotSaved?: { label: string; capturedAt: string };
+    snapshotCleared?: { label: string; existed: boolean };
+    diff?: HealthDiffSummary;
   };
   totals?: {
     packages: number;
@@ -91,6 +117,55 @@ export interface WorkspaceMapData {
 }
 
 const VALID_VIEWS = new Set<WorkspaceMapView>(['overview', 'packages', 'routes', 'files', 'health']);
+const VALID_SORT_BY = new Set<WorkspaceMapSortBy>(['path', 'lines', 'templateLines', 'fanOut']);
+const VALID_SNAPSHOT_ACTIONS = new Set<HealthSnapshotAction>(['save', 'diff', 'clear']);
+
+function globToRegExp(pattern: string): RegExp {
+  const norm = pattern.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+  let out = '^';
+  let i = 0;
+  while (i < norm.length) {
+    const ch = norm[i]!;
+    if (ch === '*') {
+      if (norm[i + 1] === '*') {
+        // Consume optional following slash so `**/foo` matches both `foo` and `a/b/foo`
+        if (norm[i + 2] === '/') {
+          out += '(?:.*/)?';
+          i += 3;
+        } else {
+          out += '.*';
+          i += 2;
+        }
+      } else {
+        out += '[^/]*';
+        i += 1;
+      }
+    } else if (ch === '?') {
+      out += '[^/]';
+      i += 1;
+    } else if ('\\^$.|+()[]{}'.includes(ch)) {
+      out += `\\${ch}`;
+      i += 1;
+    } else {
+      out += ch;
+      i += 1;
+    }
+  }
+  out += '$';
+  return new RegExp(out);
+}
+
+function buildExcludeMatcher(excludeGlob?: string | string[]): ((relPath: string) => boolean) | undefined {
+  if (!excludeGlob) return undefined;
+  const rawList = Array.isArray(excludeGlob) ? excludeGlob : [excludeGlob];
+  const patterns = rawList.map((p) => p.trim()).filter(Boolean);
+  if (patterns.length === 0) return undefined;
+  const regexes = patterns.map(globToRegExp);
+  return (relPath: string): boolean => {
+    const norm = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    return regexes.some((re) => re.test(norm));
+  };
+}
 
 /**
  * Read-Only Workspace Query Service:
@@ -113,13 +188,33 @@ export async function mapWorkspace(
   const effectivePackageKey = request.packageKey ?? monorepoScope.impliedPackageKey;
   const db = request.db ?? defaultWarmDbPool.get(absRoot, { dbFilename: request.dbFilename });
 
+  const extraDiagnostics: Array<{ code: string; message: string }> = [];
   if (!request.skipSync) {
-    await defaultSyncCoordinator.ensureSynced(absRoot, {
+    const syncStats = await defaultSyncCoordinator.ensureSynced(absRoot, {
       db,
       packageKey: effectivePackageKey,
+      force: Boolean(request.forceSync),
     });
+    if (request.forceSync) {
+      extraDiagnostics.push({
+        code: 'SYNC_FORCED',
+        message: `Deterministic re-index completed (mode=${syncStats.mode}, added=${syncStats.added}, modified=${syncStats.modified}, deleted=${syncStats.deleted}, unchanged=${syncStats.unchanged}, durationMs=${syncStats.durationMs}).`,
+      });
+    }
   }
 
+  if (request.sortBy !== undefined && !VALID_SORT_BY.has(request.sortBy)) {
+    throw new ValidationError(
+      `Invalid sort_by "${String(request.sortBy)}". Expected one of: path, lines, template_lines, fan_out.`
+    );
+  }
+  if (request.snapshot !== undefined && !VALID_SNAPSHOT_ACTIONS.has(request.snapshot)) {
+    throw new ValidationError(
+      `Invalid snapshot action "${String(request.snapshot)}". Expected one of: save, diff, clear.`
+    );
+  }
+
+  const excludeMatcher = buildExcludeMatcher(request.excludeGlob);
   const limit = request.limit ?? 100;
   const scope = effectivePackageKey ? `${absRoot} (package: ${effectivePackageKey})` : absRoot;
 
@@ -186,7 +281,7 @@ export async function mapWorkspace(
       },
       pagination,
       omissions: [],
-      diagnostics: [],
+      diagnostics: extraDiagnostics,
     };
   }
 
@@ -237,7 +332,7 @@ export async function mapWorkspace(
       data: { view, routes: page },
       pagination,
       omissions: [],
-      diagnostics: [],
+      diagnostics: extraDiagnostics,
     };
   }
 
@@ -252,7 +347,14 @@ export async function mapWorkspace(
            f.framework,
            f.is_page,
            f.is_layout,
-           f.render_boundary
+           f.line_count,
+           f.template_lines,
+           f.render_boundary,
+           (
+             SELECT count(DISTINCT e.target_name)
+             FROM symbol_edges e
+             WHERE e.source_file_id = f.id AND e.edge_kind = 'renders'
+           ) AS fan_out
          FROM files f
          JOIN packages p ON p.id = f.package_id
          WHERE (? IS NULL OR p.package_key = ?)
@@ -271,10 +373,38 @@ export async function mapWorkspace(
       framework: string;
       is_page: number;
       is_layout: number;
+      line_count: number;
+      template_lines: number;
       render_boundary: string | null;
+      fan_out: number;
     }>;
 
-    const { page: pagedRows, pagination } = paginateItems(rows, limit, request.cursor);
+    const filteredRows = excludeMatcher ? rows.filter((r) => !excludeMatcher(r.rel_path)) : rows;
+    const sortBy = request.sortBy ?? 'path';
+    if (sortBy === 'lines') {
+      filteredRows.sort(
+        (a, b) =>
+          b.line_count - a.line_count ||
+          b.template_lines - a.template_lines ||
+          a.rel_path.localeCompare(b.rel_path)
+      );
+    } else if (sortBy === 'templateLines') {
+      filteredRows.sort(
+        (a, b) =>
+          b.template_lines - a.template_lines ||
+          b.line_count - a.line_count ||
+          a.rel_path.localeCompare(b.rel_path)
+      );
+    } else if (sortBy === 'fanOut') {
+      filteredRows.sort(
+        (a, b) =>
+          b.fan_out - a.fan_out ||
+          b.line_count - a.line_count ||
+          a.rel_path.localeCompare(b.rel_path)
+      );
+    }
+
+    const { page: pagedRows, pagination } = paginateItems(filteredRows, limit, request.cursor);
     const page: FileInventoryItem[] = pagedRows.map((r) => ({
       packageKey: r.package_key,
       filePath: r.file_path,
@@ -283,6 +413,9 @@ export async function mapWorkspace(
       isPage: r.is_page === 1,
       isLayout: r.is_layout === 1,
       renderBoundary: r.render_boundary,
+      lineCount: r.line_count ?? 0,
+      templateLines: r.template_lines ?? 0,
+      fanOut: r.fan_out ?? 0,
     }));
 
     return {
@@ -291,7 +424,7 @@ export async function mapWorkspace(
       data: { view, files: page },
       pagination,
       omissions: [],
-      diagnostics: [],
+      diagnostics: extraDiagnostics,
     };
   }
 
@@ -351,7 +484,7 @@ export async function mapWorkspace(
   };
 
   const unusedComponents: HealthCandidateItem[] = unusedCompRows
-    .filter((r) => !isFrameworkRootEntry(r.rel_path))
+    .filter((r) => !isFrameworkRootEntry(r.rel_path) && !(excludeMatcher && excludeMatcher(r.rel_path)))
     .map((r) => ({
       packageKey: r.package_key,
       symbolId: r.symbol_uid,
@@ -370,8 +503,83 @@ export async function mapWorkspace(
     request.cursor
   );
 
-  const extractionCandidates = computeExtractionCandidates(db, effectivePackageKey);
-  const duplicateCandidates = computeDuplicateCandidates(db, effectivePackageKey);
+  const extractionSortBy =
+    request.sortBy === 'lines' || request.sortBy === 'templateLines' || request.sortBy === 'fanOut'
+      ? request.sortBy
+      : 'score';
+  const extractionCandidates = computeExtractionCandidates(db, effectivePackageKey, {
+    excludeMatcher,
+    sortBy: extractionSortBy,
+  });
+  const duplicateCandidates = computeDuplicateCandidates(db, effectivePackageKey, {
+    excludeMatcher,
+  });
+  const templateClones = computeTemplateCloneClusters(db, effectivePackageKey, {
+    excludeMatcher,
+  });
+
+  const snapshotLabel = request.snapshotLabel?.trim() || 'baseline';
+  let snapshotSaved: { label: string; capturedAt: string } | undefined;
+  let snapshotCleared: { label: string; existed: boolean } | undefined;
+  let diff: HealthDiffSummary | undefined;
+
+  if (request.snapshot === 'save') {
+    const snap = buildHealthSnapshot({
+      label: snapshotLabel,
+      packageKey: effectivePackageKey,
+      unusedComponents,
+      extractionCandidates,
+      duplicateCandidates,
+      templateClones,
+    });
+    saveHealthSnapshot(db, effectivePackageKey, snap);
+    snapshotSaved = { label: snap.label, capturedAt: snap.capturedAt };
+    extraDiagnostics.push({
+      code: 'HEALTH_SNAPSHOT_SAVED',
+      message: `Saved health baseline snapshot "${snap.label}" at ${snap.capturedAt}.`,
+    });
+  } else if (request.snapshot === 'diff') {
+    const baseline = loadHealthSnapshot(db, effectivePackageKey, snapshotLabel);
+    if (!baseline) {
+      extraDiagnostics.push({
+        code: 'NO_BASELINE_SNAPSHOT',
+        message: `No health snapshot found for label "${snapshotLabel}". Run map_workspace(view="health", snapshot="save", snapshot_label="${snapshotLabel}") before refactoring.`,
+      });
+    } else {
+      const currentSnap = buildHealthSnapshot({
+        label: snapshotLabel,
+        packageKey: effectivePackageKey,
+        unusedComponents,
+        extractionCandidates,
+        duplicateCandidates,
+        templateClones,
+      });
+      diff = computeHealthDiff(baseline, currentSnap);
+    }
+  } else if (request.snapshot === 'clear') {
+    const existed = clearHealthSnapshot(db, effectivePackageKey, snapshotLabel);
+    snapshotCleared = { label: snapshotLabel, existed };
+    extraDiagnostics.push({
+      code: 'HEALTH_SNAPSHOT_CLEARED',
+      message: existed
+        ? `Cleared health baseline snapshot "${snapshotLabel}".`
+        : `No health snapshot existed for label "${snapshotLabel}".`,
+    });
+  }
+
+  const healthDiagnostics = [...extraDiagnostics];
+  if (
+    unusedComponents.length > 0 ||
+    extractionCandidates.length > 0 ||
+    duplicateCandidates.length > 0 ||
+    templateClones.length > 0
+  ) {
+    healthDiagnostics.push({
+      code: 'STATIC_CANDIDATE_ONLY',
+      message:
+        'Health candidates reflect static graph symbols/edges and structural template fingerprints; dynamically registered components and semantic equivalence require manual confirmation.',
+    });
+  }
 
   return {
     scope,
@@ -383,19 +591,14 @@ export async function mapWorkspace(
         unusedExports: [],
         extractionCandidates,
         duplicateCandidates,
+        templateClones,
+        ...(snapshotSaved ? { snapshotSaved } : {}),
+        ...(snapshotCleared ? { snapshotCleared } : {}),
+        ...(diff ? { diff } : {}),
       },
     },
     pagination: healthPagination,
     omissions: [],
-    diagnostics:
-      unusedComponents.length > 0 || extractionCandidates.length > 0 || duplicateCandidates.length > 0
-        ? [
-            {
-              code: 'STATIC_CANDIDATE_ONLY',
-              message:
-                'Health candidates reflect static graph symbols/edges; dynamically registered components and semantic equivalence require manual confirmation.',
-            },
-          ]
-        : [],
+    diagnostics: healthDiagnostics,
   };
 }

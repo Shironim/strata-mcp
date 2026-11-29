@@ -21,6 +21,9 @@ export interface SearchCodeRequest extends ServiceRuntimeOptions {
   symbolKinds?: string[];
   packageKey?: string;
   pathPrefix?: string;
+  caseSensitive?: boolean;
+  regex?: boolean;
+  aggregateOnly?: boolean;
   limit?: number;
   cursor?: string;
 }
@@ -38,7 +41,54 @@ export interface CodeSearchMatchItem {
   sourceRef: string;
 }
 
+export interface CodeSearchAggregateFileItem {
+  packageKey: string;
+  filePath: string;
+  relPath: string;
+  hits: number;
+}
+
+export interface CodeSearchAggregateSummary {
+  totalHits: number;
+  totalFiles: number;
+  topFiles: CodeSearchAggregateFileItem[];
+}
+
+export interface CodeSearchResultData {
+  kind: CodeSearchKind;
+  matches: CodeSearchMatchItem[];
+  summary?: CodeSearchAggregateSummary;
+}
+
 const VALID_SEARCH_KINDS = new Set<CodeSearchKind>(['symbol', 'componentUsage', 'propUsage', 'text']);
+
+function buildAggregateSummary(
+  rows: ReadonlyArray<{ package_key: string; file_path: string; rel_path: string }>,
+  topLimit: number
+): CodeSearchAggregateSummary {
+  const byFile = new Map<string, CodeSearchAggregateFileItem>();
+  for (const r of rows) {
+    const existing = byFile.get(r.file_path);
+    if (existing) {
+      existing.hits++;
+    } else {
+      byFile.set(r.file_path, {
+        packageKey: r.package_key,
+        filePath: r.file_path,
+        relPath: r.rel_path,
+        hits: 1,
+      });
+    }
+  }
+  const topFiles = [...byFile.values()]
+    .sort((a, b) => b.hits - a.hits || a.relPath.localeCompare(b.relPath))
+    .slice(0, topLimit);
+  return {
+    totalHits: rows.length,
+    totalFiles: byFile.size,
+    topFiles,
+  };
+}
 
 function sanitizeFtsQuery(raw: string): string {
   const cleaned = raw.trim().replace(/['"`*():^]/g, ' ').trim();
@@ -57,7 +107,7 @@ function sanitizeFtsQuery(raw: string): string {
  */
 export async function searchCode(
   request: SearchCodeRequest
-): Promise<QueryEnvelope<{ kind: CodeSearchKind; matches: CodeSearchMatchItem[] }>> {
+): Promise<QueryEnvelope<CodeSearchResultData>> {
   const query = request.query?.trim();
   if (!query) {
     throw new ValidationError('searchCode requires a non-empty query string.');
@@ -68,6 +118,24 @@ export async function searchCode(
     throw new ValidationError(
       `Invalid search kind "${String(kind)}". Expected one of: symbol, componentUsage, propUsage, text.`
     );
+  }
+
+  const caseSensitive = Boolean(request.caseSensitive);
+  const useRegex = Boolean(request.regex);
+  const aggregateOnly = Boolean(request.aggregateOnly);
+
+  let compiledRegex: RegExp | null = null;
+  if (useRegex) {
+    if (kind !== 'text') {
+      throw new ValidationError('regex=true is only supported when kind="text".');
+    }
+    try {
+      compiledRegex = new RegExp(query, caseSensitive ? 'g' : 'gi');
+    } catch (err) {
+      throw new ValidationError(
+        `Invalid regex pattern "${query}": ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
   }
 
   const monorepoScope = request.db
@@ -116,7 +184,24 @@ export async function searchCode(
       : [];
 
     const kindFilter = request.symbolKinds?.length ? new Set(request.symbolKinds) : null;
-    const filtered = kindFilter ? rows.filter((r) => kindFilter.has(r.kind)) : rows;
+    const filteredByKind = kindFilter ? rows.filter((r) => kindFilter.has(r.kind)) : rows;
+    const filtered = caseSensitive
+      ? filteredByKind.filter((r) => r.name.includes(query) || (r.signature ?? '').includes(query))
+      : filteredByKind;
+
+    if (aggregateOnly) {
+      return {
+        scope,
+        verification: 'graph',
+        data: {
+          kind,
+          matches: [],
+          summary: buildAggregateSummary(filtered, limit),
+        },
+        omissions: [],
+        diagnostics: [],
+      };
+    }
 
     const { page: pagedRows, pagination } = paginateItems(filtered, limit, request.cursor);
     const page: CodeSearchMatchItem[] = pagedRows.map((r) => ({
@@ -156,6 +241,10 @@ export async function searchCode(
           .join('')
       : query;
 
+    const compNameClause = caseSensitive
+      ? `(e.target_name = ? OR e.target_name = ?)`
+      : `(e.target_name = ? COLLATE NOCASE OR e.target_name = ? COLLATE NOCASE)`;
+
     const rows =
       kind === 'componentUsage'
         ? (db
@@ -166,7 +255,7 @@ export async function searchCode(
                JOIN files f ON f.id = e.source_file_id
                JOIN packages p ON p.id = f.package_id
                WHERE e.edge_kind = 'renders'
-                 AND (e.target_name = ? COLLATE NOCASE OR e.target_name = ? COLLATE NOCASE)
+                 AND ${compNameClause}
                  AND (? IS NULL OR p.package_key = ?)
                  AND (? IS NULL OR f.rel_path LIKE ? || '%')
                ORDER BY p.package_key ASC, f.rel_path ASC, e.line_number ASC`
@@ -222,6 +311,20 @@ export async function searchCode(
             const payload = JSON.parse(r.payload_json) as { props?: string[]; events?: string[] };
             return (payload.props ?? []).includes(query) || (payload.events ?? []).includes(query);
           });
+
+    if (aggregateOnly) {
+      return {
+        scope,
+        verification: 'graph',
+        data: {
+          kind,
+          matches: [],
+          summary: buildAggregateSummary(hitRows, limit),
+        },
+        omissions: [],
+        diagnostics: [],
+      };
+    }
 
     const { page: pagedRows, pagination } = paginateItems(hitRows, limit, request.cursor);
     const linesCache = new Map<string, string[]>();
@@ -281,18 +384,99 @@ export async function searchCode(
   const matches: CodeSearchMatchItem[] = [];
   const lowerQuery = query.toLowerCase();
 
+  if (aggregateOnly) {
+    let totalHits = 0;
+    const fileHits: CodeSearchAggregateFileItem[] = [];
+
+    for (const file of fileRows) {
+      if (!existsSync(file.file_path)) continue;
+      const raw = readFileSync(file.file_path, 'utf8');
+      let hitsInFile = 0;
+
+      if (compiledRegex) {
+        compiledRegex.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = compiledRegex.exec(raw)) !== null) {
+          hitsInFile++;
+          if (m[0].length === 0) {
+            compiledRegex.lastIndex++;
+          }
+        }
+      } else {
+        const haystack = caseSensitive ? raw : raw.toLowerCase();
+        const needle = caseSensitive ? query : lowerQuery;
+        let idx = haystack.indexOf(needle);
+        while (idx !== -1) {
+          hitsInFile++;
+          idx = haystack.indexOf(needle, idx + needle.length);
+        }
+      }
+
+      if (hitsInFile > 0) {
+        totalHits += hitsInFile;
+        fileHits.push({
+          packageKey: file.package_key,
+          filePath: file.file_path,
+          relPath: file.rel_path,
+          hits: hitsInFile,
+        });
+      }
+    }
+
+    const topFiles = fileHits
+      .sort((a, b) => b.hits - a.hits || a.relPath.localeCompare(b.relPath))
+      .slice(0, limit);
+
+    return {
+      scope,
+      verification: 'graph',
+      data: {
+        kind,
+        matches: [],
+        summary: {
+          totalHits,
+          totalFiles: fileHits.length,
+          topFiles,
+        },
+      },
+      omissions: [],
+      diagnostics: [],
+    };
+  }
+
   for (const file of fileRows) {
     if (!existsSync(file.file_path)) continue;
     const raw = readFileSync(file.file_path, 'utf8');
-    const lowerRaw = raw.toLowerCase();
-    let idx = lowerRaw.indexOf(lowerQuery);
-    if (idx === -1) continue;
+
+    const hitSpans: Array<{ start: number; end: number }> = [];
+    if (compiledRegex) {
+      compiledRegex.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = compiledRegex.exec(raw)) !== null) {
+        hitSpans.push({ start: m.index, end: m.index + m[0].length });
+        if (matches.length + hitSpans.length >= 500) break;
+        if (m[0].length === 0) {
+          compiledRegex.lastIndex++;
+        }
+      }
+    } else {
+      const haystack = caseSensitive ? raw : raw.toLowerCase();
+      const needle = caseSensitive ? query : lowerQuery;
+      let idx = haystack.indexOf(needle);
+      while (idx !== -1) {
+        hitSpans.push({ start: idx, end: idx + needle.length });
+        if (matches.length + hitSpans.length >= 500) break;
+        idx = haystack.indexOf(needle, idx + needle.length);
+      }
+    }
+
+    if (hitSpans.length === 0) continue;
 
     const hash8 = shortHash(raw);
     const lines = raw.split('\n');
     const starts = lineStarts(raw);
-    while (idx !== -1) {
-      const pos = positionFromLineStarts(starts, idx);
+    for (const span of hitSpans) {
+      const pos = positionFromLineStarts(starts, span.start);
       matches.push({
         packageKey: file.package_key,
         filePath: file.file_path,
@@ -302,10 +486,9 @@ export async function searchCode(
         kind: 'text',
         name: query,
         snippet: (lines[pos.line - 1] ?? '').trim().slice(0, 140),
-        sourceRef: formatSourceRef(file.file_path, hash8, idx, idx + query.length),
+        sourceRef: formatSourceRef(file.file_path, hash8, span.start, span.end),
       });
       if (matches.length >= 500) break;
-      idx = lowerRaw.indexOf(lowerQuery, idx + query.length);
     }
     if (matches.length >= 500) break;
   }

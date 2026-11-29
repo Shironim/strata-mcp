@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { defaultPluginRegistry } from '../../plugins';
+import type { SfcBlockMetrics } from '../../plugins/types';
 import { assertSafeOffset, lineStarts, positionFromLineStarts } from '../../utils/source-position';
 import { canonicalizePath } from '../path-resolver';
 import type {
@@ -19,9 +20,13 @@ import {
   resolveScopedPathWithinWorkspace,
   shortHashFromFull,
 } from './source-ref';
+import {
+  extractSfcTemplateAnalysis,
+  type TemplateOutlineItem,
+} from './template-outline';
 import { resolveMonorepoScope } from './workspace-packages';
 
-export type InspectSection = 'outline' | 'contract' | 'boundaries' | 'imports';
+export type InspectSection = 'outline' | 'template_outline' | 'contract' | 'boundaries' | 'imports';
 
 export interface InspectFileRequest extends ServiceRuntimeOptions {
   workspaceRoot: string;
@@ -79,7 +84,9 @@ export interface FileInspectionData {
   framework: string;
   renderBoundary: string;
   boundaryDirective: string | null;
+  blockMetrics?: SfcBlockMetrics;
   outline?: OutlineSymbolItem[];
+  templateOutline?: TemplateOutlineItem[];
   contract?: {
     props: SemanticPropInfo[];
     emits: string[];
@@ -93,7 +100,13 @@ export interface FileInspectionData {
   imports?: ImportSummaryItem[];
 }
 
-const VALID_SECTIONS = new Set<InspectSection>(['outline', 'contract', 'boundaries', 'imports']);
+const VALID_SECTIONS = new Set<InspectSection>([
+  'outline',
+  'template_outline',
+  'contract',
+  'boundaries',
+  'imports',
+]);
 
 function extractHttpMethodFromCall(
   rawContent: string,
@@ -148,7 +161,7 @@ export async function inspectFile(
   for (const s of sections) {
     if (!VALID_SECTIONS.has(s)) {
       throw new ValidationError(
-        `Invalid inspect section "${String(s)}". Expected one of: outline, contract, boundaries, imports.`
+        `Invalid inspect section "${String(s)}". Expected one of: outline, template_outline, contract, boundaries, imports.`
       );
     }
   }
@@ -219,13 +232,19 @@ export async function inspectFile(
     }
   }
 
+  const sfcAnalysis = extractSfcTemplateAnalysis(rawContent, targetFile);
   const data: FileInspectionData = {
     filePath: targetFile,
     packageKey: fileRow.package_key,
     framework: fileRow.framework,
     renderBoundary: fileRow.render_boundary ?? 'universal',
     boundaryDirective: fileRow.boundary_directive,
+    blockMetrics: sfcAnalysis.blockMetrics,
   };
+
+  if (sections.includes('template_outline') || (sections.includes('outline') && sfcAnalysis.templateOutline.length > 0)) {
+    data.templateOutline = sfcAnalysis.templateOutline;
+  }
 
   if (sections.includes('outline')) {
     const symRows = db
