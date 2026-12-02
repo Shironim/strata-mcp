@@ -371,9 +371,14 @@ export class StrataTelemetry {
    */
   public static getSummary(
     workspaceRoot: string = process.cwd(),
-    limit = 500,
-    toolFilter?: string
+    limitOrOptions: number | { limit?: number; days?: number; toolFilter?: string } = 500,
+    toolFilterArg?: string
   ): ObservabilitySummary {
+    const limit = typeof limitOrOptions === 'number' ? limitOrOptions : (limitOrOptions.limit ?? 500);
+    const days = typeof limitOrOptions === 'object' ? limitOrOptions.days : undefined;
+    const toolFilter = typeof limitOrOptions === 'object' ? (limitOrOptions.toolFilter ?? toolFilterArg) : toolFilterArg;
+    const cutoffMs = typeof days === 'number' && days > 0 ? Date.now() - days * 24 * 60 * 60 * 1000 : null;
+
     const logPath = this.getLogPath(workspaceRoot);
     if (!existsSync(logPath)) {
       return this.emptySummary();
@@ -393,6 +398,10 @@ export class StrataTelemetry {
         const ev = JSON.parse(line) as StrataToolCallEvent;
         if (ev.event !== 'tool_call_completed' && ev.event !== 'tool_call_failed') {
           continue;
+        }
+        if (cutoffMs !== null && ev.timestamp) {
+          const ts = Date.parse(ev.timestamp);
+          if (Number.isFinite(ts) && ts < cutoffMs) continue;
         }
         if (!toolFilter || ev.tool === toolFilter) {
           events.push(ev);

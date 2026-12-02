@@ -49,6 +49,9 @@ export function formatToolError(error: unknown): ToolCallResponse {
 }
 
 function appendEnvelopeFooter(lines: string[], env: QueryEnvelope<unknown>): void {
+  if (env.workspaceRevision) {
+    lines.push(`REVISION: ${env.workspaceRevision}`);
+  }
   if (env.pagination?.hasMore && env.pagination.nextCursor) {
     lines.push(
       `PAGINATION: showing ${env.pagination.offset + 1}-${env.pagination.offset + Math.min(env.pagination.limit, env.pagination.total - env.pagination.offset)} of ${env.pagination.total} (cursor: "${env.pagination.nextCursor}")`
@@ -223,7 +226,7 @@ export function fitEnvelopeResponseToBudget<T>(
       const slicedClones = cloneList.slice(0, cCap);
       const nextOffset = baseOffset + slicedUnused.length;
       const hasMoreUnused = nextOffset < totalUnused;
-      const nextCursor = hasMoreUnused ? encodeOffsetCursor(nextOffset) : null;
+      const nextCursor = hasMoreUnused ? encodeOffsetCursor(nextOffset, env.workspaceRevision) : null;
       const trimmedEnv: QueryEnvelope<T> = {
         ...env,
         data: {
@@ -272,7 +275,7 @@ export function fitEnvelopeResponseToBudget<T>(
       const sliced = adapter.items.slice(0, count);
       const nextOffset = baseOffset + count;
       const hasMore = nextOffset < total;
-      const nextCursor = hasMore ? encodeOffsetCursor(nextOffset) : null;
+      const nextCursor = hasMore ? encodeOffsetCursor(nextOffset, env.workspaceRevision) : null;
       const trimmedEnv: QueryEnvelope<T> = {
         ...env,
         data: adapter.applySlice(env.data as Record<string, unknown>, sliced) as T,
@@ -511,6 +514,14 @@ export function formatFileInspectionText(env: QueryEnvelope<FileInspectionData>)
     }
     if (data.contract.renderedComponents.length > 0) {
       lines.push(`RENDERS: ${data.contract.renderedComponents.join(', ')}`);
+    }
+    if (data.contract.renderedEdges && data.contract.renderedEdges.length > 0) {
+      lines.push(`RENDERED EDGES (${data.contract.renderedEdges.length}):`);
+      for (const re of data.contract.renderedEdges) {
+        const owner = re.ownerName ?? '(module)';
+        const target = re.targetRelPath ? `${re.targetName} (${re.targetRelPath})` : re.targetName;
+        lines.push(`- ${owner} -> ${target} @ L${re.line}:${re.column} [${re.confidence}] (${re.sourceRef})`);
+      }
     }
   }
 

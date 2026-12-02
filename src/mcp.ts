@@ -16,6 +16,7 @@ import {
   RootsListChangedNotificationSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import { TOOLS, findTool } from './tools';
+import { resolveEffectiveToolMaxBytes } from './tools/v2';
 import {
   getStrataPrompt,
   listStrataPrompts,
@@ -316,7 +317,7 @@ export function createMcpServer(): Server {
 
         const finalResponse = enforceResponseLimit(
           transportResponse,
-          args.max_bytes as number | undefined
+          resolveEffectiveToolMaxBytes(name, args)
         );
         const isFinalError = isHandlerError || Boolean(finalResponse?.isError);
         const errCode = (cleanResponse?.structuredContent?.error as { code?: string } | undefined)

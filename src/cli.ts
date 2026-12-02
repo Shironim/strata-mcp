@@ -110,7 +110,7 @@ export async function main(argv: string[] = process.argv.slice(2)) {
           root,
           path: filePath,
           ...(sections?.length ? { sections } : {}),
-          resolve_types: !flags['no-types'],
+          resolve_types: flags['types'] !== false && !flags['no-types'],
           format: isJson ? 'json' : 'text',
         });
         printToolResponse(res);
@@ -204,7 +204,7 @@ export async function main(argv: string[] = process.argv.slice(2)) {
       case 'telemetry': {
         const targetDir = resolve(parseStringFlag(flags.path ?? flags.p) ?? positional[1] ?? process.cwd());
         const days = parseSafePositiveInt(flags.days) ?? 7;
-        const summary = StrataTelemetry.getSummary(targetDir, days);
+        const summary = StrataTelemetry.getSummary(targetDir, { days });
         if (isJson) {
           console.log(JSON.stringify(summary, null, 2));
         } else {

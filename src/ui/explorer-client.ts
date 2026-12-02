@@ -5,6 +5,7 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 import { z } from 'zod';
+import pkg from '../../package.json';
 
 type AnyRecord = Record<string, any>;
 type TabKind = 'overview' | 'routes' | 'tree';
@@ -67,7 +68,7 @@ const DEFAULT_ASK_PROMPT: Record<TabKind, string> = {
   tree: 'Analyze this Strata component tree, contract, and impact:',
 };
 
-const app = new App({ name: 'Strata Explorer', version: '0.11.0' }, {});
+const app = new App({ name: 'Strata Explorer', version: pkg.version }, {});
 
 let currentTab: TabKind = 'overview';
 let activeWorkspace: string | undefined;

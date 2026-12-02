@@ -293,6 +293,9 @@ describe('Fase 5: MCP Protocol Integration for 5 Cognitive Tools (0.11.0)', () =
       const mapRes = await client.callTool({ name: 'map_workspace', arguments: { view: 'overview' } });
       expect(mapRes.isError).toBe(true);
       expect((mapRes.content as Array<{ text: string }>)[0].text).toContain('WORKSPACE_ROOT_REQUIRED');
+      expect((mapRes.structuredContent as { error?: { code?: string } } | undefined)?.error?.code).toBe(
+        'WORKSPACE_ROOT_REQUIRED'
+      );
     } finally {
       process.chdir(originalCwd);
       clearLastKnownProjectRoot();

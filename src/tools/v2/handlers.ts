@@ -4,6 +4,7 @@ import {
   queryGraph,
   readSlice,
   searchCode,
+  WorkspaceRootRequiredError,
   type CodeSearchKind,
   type GraphDirection,
   type GraphQueryKind,
@@ -37,8 +38,8 @@ function resolveRoot(args: Record<string, unknown>): string {
   if (!known) {
     const cwd = process.cwd();
     if (isBroadOrHomeDirectory(cwd)) {
-      throw new Error(
-        `WORKSPACE_ROOT_REQUIRED: Refused to auto-scan broad directory "${cwd}" because no explicit "root" argument or MCP client workspace root was provided. Pass { root: "<active-workspace-root>" }.`
+      throw new WorkspaceRootRequiredError(
+        `Refused to auto-scan broad directory "${cwd}" because no explicit "root" argument or MCP client workspace root was provided. Pass { root: "<active-workspace-root>" }.`
       );
     }
     setLastKnownProjectRoot(cwd);
@@ -94,6 +95,23 @@ const SORT_BY_MAP: Record<string, WorkspaceMapSortBy> = {
 };
 
 const DEFAULT_HEALTH_BUDGET_BYTES = 32 * 1024;
+
+/**
+ * Resolves the effective response byte budget for a tool call so transport-level
+ * enforcement in mcp.ts matches handler-level budget pagination.
+ */
+export function resolveEffectiveToolMaxBytes(
+  toolName: string,
+  args: Record<string, unknown>
+): number | undefined {
+  if (typeof args.max_bytes === 'number') {
+    return args.max_bytes;
+  }
+  if (toolName === 'map_workspace' && args.view === 'health') {
+    return DEFAULT_HEALTH_BUDGET_BYTES;
+  }
+  return undefined;
+}
 
 async function handleMapWorkspace(args: Record<string, unknown>): Promise<ToolCallResponse> {
   try {
