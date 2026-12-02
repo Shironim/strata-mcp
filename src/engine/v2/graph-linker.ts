@@ -139,10 +139,84 @@ export interface LinkWorkspaceEdgesOptions {
   scopedSourceFileIds?: readonly number[];
 }
 
+interface UnlinkedSymbolTargetRow {
+  id: number;
+  source_file_id: number;
+  target_file_id: number | null;
+  target_name: string;
+  edge_kind: string;
+  payload_json: string | null;
+}
+
+interface FileSymbolLookupRow {
+  id: number;
+  file_id: number;
+  name: string;
+  kind: string;
+  is_exported: number;
+  is_default: number;
+}
+
+function extractPayloadExportedName(payloadJson: string | null): string | undefined {
+  if (!payloadJson) return undefined;
+  try {
+    const parsed = JSON.parse(payloadJson) as { exportedName?: unknown };
+    return typeof parsed.exportedName === 'string' && parsed.exportedName.length > 0
+      ? parsed.exportedName
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function pickSymbolInFile(
+  fileSymbols: readonly FileSymbolLookupRow[] | undefined,
+  lookupName: string,
+  edgeKind: string
+): FileSymbolLookupRow | null {
+  if (!fileSymbols || fileSymbols.length === 0) return null;
+  const preferComponent = edgeKind === 'renders';
+
+  if (lookupName === 'default') {
+    const defaultMatches = fileSymbols.filter((s) => s.is_default === 1);
+    if (defaultMatches.length > 0) {
+      if (preferComponent) {
+        const comp = defaultMatches.find((s) => s.kind === 'component');
+        if (comp) return comp;
+      }
+      return defaultMatches[0]!;
+    }
+    const compSymbols = fileSymbols.filter((s) => s.kind === 'component');
+    if (compSymbols.length === 1) return compSymbols[0]!;
+    return null;
+  }
+
+  const nameMatches = fileSymbols.filter((s) => s.name === lookupName);
+  if (nameMatches.length === 0) return null;
+  if (nameMatches.length === 1) return nameMatches[0]!;
+
+  if (preferComponent) {
+    const comp =
+      nameMatches.find((s) => s.kind === 'component' && s.is_exported === 1) ??
+      nameMatches.find((s) => s.kind === 'component');
+    if (comp) return comp;
+  } else {
+    const callable =
+      nameMatches.find(
+        (s) => s.kind !== 'type' && s.kind !== 'interface' && s.kind !== 'enum' && s.is_exported === 1
+      ) ??
+      nameMatches.find((s) => s.kind !== 'type' && s.kind !== 'interface' && s.kind !== 'enum');
+    if (callable) return callable;
+  }
+
+  return nameMatches.find((s) => s.is_exported === 1) ?? nameMatches[0]!;
+}
+
 /**
  * Cross-file Graph Linker:
- * Resolves unlinked `renders` edges (`target_file_id IS NULL`) against indexed workspace component
- * symbols, supporting Nuxt/Vue global auto-imports, directory-prefixed names, layers, and `Lazy*` components.
+ * 1. Resolves intra-file & direct file-targeted edges (`target_symbol_id`).
+ * 2. Resolves barrel re-export `renders` edges through `reexports`.
+ * 3. Resolves unlinked auto-imported `renders` and `use*` composable `calls` edges.
  *
  * Must be executed inside an active SQLite write transaction after file/symbol upserts.
  */
@@ -156,14 +230,92 @@ export function linkWorkspaceEdges(
   if (rawScopedIds && rawScopedIds.length === 0) {
     return { linkedRenders: 0, linkedCalls: 0 };
   }
-  // Guard against SQLITE_MAX_VARIABLE_NUMBER (999) when batching large dirty sets
-  const scopedIds = rawScopedIds && rawScopedIds.length <= 500 ? rawScopedIds : null;
+  // Guard against SQLITE_MAX_VARIABLE_NUMBER (999) when duplicating scoped IDs across source/target
+  const scopedIds = rawScopedIds && rawScopedIds.length <= 400 ? rawScopedIds : null;
 
-  const scopedClause = scopedIds
-    ? ` AND e.source_file_id IN (${scopedIds.map(() => '?').join(',')})`
+  const placeholders = scopedIds ? scopedIds.map(() => '?').join(',') : '';
+  const scopedSourceClause = scopedIds ? ` AND e.source_file_id IN (${placeholders})` : '';
+  const scopedEitherClause = scopedIds
+    ? ` AND (e.source_file_id IN (${placeholders}) OR e.target_file_id IN (${placeholders}))`
     : '';
-  const scopedParams = scopedIds ?? [];
+  const scopedSourceParams = scopedIds ?? [];
+  const scopedEitherParams = scopedIds ? [...scopedIds, ...scopedIds] : [];
 
+  const updateEdgeStmt = db.prepare(
+    'UPDATE symbol_edges SET target_file_id = ?, target_symbol_id = ? WHERE id = ?'
+  );
+
+  let linkedRenders = 0;
+  let linkedCalls = 0;
+
+  // Pass 1 & 2: Resolve `target_symbol_id` for intra-file and direct file-targeted edges
+  const pendingSymbolTargetEdges = db
+    .query(
+      `SELECT e.id, e.source_file_id, e.target_file_id, e.target_name, e.edge_kind, e.payload_json
+       FROM symbol_edges e
+       WHERE e.target_symbol_id IS NULL
+         AND e.target_name IS NOT NULL
+         AND e.edge_kind IN ('renders', 'calls', 'listens_event', 'reads_state', 'provides_context', 'consumes_context')${scopedEitherClause}`
+    )
+    .all(...scopedEitherParams) as UnlinkedSymbolTargetRow[];
+
+  if (pendingSymbolTargetEdges.length > 0) {
+    const fileIdsNeeded = new Set<number>();
+    for (const edge of pendingSymbolTargetEdges) {
+      fileIdsNeeded.add(edge.target_file_id ?? edge.source_file_id);
+    }
+
+    const symbolsByFile = new Map<number, FileSymbolLookupRow[]>();
+    const neededList = [...fileIdsNeeded];
+    for (let i = 0; i < neededList.length; i += 500) {
+      const chunk = neededList.slice(i, i + 500);
+      const rows = db
+        .query(
+          `SELECT id, file_id, name, kind, is_exported, is_default
+           FROM symbols
+           WHERE file_id IN (${chunk.map(() => '?').join(',')})
+           ORDER BY start_offset ASC, id ASC`
+        )
+        .all(...chunk) as FileSymbolLookupRow[];
+      for (const r of rows) {
+        let list = symbolsByFile.get(r.file_id);
+        if (!list) {
+          list = [];
+          symbolsByFile.set(r.file_id, list);
+        }
+        list.push(r);
+      }
+    }
+
+    for (const edge of pendingSymbolTargetEdges) {
+      const exportedName = extractPayloadExportedName(edge.payload_json);
+      const lookupName = exportedName ?? edge.target_name;
+
+      if (edge.target_file_id === null) {
+        // Only link local same-file symbols here when target_file_id is NULL (e.g. CanvasInner in same .tsx)
+        if (edge.edge_kind !== 'renders' && edge.edge_kind !== 'calls' && edge.edge_kind !== 'listens_event') {
+          continue;
+        }
+        const localSyms = symbolsByFile.get(edge.source_file_id);
+        const match = pickSymbolInFile(localSyms, lookupName, edge.edge_kind);
+        if (!match) continue;
+        // Guard: for intra-file `renders`, only match actual `component` symbols
+        if (edge.edge_kind === 'renders' && match.kind !== 'component') continue;
+        updateEdgeStmt.run(edge.source_file_id, match.id, edge.id);
+        if (edge.edge_kind === 'renders') linkedRenders++;
+        else if (edge.edge_kind === 'calls') linkedCalls++;
+      } else {
+        const targetSyms = symbolsByFile.get(edge.target_file_id);
+        const match = pickSymbolInFile(targetSyms, lookupName, edge.edge_kind);
+        if (!match) continue;
+        updateEdgeStmt.run(edge.target_file_id, match.id, edge.id);
+        if (edge.edge_kind === 'renders') linkedRenders++;
+        else if (edge.edge_kind === 'calls') linkedCalls++;
+      }
+    }
+  }
+
+  // Pass 3: Resolve global / auto-imported `renders` and `use*` composable calls (`target_file_id IS NULL`)
   const unlinkedEdges = db
     .query(
       `SELECT e.id, f.package_id AS source_package_id, e.target_name
@@ -171,9 +323,9 @@ export function linkWorkspaceEdges(
        JOIN files f ON f.id = e.source_file_id
        WHERE e.edge_kind = 'renders'
          AND e.target_file_id IS NULL
-         AND e.target_name IS NOT NULL${scopedClause}`
+         AND e.target_name IS NOT NULL${scopedSourceClause}`
     )
-    .all(...scopedParams) as UnlinkedRenderEdgeRow[];
+    .all(...scopedSourceParams) as UnlinkedRenderEdgeRow[];
 
   const unlinkedCalls = db
     .query(
@@ -182,13 +334,9 @@ export function linkWorkspaceEdges(
        JOIN files f ON f.id = e.source_file_id
        WHERE e.edge_kind = 'calls'
          AND e.target_file_id IS NULL
-         AND e.target_name GLOB 'use[A-Z]*'${scopedClause}`
+         AND e.target_name GLOB 'use[A-Z]*'${scopedSourceClause}`
     )
-    .all(...scopedParams) as UnlinkedRenderEdgeRow[];
-
-  if (unlinkedEdges.length === 0 && unlinkedCalls.length === 0) {
-    return { linkedRenders: 0, linkedCalls: 0 };
-  }
+    .all(...scopedSourceParams) as UnlinkedRenderEdgeRow[];
 
   const getPkgMap = (outer: Map<number, Map<string, TargetRef[]>>, pkgId: number) => {
     let inner = outer.get(pkgId);
@@ -199,11 +347,6 @@ export function linkWorkspaceEdges(
     return inner;
   };
 
-  const updateEdgeStmt = db.prepare(
-    'UPDATE symbol_edges SET target_file_id = ?, target_symbol_id = ? WHERE id = ?'
-  );
-
-  let linkedRenders = 0;
   if (unlinkedEdges.length > 0) {
     const componentRows = db
       .query(
@@ -263,7 +406,6 @@ export function linkWorkspaceEdges(
   }
 
   // Also link auto-imported composable calls (`use*`) when target_file_id is NULL
-  let linkedCalls = 0;
   if (unlinkedCalls.length > 0) {
     const composableRows = db
       .query(
@@ -298,11 +440,11 @@ export function linkWorkspaceEdges(
     }
   }
 
-  // Also resolve renders edges currently pointing at barrel files (e.g. components/ui/button/index.ts)
+  // Pass 4: Also resolve renders edges currently pointing at barrel files (e.g. components/ui/button/index.ts)
   // through their `reexports` edges to the actual component implementation file (up to 3 hops).
   const barrelRenderEdges = db
     .query(
-      `SELECT e.id, e.target_file_id, e.target_name
+      `SELECT e.id, e.target_file_id, e.target_name, e.payload_json
        FROM symbol_edges e
        WHERE e.edge_kind = 'renders'
          AND e.target_file_id IS NOT NULL
@@ -318,12 +460,13 @@ export function linkWorkspaceEdges(
            SELECT 1 FROM symbols cs
            WHERE cs.file_id = e.target_file_id
              AND cs.kind = 'component'
-         )${scopedClause}`
+         )${scopedEitherClause}`
     )
-    .all(...scopedParams) as Array<{
+    .all(...scopedEitherParams) as Array<{
     id: number;
     target_file_id: number;
     target_name: string;
+    payload_json: string | null;
   }>;
 
   if (barrelRenderEdges.length > 0) {
@@ -340,15 +483,25 @@ export function linkWorkspaceEdges(
       payload_json: string | null;
     }>;
 
-    // barrelFileId -> Array<{ targetFileId, names }>
-    const reexportsByFile = new Map<number, Array<{ targetFileId: number; names: string[] }>>();
+    // barrelFileId -> Array<{ targetFileId, names, aliases }>
+    const reexportsByFile = new Map<
+      number,
+      Array<{ targetFileId: number; names: string[]; aliases: Record<string, string> }>
+    >();
     for (const r of reexportRows) {
       let names: string[] = ['*'];
+      let aliases: Record<string, string> = {};
       if (r.payload_json) {
         try {
-          const parsed = JSON.parse(r.payload_json) as { names?: string[] };
+          const parsed = JSON.parse(r.payload_json) as {
+            names?: string[];
+            aliases?: Record<string, string>;
+          };
           if (Array.isArray(parsed.names) && parsed.names.length > 0) {
             names = parsed.names;
+          }
+          if (parsed.aliases && typeof parsed.aliases === 'object') {
+            aliases = parsed.aliases;
           }
         } catch {
           // fallback to wildcard
@@ -359,20 +512,20 @@ export function linkWorkspaceEdges(
         list = [];
         reexportsByFile.set(r.source_file_id, list);
       }
-      list.push({ targetFileId: r.target_file_id, names });
+      list.push({ targetFileId: r.target_file_id, names, aliases });
     }
 
-    const compByFile = new Map<number, Array<{ symbolId: number; name: string }>>();
+    const compByFile = new Map<number, Array<{ symbolId: number; name: string; isDefault: boolean }>>();
     const allCompRows = db
-      .query(`SELECT id AS symbol_id, file_id, name FROM symbols WHERE kind = 'component'`)
-      .all() as Array<{ symbol_id: number; file_id: number; name: string }>;
+      .query(`SELECT id AS symbol_id, file_id, name, is_default FROM symbols WHERE kind = 'component'`)
+      .all() as Array<{ symbol_id: number; file_id: number; name: string; is_default: number }>;
     for (const c of allCompRows) {
       let list = compByFile.get(c.file_id);
       if (!list) {
         list = [];
         compByFile.set(c.file_id, list);
       }
-      list.push({ symbolId: c.symbol_id, name: c.name });
+      list.push({ symbolId: c.symbol_id, name: c.name, isDefault: c.is_default === 1 });
     }
 
     const resolveBarrelTarget = (
@@ -381,24 +534,29 @@ export function linkWorkspaceEdges(
       maxHops = 3
     ): { fileId: number; symbolId: number } | null => {
       const visited = new Set<number>([startFileId]);
-      let frontier: number[] = [startFileId];
+      let frontier: Array<{ fileId: number; lookupName: string }> = [
+        { fileId: startFileId, lookupName: targetName },
+      ];
       for (let hop = 0; hop < maxHops && frontier.length > 0; hop++) {
-        const nextFrontier: number[] = [];
-        for (const fid of frontier) {
-          const entries = reexportsByFile.get(fid);
+        const nextFrontier: Array<{ fileId: number; lookupName: string }> = [];
+        for (const item of frontier) {
+          const entries = reexportsByFile.get(item.fileId);
           if (!entries) continue;
-          // Prefer explicit named re-export match over wildcard '*'
-          const namedMatches = entries.filter((ent) => ent.names.includes(targetName));
+          const namedMatches = entries.filter((ent) => ent.names.includes(item.lookupName));
           const wildcardMatches = entries.filter((ent) => ent.names.includes('*'));
           for (const ent of [...namedMatches, ...wildcardMatches]) {
+            const nextLookup = ent.aliases[item.lookupName] ?? item.lookupName;
             const comps = compByFile.get(ent.targetFileId);
             if (comps && comps.length > 0) {
-              const exact = comps.find((c) => c.name === targetName) ?? comps[0]!;
+              const exact =
+                nextLookup === 'default'
+                  ? (comps.find((c) => c.isDefault) ?? comps[0]!)
+                  : (comps.find((c) => c.name === nextLookup) ?? comps[0]!);
               return { fileId: ent.targetFileId, symbolId: exact.symbolId };
             }
             if (!visited.has(ent.targetFileId)) {
               visited.add(ent.targetFileId);
-              nextFrontier.push(ent.targetFileId);
+              nextFrontier.push({ fileId: ent.targetFileId, lookupName: nextLookup });
             }
           }
         }
@@ -408,7 +566,8 @@ export function linkWorkspaceEdges(
     };
 
     for (const edge of barrelRenderEdges) {
-      const resolved = resolveBarrelTarget(edge.target_file_id, edge.target_name);
+      const lookupName = extractPayloadExportedName(edge.payload_json) ?? edge.target_name;
+      const resolved = resolveBarrelTarget(edge.target_file_id, lookupName);
       if (!resolved) continue;
       updateEdgeStmt.run(resolved.fileId, resolved.symbolId, edge.id);
       linkedRenders++;

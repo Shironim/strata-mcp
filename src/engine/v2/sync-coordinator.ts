@@ -4,6 +4,7 @@ import { defaultPluginRegistry } from '../../plugins';
 import { IGNORED_DIRS, isConfigFile } from '../collector';
 import { canonicalizePath } from '../path-resolver';
 import {
+  getWorkspaceRevision,
   syncDirtyFilesV3,
   syncWorkspaceV3,
   type DirtySyncFileCache,
@@ -251,6 +252,7 @@ export class WorkspaceSyncCoordinator {
           edgesIndexed: counts.e,
           durationMs: 0,
           workersUsed: 1,
+          workspaceRevision: getWorkspaceRevision(db),
         };
       }
 

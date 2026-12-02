@@ -29,6 +29,7 @@ export interface PaginationMeta {
 export interface QueryEnvelope<TData> {
   scope: string;
   verification: VerificationTier;
+  workspaceRevision?: string;
   data: TData;
   pagination?: PaginationMeta;
   omissions: OmissionRecord[];
@@ -44,30 +45,46 @@ export interface ServiceRuntimeOptions {
 }
 
 /**
- * Pure cursor encoder/decoder for deterministic offset pagination.
+ * Pure cursor encoder/decoder for deterministic offset pagination, optionally bound to workspaceRevision.
  */
-export function encodeOffsetCursor(offset: number): string {
-  return `o_${Math.max(0, Math.trunc(offset))}`;
+export function encodeOffsetCursor(offset: number, workspaceRevision?: string): string {
+  const safeOffset = Math.max(0, Math.trunc(offset));
+  return workspaceRevision ? `o_${safeOffset}@${workspaceRevision}` : `o_${safeOffset}`;
+}
+
+export function decodeCursorMetadata(cursor?: string): { offset: number; revision?: string } {
+  if (!cursor) return { offset: 0 };
+  const match = /^o_(\d+)(?:@(.+))?$/.exec(cursor.trim());
+  if (!match) return { offset: 0 };
+  const parsed = Number.parseInt(match[1], 10);
+  const offset = Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
+  const revision = match[2]?.trim() || undefined;
+  return { offset, revision };
 }
 
 export function decodeOffsetCursor(cursor?: string): number {
-  if (!cursor) return 0;
-  const match = /^o_(\d+)$/.exec(cursor.trim());
-  if (!match) return 0;
-  const parsed = Number.parseInt(match[1], 10);
-  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
+  return decodeCursorMetadata(cursor).offset;
 }
 
 /**
  * Pure pagination helper used uniformly across all services (SSOT).
+ * Emits a `STALE_CURSOR` diagnostic when a cursor's revision mismatches the active workspaceRevision.
  */
 export function paginateItems<T>(
   items: readonly T[],
   limit: number,
-  cursor?: string
+  cursor?: string,
+  workspaceRevision?: string,
+  diagnostics?: DiagnosticRecord[]
 ): { page: T[]; pagination: PaginationMeta } {
   const safeLimit = Math.max(1, Math.min(500, Math.trunc(limit)));
-  const offset = decodeOffsetCursor(cursor);
+  const { offset, revision: cursorRevision } = decodeCursorMetadata(cursor);
+  if (cursorRevision && workspaceRevision && cursorRevision !== workspaceRevision && diagnostics) {
+    diagnostics.push({
+      code: 'STALE_CURSOR',
+      message: `Pagination cursor revision "${cursorRevision}" does not match current workspace revision "${workspaceRevision}"; re-query from page 1 for a consistent snapshot.`,
+    });
+  }
   const page = items.slice(offset, offset + safeLimit);
   const nextOffset = offset + page.length;
   const hasMore = nextOffset < items.length;
@@ -79,7 +96,7 @@ export function paginateItems<T>(
       limit: safeLimit,
       offset,
       hasMore,
-      nextCursor: hasMore ? encodeOffsetCursor(nextOffset) : null,
+      nextCursor: hasMore ? encodeOffsetCursor(nextOffset, workspaceRevision) : null,
     },
   };
 }

@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promises as fs, existsSync } from 'node:fs';
 import { extname, join, relative } from 'node:path';
+import { ANALYSIS_FINGERPRINT } from '../../version';
 import { defaultPluginRegistry } from '../../plugins';
 import { canonicalizePath } from '../path-resolver';
 import { iterateFiles } from '../collector';
@@ -54,6 +55,7 @@ export interface FastSyncStats {
   edgesIndexed: number;
   durationMs: number;
   workersUsed?: number;
+  workspaceRevision?: string;
 }
 
 function getMeta(db: Database, key: string): string | null {
@@ -63,6 +65,51 @@ function getMeta(db: Database, key: string): string | null {
 
 function setMeta(db: Database, key: string, value: string): void {
   db.run('INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)', [key, value]);
+}
+
+/**
+ * Returns the current workspace index revision token stored in SQLite meta, if initialized.
+ */
+export function getWorkspaceRevision(db: Database): string | undefined {
+  return getMeta(db, 'workspace_revision') ?? undefined;
+}
+
+function refreshWorkspaceRevision(
+  db: Database,
+  engineFingerprint: string,
+  pkgFingerprint?: string,
+  forceAdvance = false
+): string {
+  const effectivePkgFp = pkgFingerprint ?? getMeta(db, 'packages_fingerprint') ?? '';
+  const fileRows = db
+    .query('SELECT path, content_hash FROM files ORDER BY path ASC')
+    .all() as Array<{ path: string; content_hash: string }>;
+
+  const hasher = createHash('sha256');
+  hasher.update(engineFingerprint);
+  hasher.update('\0');
+  hasher.update(effectivePkgFp);
+  for (const r of fileRows) {
+    hasher.update('\0');
+    hasher.update(r.path);
+    hasher.update(':');
+    hasher.update(r.content_hash);
+  }
+  const digest = hasher.digest('hex');
+
+  const prevDigest = getMeta(db, 'workspace_digest');
+  const existingRev = getMeta(db, 'workspace_revision');
+  if (!forceAdvance && prevDigest === digest && existingRev) {
+    return existingRev;
+  }
+
+  const prevEpoch = Number.parseInt(getMeta(db, 'workspace_epoch') ?? '0', 10);
+  const nextEpoch = Number.isFinite(prevEpoch) && prevEpoch >= 0 ? prevEpoch + 1 : 1;
+  const rev = `rev:${nextEpoch}:${digest.slice(0, 8)}`;
+  setMeta(db, 'workspace_epoch', String(nextEpoch));
+  setMeta(db, 'workspace_digest', digest);
+  setMeta(db, 'workspace_revision', rev);
+  return rev;
 }
 
 function computeGitStateFingerprint(absRoot: string): string | null {
@@ -309,20 +356,26 @@ export async function syncWorkspaceV3(
   const absRoot = canonicalizePath(workspaceRoot);
   const db = options.db ?? defaultWarmDbPool.get(absRoot, options);
 
+  const engineChanged = getMeta(db, 'engine_fingerprint') !== ANALYSIS_FINGERPRINT;
+  const effectiveForce = Boolean(options.force) || engineChanged;
+  const effectivePackageKey = engineChanged ? undefined : options.packageKey;
+
   const allPackages = discoverWorkspacePackages(absRoot);
-  const targetPackages = options.packageKey
-    ? allPackages.filter((p) => p.packageKey === options.packageKey)
+  const targetPackages = effectivePackageKey
+    ? allPackages.filter((p) => p.packageKey === effectivePackageKey)
     : allPackages;
 
   const pkgFingerprint = createHash('sha256')
     .update(JSON.stringify(allPackages.map((p) => [p.packageKey, p.manifestHash])))
     .digest('hex');
 
-  // Level 0: Clean Git HEAD fast-path (only when syncing full workspace and not forced)
-  if (!options.force && !options.packageKey) {
+  // Level 0: Clean Git HEAD fast-path (only when syncing full workspace, engine unchanged, and not forced)
+  if (!effectiveForce && !effectivePackageKey) {
     const gitState = computeGitStateFingerprint(absRoot);
+    const existingRevision = getWorkspaceRevision(db);
     if (
       gitState &&
+      existingRevision &&
       getMeta(db, 'git_clean_head') === gitState &&
       getMeta(db, 'packages_fingerprint') === pkgFingerprint
     ) {
@@ -341,6 +394,7 @@ export async function syncWorkspaceV3(
         symbolsIndexed: counts.s,
         edgesIndexed: counts.e,
         durationMs: Math.round((performance.now() - start) * 100) / 100,
+        workspaceRevision: existingRevision,
       };
     }
   }
@@ -383,7 +437,7 @@ export async function syncWorkspaceV3(
     }
 
     // Remove packages that no longer exist on disk (only on full workspace sync)
-    if (!options.packageKey) {
+    if (!effectivePackageKey) {
       const validKeys = new Set(allPackages.map((p) => p.packageKey));
       const existingPkgs = db.query('SELECT id, package_key FROM packages').all() as Array<{
         id: number;
@@ -491,7 +545,7 @@ export async function syncWorkspaceV3(
       const size = st.size;
       const prev = existingFiles.get(filePath);
 
-      if (!options.force && prev && prev.mtime === mtime && prev.size === size) {
+      if (!effectiveForce && prev && prev.mtime === mtime && prev.size === size) {
         unchanged++;
         continue;
       }
@@ -516,7 +570,7 @@ export async function syncWorkspaceV3(
 
   // Build in-memory knownFiles set for O(1) import resolution without disk statSync syscalls
   let knownFiles: Set<string>;
-  if (!options.packageKey) {
+  if (!effectivePackageKey) {
     knownFiles = seenOnDisk;
   } else {
     knownFiles = new Set(seenOnDisk);
@@ -569,7 +623,7 @@ export async function syncWorkspaceV3(
           }),
           allPackages,
           knownFiles,
-          force: Boolean(options.force),
+          force: effectiveForce,
           maxWorkers: options.maxWorkers,
           onProgress: (completed, total) => {
             emitProgress?.({ stage: 'parse', status: 'progress', completed, total });
@@ -605,6 +659,7 @@ export async function syncWorkspaceV3(
     }
   } else {
     const importCache = new Map<string, string | undefined>();
+    const mtimeOnlyUpdates: Array<{ id: number; mtime: number; size: number }> = [];
 
     for (let i = 0; i < toExtract.length; i += IO_BATCH_SIZE) {
       const batch = toExtract.slice(i, i + IO_BATCH_SIZE);
@@ -615,9 +670,9 @@ export async function syncWorkspaceV3(
         const contentHash = createHash('sha256').update(content).digest('hex');
         const prev = existingFiles.get(item.filePath);
 
-        // Content hash identical despite mtime touch -> update mtime only, skip re-extract
-        if (!options.force && prev && prev.contentHash === contentHash) {
-          db.run('UPDATE files SET mtime = ?, size = ? WHERE id = ?', [item.mtime, item.size, prev.id]);
+        // Content hash identical despite mtime touch -> batch mtime update, skip re-extract
+        if (!effectiveForce && prev && prev.contentHash === contentHash) {
+          mtimeOnlyUpdates.push({ id: prev.id, mtime: item.mtime, size: item.size });
           unchanged++;
           parsedCount++;
           continue;
@@ -654,6 +709,15 @@ export async function syncWorkspaceV3(
         total: toExtract.length,
       });
     }
+
+    if (mtimeOnlyUpdates.length > 0) {
+      const updateMtimeStmt = db.prepare('UPDATE files SET mtime = ?, size = ? WHERE id = ?');
+      db.transaction(() => {
+        for (const u of mtimeOnlyUpdates) {
+          updateMtimeStmt.run(u.mtime, u.size, u.id);
+        }
+      }).immediate();
+    }
   }
 
   emitProgress?.({
@@ -671,7 +735,7 @@ export async function syncWorkspaceV3(
 
   const routesByPkg = new Map<number, Awaited<ReturnType<typeof scanRoutes>>>();
   let totalRoutesResolved = 0;
-  if (added > 0 || modified > 0 || deletedFileIds.length > 0 || options.force) {
+  if (added > 0 || modified > 0 || deletedFileIds.length > 0 || effectiveForce) {
     for (const pkg of targetPackages) {
       if (pkg.router && pkg.router !== 'none') {
         try {
@@ -697,10 +761,15 @@ export async function syncWorkspaceV3(
   emitProgress?.({ stage: 'commit', status: 'start' });
 
   const useFullFtsRebuild =
-    Boolean(options.force) ||
+    effectiveForce ||
     existingFiles.size === 0 ||
     deletedPkgCount > 0 ||
     extractedBatch.length > existingFiles.size / 2;
+
+  const prevPkgFingerprint = getMeta(db, 'packages_fingerprint');
+  let workspaceRevision = getWorkspaceRevision(db);
+  // Compute git state outside the SQLite write lock to avoid blocking concurrent readers/writers
+  const gitState = !effectivePackageKey ? computeGitStateFingerprint(absRoot) : null;
 
   db.transaction(() => {
     const fileIdByPath = new Map<string, number>();
@@ -742,10 +811,26 @@ export async function syncWorkspaceV3(
     }
 
     setMeta(db, 'packages_fingerprint', pkgFingerprint);
-    if (!options.packageKey) {
-      const gitState = computeGitStateFingerprint(absRoot);
+    setMeta(db, 'engine_fingerprint', ANALYSIS_FINGERPRINT);
+    if (!effectivePackageKey) {
       if (gitState) setMeta(db, 'git_clean_head', gitState);
       else db.run("DELETE FROM meta WHERE key = 'git_clean_head'");
+    }
+
+    if (
+      !workspaceRevision ||
+      extractedBatch.length > 0 ||
+      deletedFileIds.length > 0 ||
+      deletedPkgCount > 0 ||
+      engineChanged ||
+      prevPkgFingerprint !== pkgFingerprint
+    ) {
+      workspaceRevision = refreshWorkspaceRevision(
+        db,
+        ANALYSIS_FINGERPRINT,
+        pkgFingerprint,
+        engineChanged
+      );
     }
   }).immediate();
 
@@ -761,7 +846,7 @@ export async function syncWorkspaceV3(
     .get() as { s: number; e: number };
 
   return {
-    mode: options.force || existingFiles.size === 0 ? 'full' : 'incremental',
+    mode: effectiveForce || existingFiles.size === 0 ? 'full' : 'incremental',
     packagesSynced: targetPackages.length,
     added,
     modified,
@@ -771,6 +856,7 @@ export async function syncWorkspaceV3(
     edgesIndexed: totals.e,
     durationMs: Math.round((performance.now() - start) * 100) / 100,
     workersUsed,
+    workspaceRevision,
   };
 }
 
@@ -793,6 +879,10 @@ export async function syncDirtyFilesV3(
   const start = performance.now();
   const absRoot = canonicalizePath(workspaceRoot);
   const db = options.db ?? defaultWarmDbPool.get(absRoot, options);
+
+  if (getMeta(db, 'engine_fingerprint') !== ANALYSIS_FINGERPRINT) {
+    return syncWorkspaceV3(absRoot, { ...options, force: true });
+  }
 
   const allPackages = discoverWorkspacePackages(absRoot);
   const pkgRows = db.query('SELECT id, package_key FROM packages').all() as Array<{
@@ -898,6 +988,7 @@ export async function syncDirtyFilesV3(
   }> = [];
   let added = 0;
   let modified = 0;
+  const mtimeOnlyUpdates: Array<{ id: number; mtime: number; size: number }> = [];
 
   for (const item of toParse) {
     let content: string;
@@ -917,11 +1008,7 @@ export async function syncDirtyFilesV3(
 
     const contentHash = createHash('sha256').update(content).digest('hex');
     if (!options.force && item.prev && item.prev.content_hash === contentHash) {
-      db.run('UPDATE files SET mtime = ?, size = ? WHERE id = ?', [
-        item.mtime,
-        item.size,
-        item.prev.id,
-      ]);
+      mtimeOnlyUpdates.push({ id: item.prev.id, mtime: item.mtime, size: item.size });
       unchanged++;
       continue;
     }
@@ -949,17 +1036,34 @@ export async function syncDirtyFilesV3(
     });
   }
 
-  if (extractedBatch.length > 0 || deletedFileIds.length > 0) {
+  let workspaceRevision = getWorkspaceRevision(db);
+  if (
+    extractedBatch.length > 0 ||
+    deletedFileIds.length > 0 ||
+    mtimeOnlyUpdates.length > 0 ||
+    !workspaceRevision
+  ) {
     db.transaction(() => {
-      persistSyncBatch(db, {
-        deletedFileIds,
-        extractedBatch,
-        fileIdByPath,
-        useFullFtsRebuild: false,
-        loadAllFilesForEdges: false,
-      });
+      if (mtimeOnlyUpdates.length > 0) {
+        const updateMtimeStmt = db.prepare('UPDATE files SET mtime = ?, size = ? WHERE id = ?');
+        for (const u of mtimeOnlyUpdates) {
+          updateMtimeStmt.run(u.mtime, u.size, u.id);
+        }
+      }
+      if (extractedBatch.length > 0 || deletedFileIds.length > 0) {
+        persistSyncBatch(db, {
+          deletedFileIds,
+          extractedBatch,
+          fileIdByPath,
+          useFullFtsRebuild: false,
+          loadAllFilesForEdges: false,
+        });
 
-      db.run("DELETE FROM meta WHERE key = 'git_clean_head'");
+        db.run("DELETE FROM meta WHERE key = 'git_clean_head'");
+      }
+      if (extractedBatch.length > 0 || deletedFileIds.length > 0 || !workspaceRevision) {
+        workspaceRevision = refreshWorkspaceRevision(db, ANALYSIS_FINGERPRINT);
+      }
     }).immediate();
   }
 
@@ -978,5 +1082,6 @@ export async function syncDirtyFilesV3(
     edgesIndexed: totals.e,
     durationMs: Math.round((performance.now() - start) * 100) / 100,
     workersUsed: 1,
+    workspaceRevision,
   };
 }

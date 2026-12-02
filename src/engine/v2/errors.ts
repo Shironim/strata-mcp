@@ -2,7 +2,8 @@ export type DomainErrorCode =
   | 'VALIDATION_ERROR'
   | 'NOT_FOUND'
   | 'STALE_SOURCE'
-  | 'WORKSPACE_BOUNDARY_ERROR';
+  | 'WORKSPACE_BOUNDARY_ERROR'
+  | 'WORKSPACE_ROOT_REQUIRED';
 
 export class DomainError extends Error {
   constructor(
@@ -40,5 +41,12 @@ export class WorkspaceBoundaryError extends DomainError {
   constructor(message: string, details?: Record<string, unknown>) {
     super('WORKSPACE_BOUNDARY_ERROR', message, details);
     this.name = 'WorkspaceBoundaryError';
+  }
+}
+
+export class WorkspaceRootRequiredError extends DomainError {
+  constructor(message: string, details?: Record<string, unknown>) {
+    super('WORKSPACE_ROOT_REQUIRED', message, details);
+    this.name = 'WorkspaceRootRequiredError';
   }
 }

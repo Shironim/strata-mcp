@@ -251,7 +251,9 @@ function readSingleTsconfigAliases(
     }
   })();
   try {
-    const readRes = ts.readConfigFile(tsconfigFile, ts.sys.readFile);
+    const readRes = ts.readConfigFile(tsconfigFile, (p) =>
+      p === tsconfigFile ? rawText : ts.sys.readFile(p)
+    );
     if (readRes.error || !readRes.config) {
       return { references: [], rawText };
     }
@@ -270,9 +272,16 @@ function readSingleTsconfigAliases(
       }
     }
 
+    // Use a non-scanning ParseConfigHost so TypeScript resolves extends/paths/baseUrl without walking the repo tree.
+    const noScanHost: ts.ParseConfigHost = {
+      useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
+      readDirectory: () => [],
+      fileExists: ts.sys.fileExists,
+      readFile: (p) => (p === tsconfigFile ? rawText : ts.sys.readFile(p)),
+    };
     const parsed = ts.parseJsonConfigFileContent(
       readRes.config,
-      ts.sys,
+      noScanHost,
       configDir,
       undefined,
       tsconfigFile
@@ -388,7 +397,14 @@ function buildPackageInfo(workspaceRoot: string, pkgRoot: string): WorkspacePack
 
   const pkgPath = join(canonicalPkgRoot, 'package.json');
   const rawPkg = existsSync(pkgPath) ? readFileSync(pkgPath, 'utf8') : '';
-  const pkg = rawPkg ? readJsonSafe(pkgPath) : null;
+  let pkg: Record<string, any> | null = null;
+  if (rawPkg) {
+    try {
+      pkg = JSON.parse(rawPkg) as Record<string, any>;
+    } catch {
+      pkg = null;
+    }
+  }
   const tsconfigPath = findPackageTsconfig(canonicalPkgRoot);
   const rawTsconfig = tsconfigPath && existsSync(tsconfigPath) ? readFileSync(tsconfigPath, 'utf8') : '';
 
@@ -565,11 +581,13 @@ export function discoverWorkspacePackages(workspaceRoot: string): WorkspacePacka
 }
 
 const RESOLVE_FILE_EXTS = ['', '.ts', '.tsx', '.vue', '.svelte', '.astro', '.js', '.jsx'] as const;
+const KNOWN_SOURCE_EXTS = new Set<string>(['.ts', '.tsx', '.vue', '.svelte', '.astro', '.js', '.jsx', '.mjs', '.cjs', '.json']);
 const RESOLVE_INDEX_EXTS = ['.ts', '.tsx', '.js', '.jsx', '.vue'] as const;
 
 function tryResolveCandidateFile(candidate: string, fileSet?: ReadonlySet<string>): string | null {
   const canonBase = canonicalizePath(candidate);
-  const exts = extname(canonBase) ? ([''] as const) : RESOLVE_FILE_EXTS;
+  const existingExt = extname(canonBase).toLowerCase();
+  const exts = KNOWN_SOURCE_EXTS.has(existingExt) ? ([''] as const) : RESOLVE_FILE_EXTS;
   if (fileSet) {
     for (const ext of exts) {
       const full = canonBase + ext;

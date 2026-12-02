@@ -35,6 +35,11 @@ export function stripVirtualTsxSuffix(filePath: string): string {
 export class VirtualFileRegistry {
   private readonly byOriginal = new Map<string, CachedVirtualEntry>();
   private readonly originalByVirtual = new Map<string, string>();
+  private readonly maxEntries: number;
+
+  constructor(maxEntries = 1000) {
+    this.maxEntries = maxEntries;
+  }
 
   private toEntry(cached: CachedVirtualEntry): VirtualRegistryEntry {
     return {
@@ -58,6 +63,9 @@ export class VirtualFileRegistry {
 
     const cached = this.byOriginal.get(abs);
     if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      // Refresh LRU position
+      this.byOriginal.delete(abs);
+      this.byOriginal.set(abs, cached);
       return this.toEntry(cached);
     }
 
@@ -72,8 +80,17 @@ export class VirtualFileRegistry {
       rawContent,
       doc,
     };
+    this.byOriginal.delete(abs);
     this.byOriginal.set(abs, entry);
     this.originalByVirtual.set(doc.virtualPath, abs);
+
+    while (this.byOriginal.size > this.maxEntries) {
+      const oldest = this.byOriginal.keys().next().value;
+      if (!oldest) break;
+      const evicted = this.byOriginal.get(oldest);
+      if (evicted) this.originalByVirtual.delete(evicted.doc.virtualPath);
+      this.byOriginal.delete(oldest);
+    }
 
     return this.toEntry(entry);
   }
@@ -94,6 +111,16 @@ export class VirtualFileRegistry {
     if (cached) {
       this.originalByVirtual.delete(cached.doc.virtualPath);
       this.byOriginal.delete(abs);
+    }
+  }
+
+  evictPrefix(rootPath: string): void {
+    const prefix = canonicalizePath(rootPath).replace(/\/+$/, '') + '/';
+    for (const [origPath, entry] of this.byOriginal.entries()) {
+      if (origPath.startsWith(prefix)) {
+        this.originalByVirtual.delete(entry.doc.virtualPath);
+        this.byOriginal.delete(origPath);
+      }
     }
   }
 

@@ -9,171 +9,39 @@ import {
   type WorkspacePackageInfo,
 } from './workspace-packages';
 
-export type ExtractedSymbolKind =
-  | 'component'
-  | 'function'
-  | 'class'
-  | 'method'
-  | 'composable'
-  | 'store'
-  | 'context'
-  | 'type'
-  | 'interface'
-  | 'enum'
-  | 'variable'
-  | 'prop'
-  | 'emit'
-  | 'slot'
-  | 'model';
+import type {
+  ExtractedEdge,
+  ExtractedEdgeKind,
+  ExtractedSymbol,
+  ExtractedSymbolKind,
+  Tier1ExtractionResult,
+} from './extractor/types';
+export type {
+  ExtractedEdge,
+  ExtractedEdgeKind,
+  ExtractedSymbol,
+  ExtractedSymbolKind,
+  Tier1ExtractionResult,
+} from './extractor/types';
+import {
+  buildOwnerSpanIndex,
+  classifyCallableKind,
+  compactSignature,
+  CONTAINER_SYMBOL_KINDS,
+  containsJsxNode,
+  extractMethodFromOptionsArg,
+  extractUrlText,
+  hasExportModifier,
+  HTTP_CLIENT_METHODS,
+  isPageOrLayoutPath,
+  lookupEnclosingOwner,
+  mapToOriginal,
+  OWNER_SYMBOL_KINDS,
+  posFromStarts,
+  unwrapComponentInitializer,
+} from './extractor/ast-utils';
+import { extractVueMacros } from './extractor/vue-macros';
 
-export interface ExtractedSymbol {
-  symbolUid: string;
-  name: string;
-  kind: ExtractedSymbolKind;
-  parentSymbolUid?: string;
-  isExported: boolean;
-  isDefault: boolean;
-  signature: string;
-  startOffset: number;
-  endOffset: number;
-  startLine: number;
-  endLine: number;
-  meta?: Record<string, unknown>;
-}
-
-export type ExtractedEdgeKind =
-  | 'imports'
-  | 'reexports'
-  | 'renders'
-  | 'calls'
-  | 'reads_state'
-  | 'writes_state'
-  | 'watches_state'
-  | 'passes_prop'
-  | 'listens_event'
-  | 'provides_context'
-  | 'consumes_context'
-  | 'extends_type'
-  | 'outbound_http'
-  | 'submits_form';
-
-export interface ExtractedEdge {
-  sourceSymbolUid?: string;
-  targetFilePath?: string;
-  targetName: string;
-  edgeKind: ExtractedEdgeKind;
-  isDynamic: boolean;
-  confidence: 'syntax' | 'semantic' | 'heuristic';
-  lineNumber: number;
-  startOffset: number;
-  endOffset: number;
-  payload?: Record<string, unknown>;
-}
-
-export interface Tier1ExtractionResult {
-  filePath: string;
-  relPath: string;
-  framework: string;
-  contentHash: string;
-  lineCount: number;
-  templateLines: number;
-  isPage: boolean;
-  isLayout: boolean;
-  renderBoundary: string;
-  boundaryDirective?: string;
-  symbols: ExtractedSymbol[];
-  edges: ExtractedEdge[];
-  omissionsCount: number;
-  contractSummary: Record<string, unknown>;
-}
-
-function hasExportModifier(node: ts.Node): { isExported: boolean; isDefault: boolean } {
-  const mods = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined;
-  if (!mods) return { isExported: false, isDefault: false };
-  let isExported = false;
-  let isDefault = false;
-  for (const m of mods) {
-    if (m.kind === ts.SyntaxKind.ExportKeyword) isExported = true;
-    if (m.kind === ts.SyntaxKind.DefaultKeyword) isDefault = true;
-  }
-  return { isExported, isDefault };
-}
-
-const NON_COMPONENT_UPPER_NAMES = new Set([
-  'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS',
-  'PROPFIND', 'MKCOL', 'COPY', 'MOVE', 'LOCK', 'UNLOCK',
-]);
-
-function classifyCallableKind(name: string, isJsxFile: boolean): ExtractedSymbolKind {
-  if (/^use[A-Z][A-Za-z0-9_$]*Store$/.test(name)) return 'store';
-  if (/^use[A-Z][A-Za-z0-9_$]*$/.test(name)) return 'composable';
-  if (
-    isJsxFile &&
-    !NON_COMPONENT_UPPER_NAMES.has(name) &&
-    !/^[A-Z0-9_]+$/.test(name) &&
-    /^[A-Z][A-Za-z0-9_$]*$/.test(name)
-  ) {
-    return 'component';
-  }
-  return 'function';
-}
-
-function compactSignature(node: ts.Node, sf: ts.SourceFile): string {
-  const text = node.getText(sf);
-  const bodyIdx = text.indexOf('{');
-  const head = bodyIdx > 0 ? text.slice(0, bodyIdx).trim() : text.split('\n')[0].trim();
-  return head.replace(/\s+/g, ' ').slice(0, 180);
-}
-
-function isPageOrLayoutPath(relPath: string): { isPage: boolean; isLayout: boolean } {
-  const norm = relPath.replace(/\\/g, '/').toLowerCase();
-  const base = basename(norm);
-  const isLayout =
-    base.startsWith('layout.') ||
-    norm.includes('/layouts/') ||
-    norm.startsWith('layouts/');
-  const isPage =
-    !isLayout &&
-    (norm.startsWith('pages/') ||
-      norm.includes('/pages/') ||
-      norm.startsWith('src/pages/') ||
-      norm.startsWith('views/') ||
-      norm.includes('/views/') ||
-      /^app\/(?:.+\/)?page\.[a-z]+$/.test(norm) ||
-      /^src\/app\/(?:.+\/)?page\.[a-z]+$/.test(norm) ||
-      /\+page\.svelte$/.test(norm));
-  return { isPage, isLayout };
-}
-
-function posFromStarts(rawContent: string, rawLineStarts: number[], offset: number) {
-  assertSafeOffset(rawContent, offset);
-  return positionFromLineStarts(rawLineStarts, offset);
-}
-
-function mapToOriginal(
-  doc: VirtualDocument,
-  rawContent: string,
-  rawLineStarts: number[],
-  virtStart: number,
-  virtEnd: number
-): { startOffset: number; endOffset: number; startLine: number; endLine: number } {
-  const mapped = doc.toOriginalSpan(virtStart, virtEnd);
-  const startOffset = mapped ? mapped.start : 0;
-  const endOffset = mapped ? mapped.end : startOffset;
-  const startPos = posFromStarts(rawContent, rawLineStarts, startOffset);
-  const endPos = posFromStarts(rawContent, rawLineStarts, endOffset);
-  return {
-    startOffset,
-    endOffset,
-    startLine: startPos.line,
-    endLine: Math.max(startPos.line, endPos.line),
-  };
-}
-
-/**
- * Single-pass fast Tier-1 extractor that converts any supported frontend file
- * into normalized symbols and edges using the FrameworkPlugin VirtualDocument.
- */
 export function extractTier1File(
   filePath: string,
   rawContent: string,
@@ -187,8 +55,12 @@ export function extractTier1File(
   if (!plugin) return null;
 
   const contentHash = precomputedHash ?? hashSourceContent(rawContent);
-  const doc = plugin.projectToVirtualTs(filePath, rawContent, contentHash);
-  const facts = plugin.extractTier1Facts(doc, rawContent);
+  const { doc, facts } = plugin.projectAndExtract
+    ? plugin.projectAndExtract(filePath, rawContent, contentHash)
+    : (() => {
+        const projected = plugin.projectToVirtualTs(filePath, rawContent, contentHash);
+        return { doc: projected, facts: plugin.extractTier1Facts(projected, rawContent) };
+      })();
   const rawLineStarts = lineStarts(rawContent);
   const relPath = relative(pkg.rootPath, filePath).replace(/\\/g, '/');
   const fullKeyPrefix = `${pkg.packageKey}/${relPath}`;
@@ -365,9 +237,13 @@ export function extractTier1File(
       const targetFilePath = resolveImportTarget(specifier);
       const pos = mapToOriginal(doc, rawContent, rawLineStarts, stmt.getStart(sf), stmt.getEnd());
       const exportedNames: string[] = [];
+      const aliases: Record<string, string> = {};
       if (stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
         for (const el of stmt.exportClause.elements) {
           exportedNames.push(el.name.text);
+          if (el.propertyName) {
+            aliases[el.name.text] = el.propertyName.text;
+          }
         }
       } else {
         exportedNames.push('*');
@@ -381,18 +257,19 @@ export function extractTier1File(
         lineNumber: pos.startLine,
         startOffset: pos.startOffset,
         endOffset: pos.endOffset,
-        payload: { names: exportedNames },
+        payload: Object.keys(aliases).length > 0 ? { names: exportedNames, aliases } : { names: exportedNames },
       });
       continue;
     }
 
-    if (ts.isFunctionDeclaration(stmt) && stmt.name) {
-      const name = stmt.name.text;
+    if (ts.isFunctionDeclaration(stmt)) {
       const { isExported, isDefault } = hasExportModifier(stmt);
-      const kind = classifyCallableKind(name, isJsxFile);
+      if (!stmt.name && !isDefault) continue;
+      const name = stmt.name ? stmt.name.text : 'default';
+      const isDefaultJsxComp = !stmt.name && isDefault && isJsxFile && containsJsxNode(stmt);
+      const kind = classifyCallableKind(name, isJsxFile, isDefaultJsxComp);
       const pos = mapToOriginal(doc, rawContent, rawLineStarts, stmt.getStart(sf), stmt.getEnd());
       const uid = nextUid(kind, name);
-      if (kind === 'component' && !rootComponentUid) rootComponentUid = uid;
       symbols.push({
         symbolUid: uid,
         name,
@@ -489,7 +366,7 @@ export function extractTier1File(
         if (!ts.isIdentifier(decl.name)) continue;
         const name = decl.name.text;
         const init = decl.initializer;
-        const isFnInit = Boolean(init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init)));
+        const unwrapped = unwrapComponentInitializer(init);
         const isContextInit = Boolean(
           init &&
             ts.isCallExpression(init) &&
@@ -499,14 +376,13 @@ export function extractTier1File(
         );
         const kind: ExtractedSymbolKind = isContextInit
           ? 'context'
-          : isFnInit
-            ? classifyCallableKind(name, isJsxFile)
+          : unwrapped.isCallable
+            ? classifyCallableKind(name, isJsxFile, unwrapped.isExplicitComponent)
             : 'variable';
         // Keep exported variables, functions/composables/stores/contexts, or SFC script-setup top-level bindings
         if (!isExported && kind === 'variable' && !isSfc) continue;
         const pos = mapToOriginal(doc, rawContent, rawLineStarts, decl.getStart(sf), decl.getEnd());
         const uid = nextUid(kind, name);
-        if (kind === 'component' && !rootComponentUid) rootComponentUid = uid;
         symbols.push({
           symbolUid: uid,
           name,
@@ -524,7 +400,13 @@ export function extractTier1File(
     if (ts.isExportAssignment(stmt) && !stmt.isExportEquals) {
       const expr = stmt.expression;
       const pos = mapToOriginal(doc, rawContent, rawLineStarts, stmt.getStart(sf), stmt.getEnd());
-      if (ts.isObjectLiteralExpression(expr)) {
+      if (ts.isIdentifier(expr)) {
+        const targetSym = symbols.find((s) => s.name === expr.text && !s.parentSymbolUid);
+        if (targetSym) {
+          targetSym.isExported = true;
+          targetSym.isDefault = true;
+        }
+      } else if (ts.isObjectLiteralExpression(expr)) {
         const defUid = nextUid('variable', 'default');
         symbols.push({
           symbolUid: defUid,
@@ -567,20 +449,51 @@ export function extractTier1File(
             });
           }
         }
-      } else if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
-        const name = ts.isFunctionExpression(expr) && expr.name ? expr.name.text : 'default';
-        symbols.push({
-          symbolUid: nextUid(classifyCallableKind(name, isJsxFile), name),
-          name,
-          kind: classifyCallableKind(name, isJsxFile),
-          isExported: true,
-          isDefault: true,
-          signature: compactSignature(stmt, sf),
-          ...pos,
-        });
+      } else {
+        const unwrapped = unwrapComponentInitializer(expr);
+        if (unwrapped.isCallable) {
+          const name = ts.isFunctionExpression(expr) && expr.name ? expr.name.text : 'default';
+          const isExplicitComp = unwrapped.isExplicitComponent || (isJsxFile && containsJsxNode(expr));
+          const kind = classifyCallableKind(name, isJsxFile, isExplicitComp);
+          symbols.push({
+            symbolUid: nextUid(kind, name),
+            name,
+            kind,
+            isExported: true,
+            isDefault: true,
+            signature: compactSignature(stmt, sf),
+            ...pos,
+          });
+        }
       }
     }
   }
+
+  let ownerIndex: { sorted: readonly ExtractedSymbol[]; prefixMaxEnd: readonly number[] } | null = null;
+  const findEnclosingSymbolUid = (
+    offset: number,
+    kinds: ReadonlySet<ExtractedSymbolKind> = OWNER_SYMBOL_KINDS
+  ): string | undefined => {
+    if (kinds === OWNER_SYMBOL_KINDS && ownerIndex) {
+      return lookupEnclosingOwner(ownerIndex, offset, rootComponentUid);
+    }
+    let best: ExtractedSymbol | undefined;
+    let bestSpan = Number.POSITIVE_INFINITY;
+    for (const s of symbols) {
+      if (!kinds.has(s.kind)) continue;
+      if (s.endOffset < s.startOffset) continue;
+      if (offset < s.startOffset || offset > s.endOffset) continue;
+      const span = s.endOffset - s.startOffset;
+      if (
+        span < bestSpan ||
+        (span === bestSpan && best && best.symbolUid === rootComponentUid && s.symbolUid !== rootComponentUid)
+      ) {
+        best = s;
+        bestSpan = span;
+      }
+    }
+    return best?.symbolUid ?? rootComponentUid;
+  };
 
   // Extract named nested function declarations / function initializers inside directives/plugins (non-minified)
   if (rawContent.length <= 200_000) {
@@ -596,6 +509,7 @@ export function extractTier1File(
             symbolUid: nextUid('function', node.name.text),
             name: node.name.text,
             kind: 'function',
+            parentSymbolUid: findEnclosingSymbolUid(pos.startOffset, CONTAINER_SYMBOL_KINDS),
             isExported: false,
             isDefault: false,
             signature: compactSignature(node, sf),
@@ -612,6 +526,7 @@ export function extractTier1File(
               symbolUid: nextUid('function', node.name.text),
               name: node.name.text,
               kind: 'function',
+              parentSymbolUid: findEnclosingSymbolUid(pos.startOffset, CONTAINER_SYMBOL_KINDS),
               isExported: false,
               isDefault: false,
               signature: compactSignature(node, sf),
@@ -629,14 +544,17 @@ export function extractTier1File(
     }
   }
 
+  ownerIndex = buildOwnerSpanIndex(symbols);
+
   // 2. Template / JSX component render edges & prop/event edges
   for (const usage of facts.componentUsages) {
+    const ownerUid = findEnclosingSymbolUid(usage.originalStart);
     if (usage.tagName.endsWith('.Provider')) {
       const ctxName = usage.tagName.slice(0, -'.Provider'.length);
       const ctxImp = importTargetByLocal.get(ctxName);
       const startPos = posFromStarts(rawContent, rawLineStarts, usage.originalStart);
       edges.push({
-        sourceSymbolUid: rootComponentUid,
+        sourceSymbolUid: ownerUid,
         targetFilePath: ctxImp?.targetFilePath,
         targetName: ctxName,
         edgeKind: 'provides_context',
@@ -647,10 +565,25 @@ export function extractTier1File(
         endOffset: usage.originalEnd,
       });
     }
-    const imp = importTargetByLocal.get(usage.normalizedName) ?? importTargetByLocal.get(usage.tagName);
+    const dotIdx = usage.tagName.indexOf('.');
+    const rootTag = dotIdx > 0 ? usage.tagName.slice(0, dotIdx) : usage.tagName;
+    const directImp =
+      importTargetByLocal.get(usage.normalizedName) ?? importTargetByLocal.get(usage.tagName);
+    const rootImp = !directImp && dotIdx > 0 ? importTargetByLocal.get(rootTag) : undefined;
+    const imp = directImp ?? rootImp;
+    let exportedName: string | undefined;
+    if (imp) {
+      if (rootImp && dotIdx > 0 && imp.exportedName === '*') {
+        exportedName = usage.tagName.slice(dotIdx + 1);
+      } else if (!rootImp && imp.exportedName !== usage.normalizedName) {
+        exportedName = imp.exportedName;
+      } else if (rootImp && dotIdx > 0) {
+        exportedName = imp.exportedName;
+      }
+    }
     const startPos = posFromStarts(rawContent, rawLineStarts, usage.originalStart);
     edges.push({
-      sourceSymbolUid: rootComponentUid,
+      sourceSymbolUid: ownerUid,
       targetFilePath: imp?.targetFilePath,
       targetName: usage.normalizedName,
       edgeKind: 'renders',
@@ -664,6 +597,7 @@ export function extractTier1File(
         props: usage.props.map((p) => p.name),
         events: usage.events.map((e) => e.name),
         hasDynamicSpread: usage.hasDynamicSpread,
+        ...(exportedName ? { exportedName } : {}),
       },
     });
   }
@@ -745,7 +679,7 @@ export function extractTier1File(
         writeValueStartOffsets.add(target.accessNode.getStart(sf));
         const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
         edges.push({
-          sourceSymbolUid: rootComponentUid,
+          sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
           targetName: target.stateKey,
           edgeKind: 'writes_state',
           isDynamic: false,
@@ -766,7 +700,7 @@ export function extractTier1File(
         writeValueStartOffsets.add(target.accessNode.getStart(sf));
         const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
         edges.push({
-          sourceSymbolUid: rootComponentUid,
+          sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
           targetName: target.stateKey,
           edgeKind: 'writes_state',
           isDynamic: false,
@@ -787,7 +721,7 @@ export function extractTier1File(
     ) {
       const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
       edges.push({
-        sourceSymbolUid: rootComponentUid,
+        sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
         targetName: useStateVars.get(node.expression.text)!,
         edgeKind: 'reads_state',
         isDynamic: false,
@@ -813,7 +747,7 @@ export function extractTier1File(
         if (!imp || imp.specifier === '#components' || imp.specifier === '#build/components') {
           const pos = mapToOriginal(doc, rawContent, rawLineStarts, refIdent.getStart(sf), refIdent.getEnd());
           edges.push({
-            sourceSymbolUid: rootComponentUid,
+            sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
             targetFilePath: imp?.targetFilePath,
             targetName: imp?.exportedName ?? refName,
             edgeKind: 'renders',
@@ -831,47 +765,13 @@ export function extractTier1File(
     if (ts.isCallExpression(node)) {
       const expr = node.expression;
 
-      const extractMethodFromOptionsArg = (
-        optArg: ts.Expression | undefined
-      ): { method: string; isDynamicMethod: boolean } => {
-        if (!optArg) return { method: 'GET', isDynamicMethod: false };
-        if (!ts.isObjectLiteralExpression(optArg)) {
-          return { method: 'DYNAMIC', isDynamicMethod: true };
-        }
-        for (const prop of optArg.properties) {
-          if (
-            ts.isPropertyAssignment(prop) &&
-            prop.name &&
-            (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) &&
-            prop.name.text === 'method'
-          ) {
-            if (ts.isStringLiteral(prop.initializer) || ts.isNoSubstitutionTemplateLiteral(prop.initializer)) {
-              return { method: prop.initializer.text.toUpperCase(), isDynamicMethod: false };
-            }
-            return { method: 'DYNAMIC', isDynamicMethod: true };
-          }
-          if (ts.isShorthandPropertyAssignment(prop) && prop.name.text === 'method') {
-            return { method: 'DYNAMIC', isDynamicMethod: true };
-          }
-        }
-        return { method: 'GET', isDynamicMethod: false };
-      };
-
-      const extractUrlText = (arg: ts.Expression | undefined): { url: string; isDynamic: boolean } => {
-        if (!arg) return { url: 'unknown', isDynamic: true };
-        if (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) {
-          return { url: arg.text, isDynamic: false };
-        }
-        return { url: arg.getText(sf).slice(0, 120), isDynamic: true };
-      };
-
       if (ts.isIdentifier(expr)) {
         const callee = expr.text;
         if (/^use[A-Z][A-Za-z0-9_$]*Store$/.test(callee)) {
           const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
           const imp = importTargetByLocal.get(callee);
           edges.push({
-            sourceSymbolUid: rootComponentUid,
+            sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
             targetFilePath: imp?.targetFilePath,
             targetName: callee,
             edgeKind: 'reads_state',
@@ -883,10 +783,10 @@ export function extractTier1File(
           });
         } else if (callee === 'fetch' || callee === '$fetch' || callee === 'useFetch' || callee === 'useLazyFetch') {
           const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
-          const { url, isDynamic } = extractUrlText(node.arguments[0]);
+          const { url, isDynamic } = extractUrlText(node.arguments[0], sf);
           const { method, isDynamicMethod } = extractMethodFromOptionsArg(node.arguments[1]);
           edges.push({
-            sourceSymbolUid: rootComponentUid,
+            sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
             targetName: url,
             edgeKind: 'outbound_http',
             isDynamic: isDynamic || isDynamicMethod,
@@ -898,10 +798,10 @@ export function extractTier1File(
           });
         } else if (callee === 'useSWR' || callee === 'useSWRMutation') {
           const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
-          const { url, isDynamic } = extractUrlText(node.arguments[0]);
+          const { url, isDynamic } = extractUrlText(node.arguments[0], sf);
           const isMutation = callee === 'useSWRMutation';
           edges.push({
-            sourceSymbolUid: rootComponentUid,
+            sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
             targetName: url,
             edgeKind: 'outbound_http',
             isDynamic: isDynamic || isMutation,
@@ -923,7 +823,7 @@ export function extractTier1File(
             const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
             const imp = ts.isIdentifier(arg0!) ? importTargetByLocal.get(ctxName) : undefined;
             edges.push({
-              sourceSymbolUid: rootComponentUid,
+              sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
               targetFilePath: imp?.targetFilePath,
               targetName: ctxName,
               edgeKind: 'consumes_context',
@@ -946,7 +846,7 @@ export function extractTier1File(
             const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
             const imp = ts.isIdentifier(arg0!) ? importTargetByLocal.get(ctxName) : undefined;
             edges.push({
-              sourceSymbolUid: rootComponentUid,
+              sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
               targetFilePath: imp?.targetFilePath,
               targetName: ctxName,
               edgeKind: 'provides_context',
@@ -961,7 +861,7 @@ export function extractTier1File(
           const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
           const imp = importTargetByLocal.get(callee)!;
           edges.push({
-            sourceSymbolUid: rootComponentUid,
+            sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
             targetFilePath: imp.targetFilePath,
             targetName: callee,
             edgeKind: 'calls',
@@ -970,11 +870,12 @@ export function extractTier1File(
             lineNumber: pos.startLine,
             startOffset: pos.startOffset,
             endOffset: pos.endOffset,
+            ...(imp.exportedName !== callee ? { payload: { exportedName: imp.exportedName } } : {}),
           });
         } else if (localCallableNames.has(callee)) {
           const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
           edges.push({
-            sourceSymbolUid: rootComponentUid,
+            sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
             targetFilePath: filePath,
             targetName: callee,
             edgeKind: 'calls',
@@ -987,7 +888,7 @@ export function extractTier1File(
         } else if (callee !== 'useState' && /^use[A-Z][A-Za-z0-9_$]*$/.test(callee)) {
           const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
           edges.push({
-            sourceSymbolUid: rootComponentUid,
+            sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
             targetName: callee,
             edgeKind: 'calls',
             isDynamic: false,
@@ -1006,7 +907,7 @@ export function extractTier1File(
             const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
             const imp = importTargetByLocal.get(ctxName);
             edges.push({
-              sourceSymbolUid: rootComponentUid,
+              sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
               targetFilePath: imp?.targetFilePath,
               targetName: ctxName,
               edgeKind: 'consumes_context',
@@ -1019,7 +920,6 @@ export function extractTier1File(
           }
         }
         const lowerMethodProp = methodProp.toLowerCase();
-        const HTTP_CLIENT_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'request']);
         if (HTTP_CLIENT_METHODS.has(lowerMethodProp)) {
           const receiverText = expr.expression.getText(sf);
           const receiverLeaf = ts.isIdentifier(expr.expression)
@@ -1047,27 +947,27 @@ export function extractTier1File(
                     urlPropExpr = p.initializer;
                   }
                 }
-                const extracted = extractUrlText(urlPropExpr);
+                const extracted = extractUrlText(urlPropExpr, sf);
                 url = extracted.url;
                 isDynamic = extracted.isDynamic;
                 const mRes = extractMethodFromOptionsArg(arg0);
                 method = mRes.method;
                 isDynamicMethod = mRes.isDynamicMethod;
               } else {
-                const extracted = extractUrlText(arg0);
+                const extracted = extractUrlText(arg0, sf);
                 url = extracted.url;
                 isDynamic = true;
                 method = 'DYNAMIC';
                 isDynamicMethod = true;
               }
             } else {
-              const extracted = extractUrlText(node.arguments[0]);
+              const extracted = extractUrlText(node.arguments[0], sf);
               url = extracted.url;
               isDynamic = extracted.isDynamic;
             }
 
             edges.push({
-              sourceSymbolUid: rootComponentUid,
+              sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
               targetName: url,
               edgeKind: 'outbound_http',
               isDynamic: isDynamic || isDynamicMethod,
@@ -1097,7 +997,7 @@ export function extractTier1File(
             if (!seenTemplateCalls.has(key)) {
               seenTemplateCalls.add(key);
               edges.push({
-                sourceSymbolUid: rootComponentUid,
+                sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
                 targetFilePath: filePath,
                 targetName: n.text,
                 edgeKind: 'listens_event',
@@ -1115,103 +1015,14 @@ export function extractTier1File(
       }
     }
   }
-  const emitsSet = new Set<string>();
-  const modelsList: Array<{ name: string; type?: string; required: boolean }> = [];
-  if (facts.framework === 'vue' || facts.framework === 'nuxt') {
-    const collectVueMacros = (node: ts.Node): void => {
-      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
-        const macro = node.expression.text;
-        if (macro === 'defineEmits') {
-          const arg0 = node.arguments[0];
-          if (arg0 && ts.isArrayLiteralExpression(arg0)) {
-            for (const el of arg0.elements) {
-              if (ts.isStringLiteral(el) || ts.isNoSubstitutionTemplateLiteral(el)) {
-                emitsSet.add(el.text);
-              }
-            }
-          } else if (arg0 && ts.isObjectLiteralExpression(arg0)) {
-            for (const prop of arg0.properties) {
-              if (prop.name && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))) {
-                emitsSet.add(prop.name.text);
-              }
-            }
-          }
-          const extractEmitsFromMembers = (members: ts.NodeArray<ts.TypeElement>) => {
-            for (const member of members) {
-              if (ts.isCallSignatureDeclaration(member)) {
-                const firstParam = member.parameters[0];
-                if (
-                  firstParam?.type &&
-                  ts.isLiteralTypeNode(firstParam.type) &&
-                  ts.isStringLiteral(firstParam.type.literal)
-                ) {
-                  emitsSet.add(firstParam.type.literal.text);
-                }
-              } else if (
-                ts.isPropertySignature(member) &&
-                member.name &&
-                (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name))
-              ) {
-                emitsSet.add(member.name.text);
-              }
-            }
-          };
-
-          const typeArg = node.typeArguments?.[0];
-          if (typeArg && ts.isTypeLiteralNode(typeArg)) {
-            extractEmitsFromMembers(typeArg.members);
-          } else if (typeArg && ts.isTypeReferenceNode(typeArg) && ts.isIdentifier(typeArg.typeName)) {
-            const targetTypeName = typeArg.typeName.text;
-            for (const stmt of sf.statements) {
-              if (ts.isInterfaceDeclaration(stmt) && stmt.name.text === targetTypeName) {
-                extractEmitsFromMembers(stmt.members);
-              } else if (
-                ts.isTypeAliasDeclaration(stmt) &&
-                stmt.name.text === targetTypeName &&
-                ts.isTypeLiteralNode(stmt.type)
-              ) {
-                extractEmitsFromMembers(stmt.type.members);
-              }
-            }
-          }
-        } else if (macro === 'defineModel') {
-          const arg0 = node.arguments[0];
-          const arg1 = node.arguments[1];
-          let modelName = 'modelValue';
-          let optionsObj: ts.ObjectLiteralExpression | undefined;
-          if (arg0 && (ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0))) {
-            modelName = arg0.text;
-            if (arg1 && ts.isObjectLiteralExpression(arg1)) optionsObj = arg1;
-          } else if (arg0 && ts.isObjectLiteralExpression(arg0)) {
-            optionsObj = arg0;
-          }
-          let required = false;
-          if (optionsObj) {
-            for (const prop of optionsObj.properties) {
-              if (
-                ts.isPropertyAssignment(prop) &&
-                ts.isIdentifier(prop.name) &&
-                prop.name.text === 'required' &&
-                prop.initializer.kind === ts.SyntaxKind.TrueKeyword
-              ) {
-                required = true;
-              }
-            }
-          }
-          const typeText = node.typeArguments?.[0]?.getText(sf);
-          modelsList.push({
-            name: modelName,
-            ...(typeText ? { type: typeText } : {}),
-            required,
-          });
-        }
-      }
-      ts.forEachChild(node, collectVueMacros);
-    };
-    collectVueMacros(sf);
-  }
+  const vueMacros =
+    facts.framework === 'vue' || facts.framework === 'nuxt'
+      ? extractVueMacros(sf)
+      : { emits: [], models: [] };
 
   const { isPage, isLayout } = isPageOrLayoutPath(relPath);
+  const mergedOmissions =
+    doc.omissions === facts.omissions ? doc.omissions : [...doc.omissions, ...facts.omissions];
 
   return {
     filePath,
@@ -1226,16 +1037,16 @@ export function extractTier1File(
     boundaryDirective: facts.boundaryDirective,
     symbols,
     edges,
-    omissionsCount: doc.omissions.length + facts.omissions.length,
+    omissionsCount: mergedOmissions.length,
     contractSummary: {
       slots: facts.slots,
-      emits: [...emitsSet],
-      models: modelsList,
+      emits: vueMacros.emits,
+      models: vueMacros.models,
       ...(facts.blockMetrics ? { blockMetrics: facts.blockMetrics } : {}),
       ...(facts.templateFingerprints && facts.templateFingerprints.length > 0
         ? { templateFingerprints: facts.templateFingerprints }
         : {}),
-      omissions: [...doc.omissions, ...facts.omissions],
+      omissions: mergedOmissions,
     },
   };
 }

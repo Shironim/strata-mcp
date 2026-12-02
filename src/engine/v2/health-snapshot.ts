@@ -1,7 +1,10 @@
 import type { Database } from 'bun:sqlite';
-import type { DuplicateCandidateItem, ExtractionCandidateItem } from './health-signals';
+import type {
+  DuplicateCandidateItem,
+  ExtractionCandidateItem,
+  HealthCandidateItem,
+} from './health-signals';
 import type { TemplateCloneClusterItem } from './template-clones';
-import type { HealthCandidateItem } from './workspace-map-service';
 
 export type HealthSnapshotAction = 'save' | 'diff' | 'clear';
 

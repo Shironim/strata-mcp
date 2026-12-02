@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { canonicalizePath } from '../path-resolver';
 
+/** SQLite DDL version; bump ONLY when table/column schemas change. Indexer logic changes are tracked via ANALYSIS_FINGERPRINT in meta. */
 export const SCHEMA_V3_VERSION = 5;
 
 export interface WarmDbOptions {
@@ -17,7 +18,7 @@ export function initSchemaV3(db: Database): void {
   const currentVersion =
     (db.query('PRAGMA user_version').get() as { user_version: number } | null)?.user_version ?? 0;
 
-  if (currentVersion === SCHEMA_V3_VERSION) {
+  if (currentVersion >= SCHEMA_V3_VERSION) {
     const count =
       (
         db
@@ -27,6 +28,8 @@ export function initSchemaV3(db: Database): void {
           .get() as { c: number } | null
       )?.c ?? 0;
     if (count === 8) {
+      db.exec('CREATE INDEX IF NOT EXISTS idx_symbols_parent ON symbols(parent_symbol_id);');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_edges_source_symbol ON symbol_edges(source_symbol_id, edge_kind);');
       db.exec('CREATE INDEX IF NOT EXISTS idx_edges_kind ON symbol_edges(edge_kind);');
       db.exec('CREATE INDEX IF NOT EXISTS idx_routes_file ON routes(file_id);');
       return;
@@ -160,9 +163,11 @@ export function initSchemaV3(db: Database): void {
 
       CREATE INDEX IF NOT EXISTS idx_files_package        ON files(package_id);
       CREATE INDEX IF NOT EXISTS idx_symbols_file         ON symbols(file_id);
+      CREATE INDEX IF NOT EXISTS idx_symbols_parent       ON symbols(parent_symbol_id);
       CREATE INDEX IF NOT EXISTS idx_symbols_package_kind ON symbols(package_id, kind);
       CREATE INDEX IF NOT EXISTS idx_symbols_name         ON symbols(name);
       CREATE INDEX IF NOT EXISTS idx_edges_source_file    ON symbol_edges(source_file_id, edge_kind);
+      CREATE INDEX IF NOT EXISTS idx_edges_source_symbol  ON symbol_edges(source_symbol_id, edge_kind);
       CREATE INDEX IF NOT EXISTS idx_edges_target_file    ON symbol_edges(target_file_id, edge_kind);
       CREATE INDEX IF NOT EXISTS idx_edges_target_symbol  ON symbol_edges(target_symbol_id, edge_kind);
       CREATE INDEX IF NOT EXISTS idx_edges_target_name    ON symbol_edges(target_name, edge_kind);
@@ -191,15 +196,32 @@ export class WarmDatabasePool {
 
   constructor(private readonly idleTtlMs: number = 15 * 60 * 1000) {}
 
+  getIfOpen(workspaceRoot: string, options: WarmDbOptions = {}): Database | null {
+    const absRoot = canonicalizePath(workspaceRoot);
+    const dbFilename = options.dbFilename ?? 'graph.db';
+    const key = `${absRoot}\0${dbFilename}`;
+    const existing = this.entries.get(key);
+    if (!existing) return null;
+    existing.lastUsedAt = Date.now();
+    return existing.db;
+  }
+
   get(workspaceRoot: string, options: WarmDbOptions = {}): Database {
     const absRoot = canonicalizePath(workspaceRoot);
     const dbFilename = options.dbFilename ?? 'graph.db';
     const key = `${absRoot}\0${dbFilename}`;
 
     const existing = this.entries.get(key);
+    const now = Date.now();
     if (existing) {
-      existing.lastUsedAt = Date.now();
+      existing.lastUsedAt = now;
+      if (this.entries.size > 1) {
+        this.evictIdle(now);
+      }
       return existing.db;
+    }
+    if (this.entries.size > 0) {
+      this.evictIdle(now);
     }
 
     const strataDir = join(absRoot, '.strata');

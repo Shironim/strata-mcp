@@ -1,6 +1,18 @@
 import type { Database } from 'bun:sqlite';
 import { existsSync, readFileSync } from 'node:fs';
 
+export interface HealthCandidateItem {
+  packageKey: string;
+  symbolId: string;
+  name: string;
+  kind: string;
+  filePath: string;
+  relPath: string;
+  line: number;
+  reason: string;
+  confidence: 'medium' | 'low';
+}
+
 export interface ExtractionCandidateItem {
   packageKey: string;
   filePath: string;

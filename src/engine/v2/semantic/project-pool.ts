@@ -83,12 +83,20 @@ export class SemanticProjectPool {
     return pkgs;
   }
 
+  private disposeProjectEntry(key: string, proj: ActiveProject): void {
+    proj.languageService.dispose();
+    this.active.delete(key);
+    const rootInUse = [...this.active.values()].some((p) => p.pkg.rootPath === proj.pkg.rootPath);
+    if (!rootInUse) {
+      this.virtualRegistry.evictPrefix(proj.pkg.rootPath);
+    }
+  }
+
   private evictIfNeeded(now = Date.now()): void {
     // 1. Idle TTL eviction
-    for (const [key, proj] of this.active.entries()) {
+    for (const [key, proj] of [...this.active.entries()]) {
       if (now - proj.lastUsedAt >= this.config.idleTtlMs) {
-        proj.languageService.dispose();
-        this.active.delete(key);
+        this.disposeProjectEntry(key, proj);
       }
     }
 
@@ -99,17 +107,10 @@ export class SemanticProjectPool {
       this.active.size > this.config.maxActiveProjects ||
       (overMem && this.active.size > 1)
     ) {
-      let oldestKey: string | null = null;
-      let oldestTime = Infinity;
-      for (const [key, proj] of this.active.entries()) {
-        if (proj.lastUsedAt < oldestTime) {
-          oldestTime = proj.lastUsedAt;
-          oldestKey = key;
-        }
-      }
+      const oldestKey = this.active.keys().next().value;
       if (!oldestKey) break;
-      this.active.get(oldestKey)?.languageService.dispose();
-      this.active.delete(oldestKey);
+      const oldestProj = this.active.get(oldestKey);
+      if (oldestProj) this.disposeProjectEntry(oldestKey, oldestProj);
       if (this.active.size <= 1) break;
     }
   }
@@ -126,18 +127,19 @@ export class SemanticProjectPool {
     const existing = this.active.get(projectKey);
     if (existing) {
       existing.lastUsedAt = Date.now();
+      // Refresh LRU insertion order
+      this.active.delete(projectKey);
+      this.active.set(projectKey, existing);
       return existing;
     }
 
-    // Make room before creating a new LanguageService
-    if (this.active.size >= this.config.maxActiveProjects) {
-      this.evictIfNeeded();
-      while (this.active.size >= this.config.maxActiveProjects) {
-        const firstKey = this.active.keys().next().value;
-        if (!firstKey) break;
-        this.active.get(firstKey)?.languageService.dispose();
-        this.active.delete(firstKey);
-      }
+    // Run TTL/RSS eviction before creating a new LanguageService, then enforce maxActiveProjects
+    this.evictIfNeeded();
+    while (this.active.size >= this.config.maxActiveProjects) {
+      const oldestKey = this.active.keys().next().value;
+      if (!oldestKey) break;
+      const oldestProj = this.active.get(oldestKey);
+      if (oldestProj) this.disposeProjectEntry(oldestKey, oldestProj);
     }
 
     const { host, ambientMacrosPath } = createStrataLanguageServiceHost({
@@ -206,7 +208,22 @@ export class SemanticProjectPool {
     const results: SemanticLocation[] = [];
     const seen = new Set<string>();
     for (const d of defs) {
-      const loc = this.mapVirtualLocation(d.fileName, d.textSpan, project.ambientMacrosPath);
+      let loc = this.mapVirtualLocation(d.fileName, d.textSpan, project.ambientMacrosPath);
+      if (!loc && d.fileName !== project.ambientMacrosPath) {
+        // Virtual SFC files synthesize `export default {}` for `<script setup>` components;
+        // map definitions landing on synthetic SFC export boilerplate back to the SFC file itself.
+        const entry = this.virtualRegistry.getForVirtual(d.fileName);
+        if (entry && !entry.doc.isIdentity) {
+          loc = {
+            filePath: entry.doc.originalPath,
+            startOffset: 0,
+            endOffset: 0,
+            line: 1,
+            column: 1,
+            kind: 'script',
+          };
+        }
+      }
       if (!loc) continue;
       const key = `${loc.filePath}:${loc.startOffset}:${loc.endOffset}`;
       if (seen.has(key)) continue;
