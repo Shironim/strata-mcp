@@ -6,12 +6,19 @@ Every V2 service (`mapWorkspace`, `inspectFile`, `queryGraph`, `readSlice`, `sea
 
 | Field | Type | Contract |
 |---|---|---|
+| `schemaVersion` | `string` | Envelope contract version (`'2.1'`), emitted uniformly by all 5 V2 services. |
 | `scope` | `string` | Canonical workspace root, package scope, or target file path inspected by the query. |
 | `verification` | `'graph' \| 'semantic' \| 'syntax-fallback'` | Evidence tier achieved: `'graph'` (SQLite Schema v3 index), `'semantic'` (SQLite index + TypeScript `LanguageService` / `TypeChecker`), or `'syntax-fallback'` (AST fallback when semantic expansion fails). |
+| `workspaceRevision` | `string?` | Deterministic index revision token (`rev:<epoch>:<digest8>`) for snapshot consistency across calls. |
 | `data` | `TData` | Tool-specific payload (`packages`, `routes`, `files`, `health`, `outline`, `contract`, `boundaries`, `items`, `summaryByPackage`, `tree`, `content`, or `matches`). |
-| `pagination` | `PaginationMeta?` | Present on pageable collections: `{ total, limit, offset, hasMore, nextCursor }`, where `nextCursor` uses deterministic offset encoding (`o_<offset>`). |
+| `pagination` | `PaginationMeta?` | Present on pageable collections: `{ total, limit, offset, hasMore, nextCursor }`, where `nextCursor` uses deterministic offset encoding (`o_<offset>@<workspaceRevision>`). Emits `STALE_CURSOR` if the cursor revision mismatches the active workspace revision. |
 | `omissions` | `OmissionRecord[]` | Static analysis boundaries that require manual inspection (such as `DYNAMIC_SPREAD` for `v-bind="obj"` or `{...props}`), including `code`, `filePath`, `line`, `column`, `reason`, and a hash-bound `sourceRef`. |
-| `diagnostics` | `DiagnosticRecord[]` | Actionable warnings and boundaries (such as `BUDGET_AUTO_PAGINATED`, `CONTRACT_TYPES_UNRESOLVED`, `SEMANTIC_PROP_EXPANSION_FAILED`, `DYNAMIC_HTTP_METHOD`, `COMPONENT_TREE_TRUNCATED`, `SLICE_TRUNCATED`, or `STATE_FLOW_NO_MATCHES`). |
+| `diagnostics` | `DiagnosticRecord[]` | Actionable warnings and boundaries (such as `BUDGET_AUTO_PAGINATED`, `STALE_CURSOR`, `CONTRACT_TYPES_UNRESOLVED`, `SEMANTIC_PROP_EXPANSION_FAILED`, `DYNAMIC_HTTP_METHOD`, `COMPONENT_TREE_TRUNCATED`, `SLICE_TRUNCATED`, or `STATE_FLOW_NO_MATCHES`). |
+
+## Atomic Snapshot Guard (`expectedRevision` / `expected_revision`)
+
+- Pass `expectedRevision` (or MCP tool parameter `expected_revision`) on any V2 service/tool call using the `workspaceRevision` returned by a prior call.
+- If the workspace index revision changed between calls, Strata fails deterministically with `StaleRevisionError` (`[STALE_REVISION]`, including `{ expectedRevision, currentRevision }`) instead of silently mixing edges across edits.
 
 ## Hash-Verified `sourceRef` Handles
 

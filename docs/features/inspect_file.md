@@ -11,6 +11,7 @@ Inspect a frontend file's symbol outline, TypeChecker-resolved component contrac
 | `sections` | `Array<'outline' \| 'template_outline' \| 'contract' \| 'boundaries' \| 'imports'>` | `['outline', 'contract', 'boundaries']` | Sections to include. `"outline"` automatically includes `templateOutline` landmarks when present; pass `['template_outline']` for template/JSX structure only. |
 | `resolve_types` | `boolean` | `true` | Run the TypeScript `TypeChecker` to expand external prop/emit types and fall back on unresolved 1-hop composable HTTP calls. Set `false` for fast read-only graph inspection. |
 | `format` | `'text' \| 'json'` | `'text'` | Output representation (`text` or structured `json`). |
+| `expected_revision` | `string` | — | Optional `workspaceRevision` guard; rejects with `STALE_REVISION` if the index changed. |
 | `max_bytes` | `integer` (`>= 512`) | `16384` | Maximum UTF-8 response byte budget. Increase when retrying after `BUDGET_RESPONSE_TOO_LARGE`. |
 
 ## Capabilities
@@ -20,7 +21,7 @@ Inspect a frontend file's symbol outline, TypeChecker-resolved component contrac
 - **`template_outline`** *(Vue/Nuxt `.vue`, React/Next.js `.tsx`/`.jsx`, Svelte `.svelte`, Astro `.astro` — also included with `outline` when landmarks exist)*: Maps major template/JSX structural landmarks with exact 1-based `startLine-endLine` and `lineCount`—overlays (`<Dialog>`, `<Sheet>`, `<Modal>`, `<Drawer>` with `v-model:open`/`:open`/`open={...}`), `<Tabs>`/`<TabsContent>`, large conditional sections (`v-if`/`v-else-if`/`v-show`, JSX `{cond && ...}` / ternaries, Svelte `{#if ...}`), and large `<form>`/`<Table>`/`<section>`/`<Card>` blocks.
 - **`contract`**:
   - Expands external cross-package types, generics, `Omit<>`, `Pick<>`, and intersections via the TypeScript `TypeChecker` (such as Vue `defineProps<Omit<OrderDTO, 'internalNote'> & { compact?: boolean }>()`, type-based `defineEmits`, React `interface Props extends BaseProps`, and Svelte `$props<T>()`).
-  - Reports `props`, `emits`, `models` (`defineModel` / `v-model`), declared `slots`, rendered child components, and `renderBoundary` (`client`, `server`, `island`, `universal`).
+  - Reports `props`, `emits`, `models` (`defineModel` / `v-model`), declared `slots`, `renderedComponents`, `renderedEdges` (direct per-symbol `renders` edges with `ownerSymbolId`, `ownerName`, `targetSymbolId`, `targetName`, `targetFilePath`, `targetRelPath`, `targetPackageKey`, `line`, `column`, `sourceRef`, `confidence`, `isDynamic`), and `renderBoundary` (`client`, `server`, `island`, `universal`).
 - **`boundaries`**:
   - Traces inline HTTP calls (`fetch`, `$fetch`, `useFetch`, `useAsyncData`, Axios, `useSWR`, `useQuery`) and **graph-first 1-hop calls** through imported or Nuxt auto-imported composables directly via SQLite `symbol_edges` (`calls` / `reads_state` → `outbound_http`), reading the callee file from disk only when `payload.method` is not already stored in the edge payload.
   - When `resolve_types: true`, falls back to AST inspection + `SemanticProjectPool.getDefinitionsAtOffset` only for called identifiers not already covered by SQLite graph edges.
