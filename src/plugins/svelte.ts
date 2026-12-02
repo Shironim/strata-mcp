@@ -1,7 +1,7 @@
 import { extname } from 'node:path';
-import { parse as parseSvelteCompiler } from 'svelte/compiler';
 import { VirtualDocumentBuilder } from './virtual-doc';
-import { lineStarts, positionFromLineStarts } from '../utils/source-position';
+import { lineStarts } from '../utils/source-position';
+import { offsetSpanLines, parseSvelteLoose } from '../engine/v2/sfc-metrics';
 import {
   extractSvelteTemplateFingerprints,
   type TemplateSubtreeFingerprint,
@@ -28,12 +28,7 @@ function svelteSpanLines(
   rawLen: number,
   node: { start?: number; end?: number } | null | undefined
 ): number {
-  if (!node || typeof node.start !== 'number' || typeof node.end !== 'number' || node.end <= node.start) {
-    return 0;
-  }
-  const s = Math.max(0, Math.min(node.start, rawLen));
-  const e = Math.max(s, Math.min(node.end - 1, rawLen));
-  return Math.max(1, positionFromLineStarts(starts, e).line - positionFromLineStarts(starts, s).line + 1);
+  return offsetSpanLines(starts, rawLen, node?.start, node?.end).lineCount;
 }
 
 function projectSvelteSfc(
@@ -48,11 +43,7 @@ function projectSvelteSfc(
 
   let ast: any;
   try {
-    try {
-      ast = parseSvelteCompiler(content, { modern: true, filename: filePath, loose: true });
-    } catch {
-      ast = parseSvelteCompiler(content, { modern: true, filename: filePath });
-    }
+    ast = parseSvelteLoose(content);
   } catch (err) {
     const om: ProjectionOmission = {
       code: 'PARSE_DIAGNOSTIC',
@@ -252,6 +243,9 @@ function projectSvelteSfc(
     builder.appendSynthetic('}\nvoid __strata_template__;\n');
   }
 
+  // Ensure SFC modules always expose a default export for TypeScript consumers
+  builder.appendSynthetic('\nexport default {} as Record<string, any>;\n');
+
   const totalLines = content.length === 0 ? 0 : content.split('\n').length;
   const starts = lineStarts(content);
   const scriptLines = svelteSpanLines(starts, content.length, ast.module);
@@ -282,6 +276,18 @@ function projectSvelteSfc(
   };
 }
 
+function buildSvelteTier1Facts(scan: ReturnType<typeof projectSvelteSfc>['scan']): Tier1FileFacts {
+  return {
+    framework: 'svelte',
+    renderBoundary: 'universal',
+    componentUsages: scan.componentUsages,
+    slots: scan.slots,
+    omissions: scan.omissions,
+    blockMetrics: scan.blockMetrics,
+    templateFingerprints: scan.templateFingerprints,
+  };
+}
+
 export const sveltePlugin: FrameworkPlugin = {
   id: 'svelte',
   extensions: ['.svelte'] as const,
@@ -296,14 +302,11 @@ export const sveltePlugin: FrameworkPlugin = {
 
   extractTier1Facts(doc: VirtualDocument, rawContent: string): Tier1FileFacts {
     const { scan } = projectSvelteSfc(doc.originalPath, rawContent, doc.sourceHash);
-    return {
-      framework: 'svelte',
-      renderBoundary: 'universal',
-      componentUsages: scan.componentUsages,
-      slots: scan.slots,
-      omissions: scan.omissions,
-      blockMetrics: scan.blockMetrics,
-      templateFingerprints: scan.templateFingerprints,
-    };
+    return buildSvelteTier1Facts(scan);
+  },
+
+  projectAndExtract(filePath: string, content: string, sourceHash: string) {
+    const { doc, scan } = projectSvelteSfc(filePath, content, sourceHash);
+    return { doc, facts: buildSvelteTier1Facts(scan) };
   },
 };

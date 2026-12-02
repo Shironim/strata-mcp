@@ -115,11 +115,7 @@ function walkSubtree(node: any, maxDepth: number, depth = 0): SubtreeStats {
 
     if (isPascalTag(tag) || tag.includes('-')) {
       stats.customComponentCount++;
-      if (!isCompoundSubPart(tag)) {
-        stats.nonCompoundFamilies.add(collapseCompoundFamily(tag));
-      } else {
-        stats.nonCompoundFamilies.add(collapseCompoundFamily(tag));
-      }
+      stats.nonCompoundFamilies.add(collapseCompoundFamily(tag));
     } else {
       stats.nonCompoundFamilies.add(tag);
     }
@@ -217,29 +213,7 @@ export function extractVueTemplateFingerprints(
   };
 
   visit(domAst, 0);
-
-  // Deduplicate identical hashes inside the same file (keep first occurrence) and cap per file
-  const seenHashes = new Set<string>();
-  const deduped: TemplateSubtreeFingerprint[] = [];
-  rawCandidates.sort((a, b) => b.nodeCount - a.nodeCount || a.startLine - b.startLine);
-
-  for (const c of rawCandidates) {
-    if (seenHashes.has(c.hash)) continue;
-    seenHashes.add(c.hash);
-    deduped.push({
-      hash: c.hash,
-      rootTag: c.rootTag,
-      summary: c.summary,
-      nodeCount: c.nodeCount,
-      lineCount: c.lineCount,
-      startLine: c.startLine,
-      endLine: c.endLine,
-      shingles: c.shingles,
-    });
-    if (deduped.length >= 12) break;
-  }
-
-  return deduped;
+  return finalizeFingerprints(rawCandidates);
 }
 
 function finalizeFingerprints(

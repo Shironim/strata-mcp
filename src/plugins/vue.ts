@@ -2,6 +2,7 @@ import { extname } from 'node:path';
 import { parse as parseSfc } from '@vue/compiler-sfc';
 import { NodeTypes, parse as parseVueDom } from '@vue/compiler-dom';
 import { VirtualDocumentBuilder } from './virtual-doc';
+import { blockLineCount } from '../engine/v2/sfc-metrics';
 import {
   extractVueTemplateFingerprints,
   type TemplateSubtreeFingerprint,
@@ -81,11 +82,6 @@ interface VueProjectionScan {
   omissions: ProjectionOmission[];
   blockMetrics: SfcBlockMetrics;
   templateFingerprints: TemplateSubtreeFingerprint[];
-}
-
-function blockLineCount(block: { loc: { start: { line: number }; end: { line: number } } } | null | undefined): number {
-  if (!block) return 0;
-  return Math.max(0, block.loc.end.line - block.loc.start.line + 1);
 }
 
 function projectVueSfc(
@@ -398,6 +394,18 @@ function projectVueSfc(
   };
 }
 
+function buildVueTier1Facts(scan: ReturnType<typeof projectVueSfc>['scan']): Tier1FileFacts {
+  return {
+    framework: 'vue',
+    renderBoundary: 'universal',
+    componentUsages: scan.componentUsages,
+    slots: scan.slots,
+    omissions: scan.omissions,
+    blockMetrics: scan.blockMetrics,
+    templateFingerprints: scan.templateFingerprints,
+  };
+}
+
 export const vuePlugin: FrameworkPlugin = {
   id: 'vue',
   extensions: ['.vue'] as const,
@@ -412,14 +420,11 @@ export const vuePlugin: FrameworkPlugin = {
 
   extractTier1Facts(doc: VirtualDocument, rawContent: string): Tier1FileFacts {
     const { scan } = projectVueSfc(doc.originalPath, rawContent, doc.sourceHash);
-    return {
-      framework: 'vue',
-      renderBoundary: 'universal',
-      componentUsages: scan.componentUsages,
-      slots: scan.slots,
-      omissions: scan.omissions,
-      blockMetrics: scan.blockMetrics,
-      templateFingerprints: scan.templateFingerprints,
-    };
+    return buildVueTier1Facts(scan);
+  },
+
+  projectAndExtract(filePath: string, content: string, sourceHash: string) {
+    const { doc, scan } = projectVueSfc(filePath, content, sourceHash);
+    return { doc, facts: buildVueTier1Facts(scan) };
   },
 };

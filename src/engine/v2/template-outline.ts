@@ -2,11 +2,11 @@ import { extname } from 'node:path';
 import ts from 'typescript';
 import { parse as parseSfc } from '@vue/compiler-sfc';
 import { NodeTypes, parse as parseVueDom } from '@vue/compiler-dom';
-import { parse as parseSvelteCompiler } from 'svelte/compiler';
 import type { SfcBlockMetrics } from '../../plugins/types';
 import { lineStarts, positionFromLineStarts } from '../../utils/source-position';
 import { parseAstro } from '../astro-sfc';
 import { isOverlayRootComponent } from './health-signals';
+import { blockLineCount, offsetSpanLines, parseSvelteLoose } from './sfc-metrics';
 
 export type TemplateOutlineKind = 'overlay' | 'tabs' | 'conditional' | 'form' | 'table' | 'section';
 
@@ -24,29 +24,6 @@ export interface TemplateOutlineItem {
 export interface SfcTemplateAnalysis {
   blockMetrics: SfcBlockMetrics;
   templateOutline: TemplateOutlineItem[];
-}
-
-function blockLineCount(
-  block: { loc: { start: { line: number }; end: { line: number } } } | null | undefined
-): number {
-  if (!block) return 0;
-  return Math.max(0, block.loc.end.line - block.loc.start.line + 1);
-}
-
-function offsetSpanLines(
-  starts: number[],
-  rawLength: number,
-  startOffset: number | undefined,
-  endOffset: number | undefined
-): { startLine: number; endLine: number; lineCount: number } {
-  if (typeof startOffset !== 'number' || typeof endOffset !== 'number' || endOffset <= startOffset) {
-    return { startLine: 1, endLine: 1, lineCount: 0 };
-  }
-  const safeStart = Math.max(0, Math.min(startOffset, rawLength));
-  const safeEnd = Math.max(safeStart, Math.min(endOffset - 1, rawLength));
-  const startLine = positionFromLineStarts(starts, safeStart).line;
-  const endLine = positionFromLineStarts(starts, safeEnd).line;
-  return { startLine, endLine, lineCount: Math.max(1, endLine - startLine + 1) };
 }
 
 function classifyTagLandmark(
@@ -325,11 +302,7 @@ function extractSvelteAnalysis(rawContent: string, filePath: string, totalLines:
   const starts = lineStarts(rawContent);
   let ast: any;
   try {
-    try {
-      ast = parseSvelteCompiler(rawContent, { modern: true, filename: filePath, loose: true });
-    } catch {
-      ast = parseSvelteCompiler(rawContent, { modern: true, filename: filePath });
-    }
+    ast = parseSvelteLoose(rawContent);
   } catch {
     return {
       blockMetrics: { totalLines, scriptLines: 0, scriptSetupLines: 0, templateLines: totalLines, styleLines: 0 },

@@ -1,6 +1,7 @@
 import { extname } from 'node:path';
 import { parseAstro } from '../engine/astro-sfc';
 import { astroExpressionEnd } from '../engine/astro-template';
+import { blockLineCount as astroBlockLineCount } from '../engine/v2/sfc-metrics';
 import { VirtualDocumentBuilder } from './virtual-doc';
 import type {
   FrameworkPlugin,
@@ -18,13 +19,6 @@ interface AstroScanResult {
   hasClientIsland: boolean;
   clientDirective?: string;
   blockMetrics: SfcBlockMetrics;
-}
-
-function astroBlockLineCount(
-  block: { loc: { start: { line: number }; end: { line: number } } } | null | undefined
-): number {
-  if (!block) return 0;
-  return Math.max(0, block.loc.end.line - block.loc.start.line + 1);
 }
 
 function projectAstroFile(
@@ -193,6 +187,10 @@ function projectAstroFile(
     builder.appendSynthetic('}\nvoid __strata_template__;\n');
   }
 
+  if (!/\bexport\s+default\b/.test(descriptor.frontmatter?.content ?? '')) {
+    builder.appendSynthetic('\nexport default {} as Record<string, any>;\n');
+  }
+
   const totalLines = content.length === 0 ? 0 : content.split('\n').length;
   const scriptSetupLines = astroBlockLineCount(descriptor.frontmatter);
   const scriptLines = (descriptor.scripts ?? []).reduce((sum, s) => sum + astroBlockLineCount(s), 0);
@@ -219,6 +217,18 @@ function projectAstroFile(
   };
 }
 
+function buildAstroTier1Facts(scan: ReturnType<typeof projectAstroFile>['scan']): Tier1FileFacts {
+  return {
+    framework: 'astro',
+    renderBoundary: scan.hasClientIsland ? 'island' : 'server',
+    boundaryDirective: scan.clientDirective,
+    componentUsages: scan.componentUsages,
+    slots: scan.slots,
+    omissions: scan.omissions,
+    blockMetrics: scan.blockMetrics,
+  };
+}
+
 export const astroPlugin: FrameworkPlugin = {
   id: 'astro',
   extensions: ['.astro'] as const,
@@ -233,14 +243,11 @@ export const astroPlugin: FrameworkPlugin = {
 
   extractTier1Facts(doc: VirtualDocument, rawContent: string): Tier1FileFacts {
     const { scan } = projectAstroFile(doc.originalPath, rawContent, doc.sourceHash);
-    return {
-      framework: 'astro',
-      renderBoundary: scan.hasClientIsland ? 'island' : 'server',
-      boundaryDirective: scan.clientDirective,
-      componentUsages: scan.componentUsages,
-      slots: scan.slots,
-      omissions: scan.omissions,
-      blockMetrics: scan.blockMetrics,
-    };
+    return buildAstroTier1Facts(scan);
+  },
+
+  projectAndExtract(filePath: string, content: string, sourceHash: string) {
+    const { doc, scan } = projectAstroFile(filePath, content, sourceHash);
+    return { doc, facts: buildAstroTier1Facts(scan) };
   },
 };

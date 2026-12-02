@@ -133,6 +133,13 @@ export interface FrameworkPlugin {
   /** Extracts syntax-level framework facts without requiring the TypeScript TypeChecker. */
   extractTier1Facts(doc: VirtualDocument, rawContent: string): Tier1FileFacts;
 
+  /** Optional single-pass projection + Tier 1 fact extraction to avoid double-parsing SFCs. */
+  projectAndExtract?(
+    filePath: string,
+    content: string,
+    sourceHash: string
+  ): { doc: VirtualDocument; facts: Tier1FileFacts };
+
   /** Optional TypeScript TypeChecker enrichment for component contracts. */
   enrichContractWithTypes?(
     doc: VirtualDocument,
