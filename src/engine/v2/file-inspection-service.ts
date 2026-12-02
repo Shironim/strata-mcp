@@ -3,7 +3,6 @@ import ts from 'typescript';
 import { defaultPluginRegistry } from '../../plugins';
 import type { SfcBlockMetrics } from '../../plugins/types';
 import { assertSafeOffset, lineStarts, positionFromLineStarts } from '../../utils/source-position';
-import { canonicalizePath } from '../path-resolver';
 import type {
   DiagnosticRecord,
   OmissionRecord,
@@ -12,8 +11,7 @@ import type {
   VerificationTier,
 } from './contracts';
 import { NotFoundError, ValidationError } from './errors';
-import { defaultSyncCoordinator } from './sync-coordinator';
-import { defaultWarmDbPool } from './schema-v3';
+import { openSyncedWorkspaceDb, safeJsonParse } from './service-context';
 import { defaultSemanticPool, type SemanticPropInfo } from './semantic';
 import {
   formatSourceRef,
@@ -24,7 +22,6 @@ import {
   extractSfcTemplateAnalysis,
   type TemplateOutlineItem,
 } from './template-outline';
-import { resolveMonorepoScope } from './workspace-packages';
 
 export type InspectSection = 'outline' | 'template_outline' | 'contract' | 'boundaries' | 'imports';
 
@@ -78,6 +75,22 @@ export interface VueModelContractItem {
   required: boolean;
 }
 
+export interface RenderedEdgeContractItem {
+  ownerSymbolId: string | null;
+  ownerName: string | null;
+  targetSymbolId: string | null;
+  targetName: string;
+  targetFilePath: string | null;
+  targetRelPath: string | null;
+  targetPackageKey: string | null;
+  edgeKind: 'renders';
+  line: number;
+  column: number;
+  sourceRef: string;
+  confidence: string;
+  isDynamic: boolean;
+}
+
 export interface FileInspectionData {
   filePath: string;
   packageKey: string;
@@ -93,6 +106,7 @@ export interface FileInspectionData {
     models: VueModelContractItem[];
     slots: string[];
     renderedComponents: string[];
+    renderedEdges?: RenderedEdgeContractItem[];
   };
   boundaries?: {
     outboundHttp: OutboundHttpBoundaryItem[];
@@ -139,22 +153,75 @@ function normalizeHttpUrl(rawUrl: string): string {
  * Combines indexed SQLite symbols/edges with TypeScript TypeChecker prop expansion
  * and 1-hop semantic composable outbound-HTTP tracing.
  */
+interface OutboundHttpPayload {
+  client?: string;
+  url?: string;
+  method?: string;
+  isDynamicMethod?: boolean;
+}
+
+function recordOutboundHttpEdge(params: {
+  payloadJson: string | null;
+  targetName: string;
+  filePath: string;
+  lineNumber: number;
+  startOffset: number;
+  endOffset: number;
+  source: 'inline' | 'composable';
+  viaSymbol?: string;
+  getSourceRaw: () => string;
+  seenBoundary: Set<string>;
+  outboundHttp: NonNullable<FileInspectionData['boundaries']>['outboundHttp'];
+  diagnostics: DiagnosticRecord[];
+}): boolean {
+  const payload = safeJsonParse<OutboundHttpPayload>(params.payloadJson, {});
+  let method: string;
+  if (params.source === 'inline') {
+    method = extractHttpMethodFromCall(
+      params.getSourceRaw(),
+      params.startOffset,
+      params.endOffset,
+      payload.method
+    );
+  } else if (payload.method) {
+    method = payload.method.toUpperCase();
+  } else {
+    const calleeRaw = params.getSourceRaw();
+    method = calleeRaw
+      ? extractHttpMethodFromCall(calleeRaw, params.startOffset, params.endOffset)
+      : 'GET';
+  }
+
+  const url = normalizeHttpUrl(payload.url ?? params.targetName);
+  const key = `${method}:${url}:${params.filePath}:${params.lineNumber}`;
+  if (params.seenBoundary.has(key)) return false;
+  params.seenBoundary.add(key);
+
+  if (method === 'DYNAMIC' || payload.isDynamicMethod) {
+    params.diagnostics.push({
+      code: 'DYNAMIC_HTTP_METHOD',
+      message: params.viaSymbol
+        ? `HTTP method for "${url}" via ${params.viaSymbol} (${params.filePath}:${params.lineNumber}) is determined dynamically at runtime.`
+        : `HTTP method for "${url}" at line ${params.lineNumber} is determined dynamically at runtime.`,
+      filePath: params.filePath,
+    });
+  }
+
+  params.outboundHttp.push({
+    client: payload.client ?? 'fetch',
+    method,
+    url,
+    filePath: params.filePath,
+    line: params.lineNumber,
+    source: params.source,
+    ...(params.viaSymbol ? { viaSymbol: params.viaSymbol } : {}),
+  });
+  return true;
+}
+
 export async function inspectFile(
   request: InspectFileRequest
 ): Promise<QueryEnvelope<FileInspectionData>> {
-  const monorepoScope = request.db
-    ? { workspaceRoot: canonicalizePath(request.workspaceRoot), requestedRoot: canonicalizePath(request.workspaceRoot) }
-    : resolveMonorepoScope(request.workspaceRoot);
-  const absRoot = monorepoScope.workspaceRoot;
-  const targetFile = resolveScopedPathWithinWorkspace(
-    absRoot,
-    monorepoScope.requestedRoot,
-    request.path
-  );
-  if (!existsSync(targetFile)) {
-    throw new NotFoundError(`File not found: "${targetFile}"`);
-  }
-
   const sections: InspectSection[] = request.sections?.length
     ? request.sections
     : ['outline', 'contract', 'boundaries'];
@@ -166,9 +233,17 @@ export async function inspectFile(
     }
   }
 
-  const db = request.db ?? defaultWarmDbPool.get(absRoot, { dbFilename: request.dbFilename });
-  if (!request.skipSync) {
-    await defaultSyncCoordinator.ensureSynced(absRoot, { db });
+  const { absRoot, requestedRoot, db, workspaceRevision } = await openSyncedWorkspaceDb(
+    request.workspaceRoot,
+    {
+      db: request.db,
+      dbFilename: request.dbFilename,
+      skipSync: request.skipSync,
+    }
+  );
+  const targetFile = resolveScopedPathWithinWorkspace(absRoot, requestedRoot, request.path);
+  if (!existsSync(targetFile)) {
+    throw new NotFoundError(`File not found: "${targetFile}"`);
   }
 
   const fileRow = db
@@ -211,6 +286,7 @@ export async function inspectFile(
         slots?: string[];
         emits?: string[];
         models?: VueModelContractItem[];
+        blockMetrics?: FileInspectionData['blockMetrics'];
         omissions?: Array<{ code: string; originalStart: number; originalEnd: number; reason: string }>;
       })
     : {};
@@ -232,7 +308,11 @@ export async function inspectFile(
     }
   }
 
-  const sfcAnalysis = extractSfcTemplateAnalysis(rawContent, targetFile);
+  const needsTemplateOutline = sections.includes('template_outline') || sections.includes('outline');
+  const sfcAnalysis =
+    needsTemplateOutline || !parsedContract.blockMetrics
+      ? extractSfcTemplateAnalysis(rawContent, targetFile)
+      : { blockMetrics: parsedContract.blockMetrics, templateOutline: [] };
   const data: FileInspectionData = {
     filePath: targetFile,
     packageKey: fileRow.package_key,
@@ -307,21 +387,87 @@ export async function inspectFile(
       });
     }
 
-    const renderedRows = db
+    const rawStarts = lineStarts(rawContent);
+    const MAX_RENDERED_EDGES = 200;
+    const renderedEdgeRows = db
       .query(
-        `SELECT DISTINCT target_name
-         FROM symbol_edges
-         WHERE source_file_id = ? AND edge_kind = 'renders'
-         ORDER BY target_name ASC`
+        `SELECT e.target_name, e.line_number, e.start_offset, e.end_offset, e.confidence, e.is_dynamic,
+                ss.symbol_uid AS owner_symbol_uid, ss.name AS owner_name,
+                ts.symbol_uid AS target_symbol_uid, ts.name AS target_sym_name,
+                tf.path AS target_file_path, tf.rel_path AS target_rel_path, tp.package_key AS target_package_key
+         FROM symbol_edges e
+         LEFT JOIN symbols ss ON ss.id = e.source_symbol_id
+         LEFT JOIN symbols ts ON ts.id = e.target_symbol_id
+         LEFT JOIN files tf ON tf.id = e.target_file_id
+         LEFT JOIN packages tp ON tp.id = tf.package_id
+         WHERE e.source_file_id = ? AND e.edge_kind = 'renders'
+         ORDER BY e.line_number ASC, e.start_offset ASC`
       )
-      .all(fileRow.id) as Array<{ target_name: string }>;
+      .all(fileRow.id) as Array<{
+      target_name: string;
+      line_number: number;
+      start_offset: number;
+      end_offset: number;
+      confidence: string;
+      is_dynamic: number;
+      owner_symbol_uid: string | null;
+      owner_name: string | null;
+      target_symbol_uid: string | null;
+      target_sym_name: string | null;
+      target_file_path: string | null;
+      target_rel_path: string | null;
+      target_package_key: string | null;
+    }>;
+
+    const renderedComponentNames: string[] = [];
+    const seenCompNames = new Set<string>();
+    for (const r of renderedEdgeRows) {
+      if (!seenCompNames.has(r.target_name)) {
+        seenCompNames.add(r.target_name);
+        renderedComponentNames.push(r.target_name);
+      }
+    }
+    renderedComponentNames.sort((a, b) => a.localeCompare(b));
+
+    if (renderedEdgeRows.length > MAX_RENDERED_EDGES) {
+      diagnostics.push({
+        code: 'RENDERED_EDGES_TRUNCATED',
+        message: `File has ${renderedEdgeRows.length} rendered component edges; contract.renderedEdges is capped at ${MAX_RENDERED_EDGES}. Use query_graph(call_hierarchy) with pagination for the full list.`,
+        filePath: targetFile,
+      });
+    }
+
+    const renderedEdges: RenderedEdgeContractItem[] = renderedEdgeRows
+      .slice(0, MAX_RENDERED_EDGES)
+      .map((r) => {
+        const col =
+          rawContent.length > 0 && r.start_offset >= 0 && r.start_offset <= rawContent.length
+            ? positionFromLineStarts(rawStarts, r.start_offset).column
+            : 1;
+        return {
+          ownerSymbolId: r.owner_symbol_uid,
+          ownerName: r.owner_name,
+          targetSymbolId: r.target_symbol_uid,
+          targetName: r.target_sym_name ?? r.target_name,
+          targetFilePath: r.target_file_path,
+          targetRelPath: r.target_rel_path,
+          targetPackageKey: r.target_package_key,
+          edgeKind: 'renders',
+          line: r.line_number,
+          column: col,
+          sourceRef: formatSourceRef(targetFile, hash8, r.start_offset, r.end_offset),
+          confidence: r.confidence,
+          isDynamic: r.is_dynamic === 1,
+        };
+      });
 
     data.contract = {
       props,
       emits,
       models: parsedContract.models ?? [],
       slots: parsedContract.slots ?? [],
-      renderedComponents: renderedRows.map((r) => r.target_name),
+      renderedComponents: renderedComponentNames,
+      renderedEdges,
     };
   }
 
@@ -346,28 +492,18 @@ export async function inspectFile(
     }>;
 
     for (const row of inlineRows) {
-      const payload = row.payload_json
-        ? (JSON.parse(row.payload_json) as { client?: string; url?: string; method?: string; isDynamicMethod?: boolean })
-        : {};
-      const method = extractHttpMethodFromCall(rawContent, row.start_offset, row.end_offset, payload.method);
-      const url = normalizeHttpUrl(payload.url ?? row.target_name);
-      const key = `${method}:${url}:${targetFile}:${row.line_number}`;
-      if (seenBoundary.has(key)) continue;
-      seenBoundary.add(key);
-      if (method === 'DYNAMIC' || payload.isDynamicMethod) {
-        diagnostics.push({
-          code: 'DYNAMIC_HTTP_METHOD',
-          message: `HTTP method for "${url}" at line ${row.line_number} is determined dynamically at runtime.`,
-          filePath: targetFile,
-        });
-      }
-      outboundHttp.push({
-        client: payload.client ?? 'fetch',
-        method,
-        url,
+      recordOutboundHttpEdge({
+        payloadJson: row.payload_json,
+        targetName: row.target_name,
         filePath: targetFile,
-        line: row.line_number,
+        lineNumber: row.line_number,
+        startOffset: row.start_offset,
+        endOffset: row.end_offset,
         source: 'inline',
+        getSourceRaw: () => rawContent,
+        seenBoundary,
+        outboundHttp,
+        diagnostics,
       });
     }
 
@@ -418,42 +554,19 @@ export async function inspectFile(
 
     for (const row of graphComposableRows) {
       graphCoveredCalls.add(row.via_symbol);
-      const payload = row.payload_json
-        ? (JSON.parse(row.payload_json) as {
-            client?: string;
-            url?: string;
-            method?: string;
-            isDynamicMethod?: boolean;
-          })
-        : {};
-      let method: string;
-      if (payload.method) {
-        method = payload.method.toUpperCase();
-      } else {
-        const calleeRaw = getCalleeRaw(row.callee_path);
-        method = calleeRaw
-          ? extractHttpMethodFromCall(calleeRaw, row.start_offset, row.end_offset)
-          : 'GET';
-      }
-      const url = normalizeHttpUrl(payload.url ?? row.http_target);
-      const key = `${method}:${url}:${row.callee_path}:${row.line_number}`;
-      if (seenBoundary.has(key)) continue;
-      seenBoundary.add(key);
-      if (method === 'DYNAMIC' || payload.isDynamicMethod) {
-        diagnostics.push({
-          code: 'DYNAMIC_HTTP_METHOD',
-          message: `HTTP method for "${url}" via ${row.via_symbol} (${row.callee_path}:${row.line_number}) is determined dynamically at runtime.`,
-          filePath: row.callee_path,
-        });
-      }
-      outboundHttp.push({
-        client: payload.client ?? 'fetch',
-        method,
-        url,
+      recordOutboundHttpEdge({
+        payloadJson: row.payload_json,
+        targetName: row.http_target,
         filePath: row.callee_path,
-        line: row.line_number,
+        lineNumber: row.line_number,
+        startOffset: row.start_offset,
+        endOffset: row.end_offset,
         source: 'composable',
         viaSymbol: row.via_symbol,
+        getSourceRaw: () => getCalleeRaw(row.callee_path),
+        seenBoundary,
+        outboundHttp,
+        diagnostics,
       });
     }
 
@@ -520,39 +633,21 @@ export async function inspectFile(
 
             if (calleeHttpRows.length === 0) continue;
             for (const row of calleeHttpRows) {
-              const payload = row.payload_json
-                ? (JSON.parse(row.payload_json) as { client?: string; url?: string; method?: string; isDynamicMethod?: boolean })
-                : {};
-              let method: string;
-              if (payload.method) {
-                method = payload.method.toUpperCase();
-              } else {
-                const calleeRaw = getCalleeRaw(calleeFileRow.path);
-                method = calleeRaw
-                  ? extractHttpMethodFromCall(calleeRaw, row.start_offset, row.end_offset)
-                  : 'GET';
-              }
-              const url = normalizeHttpUrl(payload.url ?? row.target_name);
-              const key = `${method}:${url}:${calleeFileRow.path}:${row.line_number}`;
-              if (seenBoundary.has(key)) continue;
-              seenBoundary.add(key);
-              verification = 'semantic';
-              if (method === 'DYNAMIC' || payload.isDynamicMethod) {
-                diagnostics.push({
-                  code: 'DYNAMIC_HTTP_METHOD',
-                  message: `HTTP method for "${url}" via ${call.name} (${calleeFileRow.path}:${row.line_number}) is determined dynamically at runtime.`,
-                  filePath: calleeFileRow.path,
-                });
-              }
-              outboundHttp.push({
-                client: payload.client ?? 'fetch',
-                method,
-                url,
+              const recorded = recordOutboundHttpEdge({
+                payloadJson: row.payload_json,
+                targetName: row.target_name,
                 filePath: calleeFileRow.path,
-                line: row.line_number,
+                lineNumber: row.line_number,
+                startOffset: row.start_offset,
+                endOffset: row.end_offset,
                 source: 'composable',
                 viaSymbol: call.name,
+                getSourceRaw: () => getCalleeRaw(calleeFileRow.path),
+                seenBoundary,
+                outboundHttp,
+                diagnostics,
               });
+              if (recorded) verification = 'semantic';
             }
           }
         }
@@ -654,7 +749,7 @@ export async function inspectFile(
     }>;
 
     data.imports = impRows.map((r) => {
-      const payload = r.payload_json ? (JSON.parse(r.payload_json) as { isTypeOnly?: boolean }) : {};
+      const payload = safeJsonParse<{ isTypeOnly?: boolean }>(r.payload_json, {});
       return {
         specifier: r.target_name,
         resolvedFilePath: r.target_path,
@@ -667,6 +762,7 @@ export async function inspectFile(
   return {
     scope: targetFile,
     verification,
+    ...(workspaceRevision ? { workspaceRevision } : {}),
     data,
     omissions,
     diagnostics,

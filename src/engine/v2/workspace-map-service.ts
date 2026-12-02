@@ -1,19 +1,18 @@
-import { canonicalizePath } from '../path-resolver';
 import {
   paginateItems,
   type QueryEnvelope,
   type ServiceRuntimeOptions,
 } from './contracts';
 import { ValidationError } from './errors';
-import { defaultSyncCoordinator } from './sync-coordinator';
-import { defaultWarmDbPool } from './schema-v3';
-import { resolveMonorepoScope } from './workspace-packages';
+import { openSyncedWorkspaceDb, safeJsonParse } from './service-context';
 import {
   computeDuplicateCandidates,
   computeExtractionCandidates,
   type DuplicateCandidateItem,
   type ExtractionCandidateItem,
+  type HealthCandidateItem,
 } from './health-signals';
+export type { HealthCandidateItem } from './health-signals';
 import {
   buildHealthSnapshot,
   clearHealthSnapshot,
@@ -79,18 +78,6 @@ export interface FileInventoryItem {
   lineCount: number;
   templateLines: number;
   fanOut: number;
-}
-
-export interface HealthCandidateItem {
-  packageKey: string;
-  symbolId: string;
-  name: string;
-  kind: string;
-  filePath: string;
-  relPath: string;
-  line: number;
-  reason: string;
-  confidence: 'medium' | 'low';
 }
 
 export interface WorkspaceMapData {
@@ -181,26 +168,22 @@ export async function mapWorkspace(
     );
   }
 
-  const monorepoScope = request.db
-    ? { workspaceRoot: canonicalizePath(request.workspaceRoot), requestedRoot: canonicalizePath(request.workspaceRoot) }
-    : resolveMonorepoScope(request.workspaceRoot);
-  const absRoot = monorepoScope.workspaceRoot;
-  const effectivePackageKey = request.packageKey ?? monorepoScope.impliedPackageKey;
-  const db = request.db ?? defaultWarmDbPool.get(absRoot, { dbFilename: request.dbFilename });
+  const { absRoot, effectivePackageKey, db, syncStats, workspaceRevision } =
+    await openSyncedWorkspaceDb(request.workspaceRoot, {
+      db: request.db,
+      dbFilename: request.dbFilename,
+      skipSync: request.skipSync,
+      packageKey: request.packageKey,
+      forceSync: request.forceSync,
+      syncPackageScoped: true,
+    });
 
   const extraDiagnostics: Array<{ code: string; message: string }> = [];
-  if (!request.skipSync) {
-    const syncStats = await defaultSyncCoordinator.ensureSynced(absRoot, {
-      db,
-      packageKey: effectivePackageKey,
-      force: Boolean(request.forceSync),
+  if (request.forceSync && syncStats) {
+    extraDiagnostics.push({
+      code: 'SYNC_FORCED',
+      message: `Deterministic re-index completed (mode=${syncStats.mode}, added=${syncStats.added}, modified=${syncStats.modified}, deleted=${syncStats.deleted}, unchanged=${syncStats.unchanged}, durationMs=${syncStats.durationMs}).`,
     });
-    if (request.forceSync) {
-      extraDiagnostics.push({
-        code: 'SYNC_FORCED',
-        message: `Deterministic re-index completed (mode=${syncStats.mode}, added=${syncStats.added}, modified=${syncStats.modified}, deleted=${syncStats.deleted}, unchanged=${syncStats.unchanged}, durationMs=${syncStats.durationMs}).`,
-      });
-    }
   }
 
   if (request.sortBy !== undefined && !VALID_SORT_BY.has(request.sortBy)) {
@@ -269,11 +252,18 @@ export async function mapWorkspace(
       { packages: 0, files: 0, symbols: 0, routes: 0 }
     );
 
-    const { page, pagination } = paginateItems(allPackages, limit, request.cursor);
+    const { page, pagination } = paginateItems(
+      allPackages,
+      limit,
+      request.cursor,
+      workspaceRevision,
+      extraDiagnostics
+    );
 
     return {
       scope,
       verification: 'graph',
+      ...(workspaceRevision ? { workspaceRevision } : {}),
       data: {
         view,
         packages: page,
@@ -314,7 +304,13 @@ export async function mapWorkspace(
       layout_chain_json: string | null;
     }>;
 
-    const { page: pagedRows, pagination } = paginateItems(rows, limit, request.cursor);
+    const { page: pagedRows, pagination } = paginateItems(
+      rows,
+      limit,
+      request.cursor,
+      workspaceRevision,
+      extraDiagnostics
+    );
     const page: RouteSummaryItem[] = pagedRows.map((r) => ({
       packageKey: r.package_key,
       urlPath: r.url_path,
@@ -329,6 +325,7 @@ export async function mapWorkspace(
     return {
       scope,
       verification: 'graph',
+      ...(workspaceRevision ? { workspaceRevision } : {}),
       data: { view, routes: page },
       pagination,
       omissions: [],
@@ -404,7 +401,13 @@ export async function mapWorkspace(
       );
     }
 
-    const { page: pagedRows, pagination } = paginateItems(filteredRows, limit, request.cursor);
+    const { page: pagedRows, pagination } = paginateItems(
+      filteredRows,
+      limit,
+      request.cursor,
+      workspaceRevision,
+      extraDiagnostics
+    );
     const page: FileInventoryItem[] = pagedRows.map((r) => ({
       packageKey: r.package_key,
       filePath: r.file_path,
@@ -421,6 +424,7 @@ export async function mapWorkspace(
     return {
       scope,
       verification: 'graph',
+      ...(workspaceRevision ? { workspaceRevision } : {}),
       data: { view, files: page },
       pagination,
       omissions: [],
@@ -500,7 +504,9 @@ export async function mapWorkspace(
   const { page: pagedUnused, pagination: healthPagination } = paginateItems(
     unusedComponents,
     limit,
-    request.cursor
+    request.cursor,
+    workspaceRevision,
+    extraDiagnostics
   );
 
   const extractionSortBy =
@@ -584,6 +590,7 @@ export async function mapWorkspace(
   return {
     scope,
     verification: 'graph',
+    ...(workspaceRevision ? { workspaceRevision } : {}),
     data: {
       view,
       health: {

@@ -1,16 +1,14 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { lineStarts, positionFromLineStarts } from '../../utils/source-position';
-import { canonicalizePath } from '../path-resolver';
 import {
   paginateItems,
+  type DiagnosticRecord,
   type QueryEnvelope,
   type ServiceRuntimeOptions,
 } from './contracts';
 import { ValidationError } from './errors';
-import { defaultSyncCoordinator } from './sync-coordinator';
-import { defaultWarmDbPool } from './schema-v3';
+import { normalizeRelPrefix, openSyncedWorkspaceDb, safeJsonParse } from './service-context';
 import { formatSourceRef, shortHash, shortHashFromFull } from './source-ref';
-import { resolveMonorepoScope } from './workspace-packages';
 
 export type CodeSearchKind = 'symbol' | 'componentUsage' | 'propUsage' | 'text';
 
@@ -38,6 +36,11 @@ export interface CodeSearchMatchItem {
   name: string;
   snippet: string;
   symbolId?: string;
+  ownerSymbolId?: string;
+  ownerName?: string;
+  targetSymbolId?: string;
+  targetFilePath?: string;
+  targetRelPath?: string;
   sourceRef: string;
 }
 
@@ -138,19 +141,21 @@ export async function searchCode(
     }
   }
 
-  const monorepoScope = request.db
-    ? { workspaceRoot: canonicalizePath(request.workspaceRoot), requestedRoot: canonicalizePath(request.workspaceRoot) }
-    : resolveMonorepoScope(request.workspaceRoot);
-  const absRoot = monorepoScope.workspaceRoot;
-  const effectivePackageKey = request.packageKey ?? monorepoScope.impliedPackageKey;
-  const db = request.db ?? defaultWarmDbPool.get(absRoot, { dbFilename: request.dbFilename });
-  if (!request.skipSync) {
-    await defaultSyncCoordinator.ensureSynced(absRoot, { db, packageKey: effectivePackageKey });
-  }
+  const { absRoot, effectivePackageKey, db, workspaceRevision } = await openSyncedWorkspaceDb(
+    request.workspaceRoot,
+    {
+      db: request.db,
+      dbFilename: request.dbFilename,
+      skipSync: request.skipSync,
+      packageKey: request.packageKey,
+      syncPackageScoped: true,
+    }
+  );
 
   const limit = request.limit ?? 30;
-  const prefix = request.pathPrefix ? request.pathPrefix.replace(/\\/g, '/').replace(/^\/+/, '') : null;
+  const prefix = normalizeRelPrefix(request.pathPrefix);
   const scope = effectivePackageKey ? `${absRoot} (package: ${effectivePackageKey})` : absRoot;
+  const diagnostics: DiagnosticRecord[] = [];
 
   if (kind === 'symbol') {
     const ftsExpr = sanitizeFtsQuery(query);
@@ -193,17 +198,24 @@ export async function searchCode(
       return {
         scope,
         verification: 'graph',
+        ...(workspaceRevision ? { workspaceRevision } : {}),
         data: {
           kind,
           matches: [],
           summary: buildAggregateSummary(filtered, limit),
         },
         omissions: [],
-        diagnostics: [],
+        diagnostics,
       };
     }
 
-    const { page: pagedRows, pagination } = paginateItems(filtered, limit, request.cursor);
+    const { page: pagedRows, pagination } = paginateItems(
+      filtered,
+      limit,
+      request.cursor,
+      workspaceRevision,
+      diagnostics
+    );
     const page: CodeSearchMatchItem[] = pagedRows.map((r) => ({
       packageKey: r.package_key,
       filePath: r.file_path,
@@ -225,10 +237,11 @@ export async function searchCode(
     return {
       scope,
       verification: 'graph',
+      ...(workspaceRevision ? { workspaceRevision } : {}),
       data: { kind, matches: page },
       pagination,
       omissions: [],
-      diagnostics: [],
+      diagnostics,
     };
   }
 
@@ -250,10 +263,15 @@ export async function searchCode(
         ? (db
             .query(
               `SELECT e.target_name, e.line_number, e.start_offset, e.end_offset, e.payload_json,
-                      f.path AS file_path, f.rel_path, f.content_hash, p.package_key
+                      f.path AS file_path, f.rel_path, f.content_hash, p.package_key,
+                      ss.symbol_uid AS owner_symbol_uid, ss.name AS owner_name,
+                      ts.symbol_uid AS target_symbol_uid, tf.path AS target_file_path, tf.rel_path AS target_rel_path
                FROM symbol_edges e
                JOIN files f ON f.id = e.source_file_id
                JOIN packages p ON p.id = f.package_id
+               LEFT JOIN symbols ss ON ss.id = e.source_symbol_id
+               LEFT JOIN symbols ts ON ts.id = e.target_symbol_id
+               LEFT JOIN files tf ON tf.id = e.target_file_id
                WHERE e.edge_kind = 'renders'
                  AND ${compNameClause}
                  AND (? IS NULL OR p.package_key = ?)
@@ -277,14 +295,24 @@ export async function searchCode(
             rel_path: string;
             content_hash: string;
             package_key: string;
+            owner_symbol_uid: string | null;
+            owner_name: string | null;
+            target_symbol_uid: string | null;
+            target_file_path: string | null;
+            target_rel_path: string | null;
           }>)
         : (db
             .query(
               `SELECT e.target_name, e.line_number, e.start_offset, e.end_offset, e.payload_json,
-                      f.path AS file_path, f.rel_path, f.content_hash, p.package_key
+                      f.path AS file_path, f.rel_path, f.content_hash, p.package_key,
+                      ss.symbol_uid AS owner_symbol_uid, ss.name AS owner_name,
+                      ts.symbol_uid AS target_symbol_uid, tf.path AS target_file_path, tf.rel_path AS target_rel_path
                FROM symbol_edges e
                JOIN files f ON f.id = e.source_file_id
                JOIN packages p ON p.id = f.package_id
+               LEFT JOIN symbols ss ON ss.id = e.source_symbol_id
+               LEFT JOIN symbols ts ON ts.id = e.target_symbol_id
+               LEFT JOIN files tf ON tf.id = e.target_file_id
                WHERE e.edge_kind = 'renders'
                  AND e.payload_json LIKE '%' || ? || '%'
                  AND (? IS NULL OR p.package_key = ?)
@@ -301,6 +329,11 @@ export async function searchCode(
             rel_path: string;
             content_hash: string;
             package_key: string;
+            owner_symbol_uid: string | null;
+            owner_name: string | null;
+            target_symbol_uid: string | null;
+            target_file_path: string | null;
+            target_rel_path: string | null;
           }>);
 
     const hitRows =
@@ -316,36 +349,56 @@ export async function searchCode(
       return {
         scope,
         verification: 'graph',
+        ...(workspaceRevision ? { workspaceRevision } : {}),
         data: {
           kind,
           matches: [],
           summary: buildAggregateSummary(hitRows, limit),
         },
         omissions: [],
-        diagnostics: [],
+        diagnostics,
       };
     }
 
-    const { page: pagedRows, pagination } = paginateItems(hitRows, limit, request.cursor);
-    const linesCache = new Map<string, string[]>();
+    const { page: pagedRows, pagination } = paginateItems(
+      hitRows,
+      limit,
+      request.cursor,
+      workspaceRevision,
+      diagnostics
+    );
+    const linesCache = new Map<string, { lines: string[]; starts: number[]; length: number }>();
     const page: CodeSearchMatchItem[] = pagedRows.map((r) => {
-      let lines = linesCache.get(r.file_path);
-      if (!lines) {
+      let cached = linesCache.get(r.file_path);
+      if (!cached) {
         const raw = existsSync(r.file_path) ? readFileSync(r.file_path, 'utf8') : '';
-        lines = raw ? raw.split('\n') : [];
-        linesCache.set(r.file_path, lines);
+        cached = {
+          lines: raw ? raw.split('\n') : [],
+          starts: raw ? lineStarts(raw) : [0],
+          length: raw.length,
+        };
+        linesCache.set(r.file_path, cached);
       }
       const lineText =
-        lines.length > 0 ? (lines[r.line_number - 1] ?? '').trim().slice(0, 140) : r.target_name;
+        cached.lines.length > 0 ? (cached.lines[r.line_number - 1] ?? '').trim().slice(0, 140) : r.target_name;
+      const column =
+        cached.length > 0 && r.start_offset >= 0 && r.start_offset <= cached.length
+          ? positionFromLineStarts(cached.starts, r.start_offset).column
+          : 1;
       return {
         packageKey: r.package_key,
         filePath: r.file_path,
         relPath: r.rel_path,
         line: r.line_number,
-        column: 1,
+        column,
         kind,
         name: kind === 'componentUsage' ? r.target_name : `${r.target_name}#${query}`,
         snippet: lineText,
+        ...(r.owner_symbol_uid ? { ownerSymbolId: r.owner_symbol_uid } : {}),
+        ...(r.owner_name ? { ownerName: r.owner_name } : {}),
+        ...(r.target_symbol_uid ? { targetSymbolId: r.target_symbol_uid } : {}),
+        ...(r.target_file_path ? { targetFilePath: r.target_file_path } : {}),
+        ...(r.target_rel_path ? { targetRelPath: r.target_rel_path } : {}),
         sourceRef: formatSourceRef(
           r.file_path,
           shortHashFromFull(r.content_hash),
@@ -358,10 +411,11 @@ export async function searchCode(
     return {
       scope,
       verification: 'graph',
+      ...(workspaceRevision ? { workspaceRevision } : {}),
       data: { kind, matches: page },
       pagination,
       omissions: [],
-      diagnostics: [],
+      diagnostics,
     };
   }
 
@@ -430,6 +484,7 @@ export async function searchCode(
     return {
       scope,
       verification: 'graph',
+      ...(workspaceRevision ? { workspaceRevision } : {}),
       data: {
         kind,
         matches: [],
@@ -440,7 +495,7 @@ export async function searchCode(
         },
       },
       omissions: [],
-      diagnostics: [],
+      diagnostics,
     };
   }
 
@@ -493,13 +548,20 @@ export async function searchCode(
     if (matches.length >= 500) break;
   }
 
-  const { page, pagination } = paginateItems(matches, limit, request.cursor);
+  const { page, pagination } = paginateItems(
+    matches,
+    limit,
+    request.cursor,
+    workspaceRevision,
+    diagnostics
+  );
   return {
     scope,
     verification: 'graph',
+    ...(workspaceRevision ? { workspaceRevision } : {}),
     data: { kind, matches: page },
     pagination,
     omissions: [],
-    diagnostics: [],
+    diagnostics,
   };
 }

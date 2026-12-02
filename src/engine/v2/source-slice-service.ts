@@ -8,6 +8,7 @@ import { canonicalizePath } from '../path-resolver';
 import type { QueryEnvelope, ServiceRuntimeOptions } from './contracts';
 import { NotFoundError, StaleSourceError, ValidationError } from './errors';
 import { defaultSyncCoordinator } from './sync-coordinator';
+import { getWorkspaceRevision } from './fast-sync';
 import { defaultWarmDbPool } from './schema-v3';
 import {
   formatSourceRef,
@@ -225,9 +226,14 @@ export async function readSlice(
     });
   }
 
+  const activeDb =
+    request.db ?? defaultWarmDbPool.getIfOpen(absRoot, { dbFilename: request.dbFilename });
+  const workspaceRevision = activeDb ? getWorkspaceRevision(activeDb) : undefined;
+
   return {
     scope: targetFile,
     verification: 'graph',
+    ...(workspaceRevision ? { workspaceRevision } : {}),
     data: {
       filePath: targetFile,
       startLine: sliceStartLine,
