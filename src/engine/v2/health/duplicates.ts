@@ -1,0 +1,242 @@
+import type { Database } from 'bun:sqlite';
+import { existsSync, readFileSync } from 'node:fs';
+import { computeCodeSimilarity } from './shared';
+import type { DuplicateCandidateItem, HealthSignalOptions } from './types';
+
+const GENERIC_SYMBOL_NAMES = new Set([
+  'props', 'emit', 'emits', 'slots', 'data', 'state', 'loading', 'isLoading',
+  'error', 'errors', 'route', 'router', 'store', 'toast', 'open', 'close',
+  'submit', 'handleSubmit', 'handleClick', 'handleChange', 'handleClose',
+  'reset', 'refresh', 'fetch', 'load', 'init', 'default', 'index', 'items',
+  'list', 'columns', 'rows', 'form', 'model', 'value', 'modelValue', 'search',
+  'query', 'filter', 'filters', 'page', 'limit', 'total', 'selected', 'active',
+  'visible', 'disabled', 'pending', 'status', 'config', 'options', 'meta',
+  'headers', 'params', 'name', 'title', 'label', 'type', 'container', 'wrapper',
+  'isSubmitting', 'isOpen', 'isEditing', 'selectedId', 'activeTab',
+]);
+
+interface SymbolOccurrence {
+  fileId: number;
+  filePath: string;
+  relPath: string;
+  startOffset: number;
+  endOffset: number;
+}
+
+/**
+ * 2-Tier cross-file duplication detector:
+ * - Tier 1: Matches `(kind, name)` pairs within the same package using adaptive IDF frequency bounds.
+ * - Tier 2: Verifies top candidates via normalized token similarity on symbol source slices,
+ *           promoting verified structural matches to `confidence: 'high'`.
+ */
+export function computeDuplicateCandidates(
+  db: Database,
+  packageKey?: string,
+  options?: Pick<HealthSignalOptions, 'excludeMatcher'>
+): DuplicateCandidateItem[] {
+  const pkgCounts = db
+    .query(
+      `SELECT p.package_key, count(f.id) AS file_count
+       FROM packages p
+       LEFT JOIN files f ON f.package_id = p.id
+       WHERE (? IS NULL OR p.package_key = ?)
+       GROUP BY p.package_key`
+    )
+    .all(packageKey ?? null, packageKey ?? null) as Array<{
+    package_key: string;
+    file_count: number;
+  }>;
+  const fileCountByPkg = new Map<string, number>(
+    pkgCounts.map((r) => [r.package_key, r.file_count])
+  );
+
+  const symRows = db
+    .query(
+      `SELECT
+         p.package_key,
+         f.id AS file_id,
+         f.path AS file_path,
+         f.rel_path,
+         s.kind AS symbol_kind,
+         s.name AS symbol_name,
+         s.start_offset,
+         s.end_offset
+       FROM symbols s
+       JOIN files f ON f.id = s.file_id
+       JOIN packages p ON p.id = s.package_id
+       WHERE s.kind NOT IN ('component', 'slot', 'prop')
+         AND length(s.name) >= 4
+         AND (? IS NULL OR p.package_key = ?)
+       ORDER BY p.package_key ASC, f.rel_path ASC, s.name ASC`
+    )
+    .all(packageKey ?? null, packageKey ?? null) as Array<{
+    package_key: string;
+    file_id: number;
+    file_path: string;
+    rel_path: string;
+    symbol_kind: string;
+    symbol_name: string;
+    start_offset: number;
+    end_offset: number;
+  }>;
+
+  if (symRows.length === 0) return [];
+
+  const excludeMatcher = options?.excludeMatcher;
+  // Group by (packageKey, symbolKind, symbolName), deduplicating multiple declarations in the same file
+  const byPkgKindName = new Map<string, Map<number, SymbolOccurrence>>();
+  for (const row of symRows) {
+    if (GENERIC_SYMBOL_NAMES.has(row.symbol_name)) continue;
+    if (excludeMatcher && excludeMatcher(row.rel_path)) continue;
+    const key = `${row.package_key}\0${row.symbol_kind}\0${row.symbol_name}`;
+    let fileMap = byPkgKindName.get(key);
+    if (!fileMap) {
+      fileMap = new Map<number, SymbolOccurrence>();
+      byPkgKindName.set(key, fileMap);
+    }
+    if (!fileMap.has(row.file_id)) {
+      fileMap.set(row.file_id, {
+        fileId: row.file_id,
+        filePath: row.file_path,
+        relPath: row.rel_path,
+        startOffset: row.start_offset,
+        endOffset: row.end_offset,
+      });
+    }
+  }
+
+  interface CandidatePair {
+    packageKey: string;
+    fileIds: [number, number];
+    files: [string, string];
+    relPaths: [string, string];
+    sharedSymbols: Map<string, [SymbolOccurrence, SymbolOccurrence]>;
+  }
+
+  const pairMap = new Map<string, CandidatePair>();
+
+  for (const [key, fileMap] of byPkgKindName.entries()) {
+    const sep1 = key.indexOf('\0');
+    const sep2 = key.indexOf('\0', sep1 + 1);
+    const pkgKey = key.slice(0, sep1);
+    const symName = key.slice(sep2 + 1);
+    const pkgFiles = fileCountByPkg.get(pkgKey) ?? 10;
+    const maxOccurrences = Math.min(6, Math.max(2, Math.ceil(pkgFiles * 0.25)));
+
+    // Adaptive IDF cap: skip unique symbols or widespread package-level conventions
+    if (fileMap.size < 2 || fileMap.size > maxOccurrences) continue;
+
+    const occurrences = [...fileMap.values()];
+    for (let i = 0; i < occurrences.length; i++) {
+      for (let j = i + 1; j < occurrences.length; j++) {
+        const a = occurrences[i]!;
+        const b = occurrences[j]!;
+        const [first, second] = a.relPath <= b.relPath ? [a, b] : [b, a];
+        const pairKey = `${pkgKey}\0${first.fileId}\0${second.fileId}`;
+        let pair = pairMap.get(pairKey);
+        if (!pair) {
+          pair = {
+            packageKey: pkgKey,
+            fileIds: [first.fileId, second.fileId],
+            files: [first.filePath, second.filePath],
+            relPaths: [first.relPath, second.relPath],
+            sharedSymbols: new Map(),
+          };
+          pairMap.set(pairKey, pair);
+        }
+        if (!pair.sharedSymbols.has(symName)) {
+          pair.sharedSymbols.set(symName, [first, second]);
+        }
+      }
+    }
+  }
+
+  const sharedRenderStmt = db.prepare(
+    `SELECT count(*) AS cnt FROM (
+       SELECT DISTINCT target_name FROM symbol_edges WHERE source_file_id = ? AND edge_kind = 'renders'
+       INTERSECT
+       SELECT DISTINCT target_name FROM symbol_edges WHERE source_file_id = ? AND edge_kind = 'renders'
+     )`
+  );
+
+  // Tier 1 shortlist: >= 2 shared (kind, name) symbols OR (1 shared symbol + >= 3 shared renders)
+  const shortlist = [...pairMap.values()]
+    .map((pair) => {
+      const renderRow = sharedRenderStmt.get(pair.fileIds[0], pair.fileIds[1]) as { cnt: number } | null;
+      const sharedRenderCount = renderRow?.cnt ?? 0;
+      return { pair, sharedRenderCount };
+    })
+    .filter(({ pair, sharedRenderCount }) => pair.sharedSymbols.size >= 2 || (pair.sharedSymbols.size >= 1 && sharedRenderCount >= 3))
+    .sort(
+      (a, b) =>
+        b.pair.sharedSymbols.size - a.pair.sharedSymbols.size ||
+        b.sharedRenderCount - a.sharedRenderCount ||
+        a.pair.relPaths[0].localeCompare(b.pair.relPaths[0])
+    )
+    .slice(0, 30);
+
+  if (shortlist.length === 0) return [];
+
+  // Tier 2 lightweight body similarity verification on top candidates
+  const fileContentCache = new Map<string, string>();
+  const readCached = (filePath: string): string => {
+    let cached = fileContentCache.get(filePath);
+    if (cached === undefined) {
+      cached = existsSync(filePath) ? readFileSync(filePath, 'utf8') : '';
+      fileContentCache.set(filePath, cached);
+    }
+    return cached;
+  };
+
+  const results: DuplicateCandidateItem[] = shortlist.map(({ pair, sharedRenderCount }) => {
+    const sharedSymbols = [...pair.sharedSymbols.keys()].sort();
+    const verifiedSimilarSymbols: string[] = [];
+
+    const rawA = readCached(pair.files[0]);
+    const rawB = readCached(pair.files[1]);
+    if (rawA && rawB) {
+      for (const symName of sharedSymbols) {
+        const [occA, occB] = pair.sharedSymbols.get(symName)!;
+        const sliceA = rawA.slice(occA.startOffset, occA.endOffset);
+        const sliceB = rawB.slice(occB.startOffset, occB.endOffset);
+        if (computeCodeSimilarity(sliceA, sliceB) >= 0.65) {
+          verifiedSimilarSymbols.push(symName);
+        }
+      }
+    }
+
+    const confidence: 'high' | 'medium' =
+      verifiedSimilarSymbols.length > 0 || (sharedSymbols.length >= 3 && sharedRenderCount >= 2)
+        ? 'high'
+        : 'medium';
+
+    const verifiedNote =
+      verifiedSimilarSymbols.length > 0
+        ? `; ${verifiedSimilarSymbols.length} body-verified (${verifiedSimilarSymbols.slice(0, 3).join(', ')})`
+        : '';
+    const renderNote =
+      sharedRenderCount > 0 ? ` + ${sharedRenderCount} shared rendered component(s)` : '';
+
+    return {
+      packageKey: pair.packageKey,
+      files: pair.files,
+      relPaths: pair.relPaths,
+      sharedSymbols,
+      verifiedSimilarSymbols,
+      sharedRenderCount,
+      confidence,
+      reason: `Shares ${sharedSymbols.length} typed symbol(s) (${sharedSymbols.slice(0, 4).join(', ')})${renderNote}${verifiedNote}.`,
+    };
+  });
+
+  return results
+    .sort(
+      (a, b) =>
+        (a.confidence === b.confidence ? 0 : a.confidence === 'high' ? -1 : 1) ||
+        b.verifiedSimilarSymbols.length - a.verifiedSimilarSymbols.length ||
+        b.sharedSymbols.length - a.sharedSymbols.length ||
+        b.sharedRenderCount - a.sharedRenderCount ||
+        a.relPaths[0].localeCompare(b.relPaths[0])
+    )
+    .slice(0, 20);
+}

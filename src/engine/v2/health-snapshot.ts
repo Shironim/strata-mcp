@@ -1,8 +1,11 @@
 import type { Database } from 'bun:sqlite';
 import type {
+  CircularDependencyItem,
+  CouplingHotspotItem,
   DuplicateCandidateItem,
   ExtractionCandidateItem,
   HealthCandidateItem,
+  OrphanFileItem,
 } from './health-signals';
 import type { TemplateCloneClusterItem } from './template-clones';
 
@@ -24,6 +27,9 @@ export interface HealthSnapshot {
   extractionByFile: Record<string, HealthSnapshotExtractionEntry>;
   duplicatePairKeys: string[];
   templateCloneHashes: string[];
+  orphanFilePaths?: string[];
+  couplingHotspotPaths?: string[];
+  circularCycleKeys?: string[];
 }
 
 export interface HealthExtractionImprovement {
@@ -62,6 +68,24 @@ export interface HealthDiffSummary {
     resolvedCount: number;
     addedCount: number;
   };
+  orphanFiles?: {
+    before: number;
+    after: number;
+    resolved: string[];
+    added: string[];
+  };
+  couplingHotspots?: {
+    before: number;
+    after: number;
+    resolved: string[];
+    added: string[];
+  };
+  circularDependencies?: {
+    before: number;
+    after: number;
+    resolved: string[];
+    added: string[];
+  };
 }
 
 function snapshotMetaKey(packageKey: string | undefined, label: string): string {
@@ -77,6 +101,9 @@ export function buildHealthSnapshot(params: {
   extractionCandidates: readonly ExtractionCandidateItem[];
   duplicateCandidates: readonly DuplicateCandidateItem[];
   templateClones: readonly TemplateCloneClusterItem[];
+  orphanFiles?: readonly OrphanFileItem[];
+  couplingHotspots?: readonly CouplingHotspotItem[];
+  circularDependencies?: readonly CircularDependencyItem[];
 }): HealthSnapshot {
   const extractionByFile: Record<string, HealthSnapshotExtractionEntry> = {};
   for (const e of params.extractionCandidates) {
@@ -99,6 +126,9 @@ export function buildHealthSnapshot(params: {
       .map((d) => `${d.relPaths[0]} <-> ${d.relPaths[1]}`)
       .sort(),
     templateCloneHashes: params.templateClones.map((c) => c.hash).sort(),
+    orphanFilePaths: (params.orphanFiles ?? []).map((o) => o.relPath).sort(),
+    couplingHotspotPaths: (params.couplingHotspots ?? []).map((c) => `${c.relPath}#${c.role}`).sort(),
+    circularCycleKeys: (params.circularDependencies ?? []).map((c) => c.cycle.join(' -> ')).sort(),
   };
 }
 
@@ -187,6 +217,17 @@ export function computeHealthDiff(
   const resolvedClones = [...baseClones].filter((h) => !curClones.has(h)).length;
   const addedClones = [...curClones].filter((h) => !baseClones.has(h)).length;
 
+  const diffSet = (baseList: readonly string[] | undefined, curList: readonly string[] | undefined) => {
+    const baseSet = new Set(baseList ?? []);
+    const curSet = new Set(curList ?? []);
+    return {
+      before: baseSet.size,
+      after: curSet.size,
+      resolved: [...baseSet].filter((k) => !curSet.has(k)).sort(),
+      added: [...curSet].filter((k) => !baseSet.has(k)).sort(),
+    };
+  };
+
   return {
     label: baseline.label,
     baselineCapturedAt: baseline.capturedAt,
@@ -215,5 +256,14 @@ export function computeHealthDiff(
       resolvedCount: resolvedClones,
       addedCount: addedClones,
     },
+    ...(baseline.orphanFilePaths !== undefined
+      ? { orphanFiles: diffSet(baseline.orphanFilePaths, current.orphanFilePaths) }
+      : {}),
+    ...(baseline.couplingHotspotPaths !== undefined
+      ? { couplingHotspots: diffSet(baseline.couplingHotspotPaths, current.couplingHotspotPaths) }
+      : {}),
+    ...(baseline.circularCycleKeys !== undefined
+      ? { circularDependencies: diffSet(baseline.circularCycleKeys, current.circularCycleKeys) }
+      : {}),
   };
 }

@@ -7,13 +7,26 @@ import {
 import { ValidationError } from './errors';
 import { openSyncedWorkspaceDb, safeJsonParse } from './service-context';
 import {
+  computeCircularDependencies,
+  computeCouplingHotspots,
   computeDuplicateCandidates,
   computeExtractionCandidates,
+  computeOrphanFiles,
+  isFrameworkRootEntry,
+  type CircularDependencyItem,
+  type CouplingHotspotItem,
   type DuplicateCandidateItem,
   type ExtractionCandidateItem,
   type HealthCandidateItem,
+  type OrphanFileItem,
 } from './health-signals';
-export type { HealthCandidateItem } from './health-signals';
+export type {
+  CircularDependencyItem,
+  CouplingHotspotItem,
+  CouplingHotspotRole,
+  HealthCandidateItem,
+  OrphanFileItem,
+} from './health-signals';
 import {
   buildHealthSnapshot,
   clearHealthSnapshot,
@@ -89,6 +102,9 @@ export interface WorkspaceMapData {
   health?: {
     unusedComponents: HealthCandidateItem[];
     unusedExports: HealthCandidateItem[];
+    orphanFiles?: OrphanFileItem[];
+    couplingHotspots?: CouplingHotspotItem[];
+    circularDependencies?: CircularDependencyItem[];
     extractionCandidates?: ExtractionCandidateItem[];
     duplicateCandidates?: DuplicateCandidateItem[];
     templateClones?: TemplateCloneClusterItem[];
@@ -477,18 +493,6 @@ export async function mapWorkspace(
     start_line: number;
   }>;
 
-  const isFrameworkRootEntry = (relPath: string): boolean => {
-    const norm = relPath.replace(/\\/g, '/').toLowerCase();
-    if (/^(?:layers\/[^/]+\/)?(?:src\/)?(?:app\/)?(?:app|error)\.(?:vue|tsx|jsx|svelte|astro)$/.test(norm)) {
-      return true;
-    }
-    // Next.js App Router convention files & API route handlers
-    if (/(?:^|\/)(?:src\/)?app\/(?:.+\/)?(?:route|loading|error|global-error|not-found|template|default|opengraph-image|twitter-image)\.(?:ts|tsx|js|jsx)$/.test(norm)) {
-      return true;
-    }
-    return false;
-  };
-
   const unusedComponents: HealthCandidateItem[] = unusedCompRows
     .filter((r) => !isFrameworkRootEntry(r.rel_path) && !(excludeMatcher && excludeMatcher(r.rel_path)))
     .map((r) => ({
@@ -515,6 +519,11 @@ export async function mapWorkspace(
     request.sortBy === 'lines' || request.sortBy === 'templateLines' || request.sortBy === 'fanOut'
       ? request.sortBy
       : 'score';
+  const orphanFiles = computeOrphanFiles(db, effectivePackageKey, { excludeMatcher });
+  const couplingHotspots = computeCouplingHotspots(db, effectivePackageKey, { excludeMatcher });
+  const circularDependencies = computeCircularDependencies(db, effectivePackageKey, {
+    excludeMatcher,
+  });
   const extractionCandidates = computeExtractionCandidates(db, effectivePackageKey, {
     excludeMatcher,
     sortBy: extractionSortBy,
@@ -539,6 +548,9 @@ export async function mapWorkspace(
       extractionCandidates,
       duplicateCandidates,
       templateClones,
+      orphanFiles,
+      couplingHotspots,
+      circularDependencies,
     });
     saveHealthSnapshot(db, effectivePackageKey, snap);
     snapshotSaved = { label: snap.label, capturedAt: snap.capturedAt };
@@ -561,6 +573,9 @@ export async function mapWorkspace(
         extractionCandidates,
         duplicateCandidates,
         templateClones,
+        orphanFiles,
+        couplingHotspots,
+        circularDependencies,
       });
       diff = computeHealthDiff(baseline, currentSnap);
     }
@@ -578,6 +593,9 @@ export async function mapWorkspace(
   const healthDiagnostics = [...extraDiagnostics];
   if (
     unusedComponents.length > 0 ||
+    orphanFiles.length > 0 ||
+    couplingHotspots.length > 0 ||
+    circularDependencies.length > 0 ||
     extractionCandidates.length > 0 ||
     duplicateCandidates.length > 0 ||
     templateClones.length > 0
@@ -598,6 +616,9 @@ export async function mapWorkspace(
       health: {
         unusedComponents: pagedUnused,
         unusedExports: [],
+        orphanFiles,
+        couplingHotspots,
+        circularDependencies,
         extractionCandidates,
         duplicateCandidates,
         templateClones,
