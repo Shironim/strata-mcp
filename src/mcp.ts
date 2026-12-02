@@ -245,8 +245,7 @@ export function createMcpServer(): Server {
     }
 
     const hasUiResource = Boolean((tool._meta?.ui as { resourceUri?: string } | undefined)?.resourceUri);
-    const wantsStructured =
-      args.format === 'json' || Boolean(args.include_structured) || hasUiResource;
+    const wantsStructured = Boolean(args.include_structured) || hasUiResource;
     const progressToken = (request.params as { _meta?: { progressToken?: string | number } } | undefined)
       ?._meta?.progressToken;
     const onProgress =
@@ -305,6 +304,7 @@ export function createMcpServer(): Server {
         const transportResponse = (() => {
           if (
             !wantsStructured &&
+            !isHandlerError &&
             cleanResponse.structuredContent &&
             Array.isArray(cleanResponse.content) &&
             cleanResponse.content.length > 0

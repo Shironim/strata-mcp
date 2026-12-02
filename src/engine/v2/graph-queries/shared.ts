@@ -359,6 +359,8 @@ export function createLocationItemBuilder(db: Database): LocationItemBuilder {
       targetName?: string;
       targetFilePath?: string;
       targetRelPath?: string;
+      callCount?: number;
+      lines?: number[];
     }
   ): GraphLocationItem => {
     const cached = getCachedFile(filePath, extra);
@@ -390,6 +392,8 @@ export function createLocationItemBuilder(db: Database): LocationItemBuilder {
     if (extra?.targetName !== undefined) result.targetName = extra.targetName;
     if (extra?.targetFilePath !== undefined) result.targetFilePath = extra.targetFilePath;
     if (extra?.targetRelPath !== undefined) result.targetRelPath = extra.targetRelPath;
+    if (extra?.callCount !== undefined) result.callCount = extra.callCount;
+    if (extra?.lines !== undefined) result.lines = extra.lines;
     return result;
   };
 
@@ -408,6 +412,8 @@ export function createLocationItemBuilder(db: Database): LocationItemBuilder {
       targetName: d.targetName,
       targetFilePath: d.targetFilePath,
       targetRelPath: d.targetRelPath,
+      callCount: d.callCount,
+      lines: d.lines,
     });
 
   return { getFileMeta, getCachedFile, computeColumn, toLocationItem, buildFromDescriptor };

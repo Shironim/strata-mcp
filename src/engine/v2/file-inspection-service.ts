@@ -311,7 +311,7 @@ export async function inspectFile(
     }
   }
 
-  const needsTemplateOutline = sections.includes('template_outline') || sections.includes('outline');
+  const needsTemplateOutline = sections.includes('template_outline');
   const sfcAnalysis =
     needsTemplateOutline || !parsedContract.blockMetrics
       ? extractSfcTemplateAnalysis(rawContent, targetFile)
@@ -325,7 +325,7 @@ export async function inspectFile(
     blockMetrics: sfcAnalysis.blockMetrics,
   };
 
-  if (sections.includes('template_outline') || (sections.includes('outline') && sfcAnalysis.templateOutline.length > 0)) {
+  if (sections.includes('template_outline')) {
     data.templateOutline = sfcAnalysis.templateOutline;
   }
 

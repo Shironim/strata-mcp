@@ -15,7 +15,7 @@ export type GraphQueryKind =
   | 'impact';
 
 export type GraphDirection = 'up' | 'down' | 'both';
-export type GraphGroupBy = 'package' | 'file' | 'none';
+export type GraphGroupBy = 'package' | 'file' | 'target' | 'none';
 
 export interface GraphQueryTarget {
   symbolId?: string;
@@ -34,6 +34,7 @@ export interface GraphQueryRequest extends ServiceRuntimeOptions {
   scope?: {
     packages?: string[];
     maxDepth?: number;
+    internalOnly?: boolean;
   };
   groupBy?: GraphGroupBy;
   limit?: number;
@@ -59,6 +60,8 @@ export interface GraphLocationItem {
   targetName?: string;
   targetFilePath?: string;
   targetRelPath?: string;
+  callCount?: number;
+  lines?: number[];
 }
 
 export interface ComponentTreeEdgeEvidence {
@@ -126,6 +129,8 @@ export interface RawLocationDescriptor {
   targetName?: string;
   targetFilePath?: string;
   targetRelPath?: string;
+  callCount?: number;
+  lines?: number[];
 }
 
 export interface LocationItemBuilder {

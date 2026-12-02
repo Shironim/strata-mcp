@@ -7,6 +7,7 @@ import {
   WorkspaceRootRequiredError,
   type CodeSearchKind,
   type GraphDirection,
+  type GraphGroupBy,
   type GraphQueryKind,
   type HealthSnapshotAction,
   type InspectSection,
@@ -61,12 +62,11 @@ function resolveExpectedRevision(args: Record<string, unknown>): string | undefi
 
 function resolveBudgetOptions(
   args: Record<string, unknown>,
-  format: 'text' | 'json',
+  _format: 'text' | 'json',
   hasUiResource = false
 ): { maxBytes?: number; includeStructured: boolean } {
   const maxBytes = typeof args.max_bytes === 'number' ? args.max_bytes : undefined;
-  const includeStructured =
-    format === 'json' || Boolean(args.include_structured) || hasUiResource;
+  const includeStructured = Boolean(args.include_structured) || hasUiResource;
   return { maxBytes, includeStructured };
 }
 
@@ -205,8 +205,11 @@ async function handleQueryGraph(args: Record<string, unknown>): Promise<ToolCall
         ? {
             packages: Array.isArray(rawScope.packages) ? (rawScope.packages as string[]) : undefined,
             maxDepth: typeof rawScope.max_depth === 'number' ? rawScope.max_depth : undefined,
+            internalOnly:
+              typeof rawScope.internal_only === 'boolean' ? rawScope.internal_only : undefined,
           }
         : undefined,
+      groupBy: typeof args.group_by === 'string' ? (args.group_by as GraphGroupBy) : undefined,
       limit: typeof args.limit === 'number' ? args.limit : undefined,
       cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
       expectedRevision: resolveExpectedRevision(args),

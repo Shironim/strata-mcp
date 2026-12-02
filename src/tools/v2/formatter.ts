@@ -182,12 +182,15 @@ export function fitEnvelopeResponseToBudget<T>(
     return full;
   }
 
-  // 0. For view="health", trim auxiliary candidate lists (extractionCandidates & duplicateCandidates)
-  //    progressively when they push the envelope beyond max_bytes (even if unusedComponents is small/empty).
+  // 0. For view="health", trim auxiliary candidate lists progressively when they push
+  //    the envelope beyond max_bytes (even if unusedComponents is small/empty).
   const rawData = env.data as Record<string, unknown> | undefined;
   const rawHealth = rawData?.health as
     | {
         unusedComponents?: unknown[];
+        orphanFiles?: unknown[];
+        couplingHotspots?: unknown[];
+        circularDependencies?: unknown[];
         extractionCandidates?: unknown[];
         duplicateCandidates?: unknown[];
         templateClones?: unknown[];
@@ -195,7 +198,10 @@ export function fitEnvelopeResponseToBudget<T>(
     | undefined;
   if (
     rawHealth &&
-    ((Array.isArray(rawHealth.extractionCandidates) && rawHealth.extractionCandidates.length > 0) ||
+    ((Array.isArray(rawHealth.orphanFiles) && rawHealth.orphanFiles.length > 0) ||
+      (Array.isArray(rawHealth.couplingHotspots) && rawHealth.couplingHotspots.length > 0) ||
+      (Array.isArray(rawHealth.circularDependencies) && rawHealth.circularDependencies.length > 0) ||
+      (Array.isArray(rawHealth.extractionCandidates) && rawHealth.extractionCandidates.length > 0) ||
       (Array.isArray(rawHealth.duplicateCandidates) && rawHealth.duplicateCandidates.length > 0) ||
       (Array.isArray(rawHealth.templateClones) && rawHealth.templateClones.length > 0))
   ) {
@@ -203,27 +209,33 @@ export function fitEnvelopeResponseToBudget<T>(
     const dupList = rawHealth.duplicateCandidates ?? [];
     const cloneList = rawHealth.templateClones ?? [];
     const unusedList = rawHealth.unusedComponents ?? [];
-    const healthCaps: Array<[number, number, number, number]> = [
-      [unusedList.length, 20, 15, 10],
-      [unusedList.length, 15, 10, 8],
-      [unusedList.length, 10, 8, 5],
-      [unusedList.length, 6, 5, 4],
-      [Math.min(unusedList.length, 25), 5, 4, 3],
-      [Math.min(unusedList.length, 15), 4, 3, 2],
-      [Math.min(unusedList.length, 8), 3, 2, 1],
-      [Math.min(unusedList.length, 5), 2, 1, 1],
-      [Math.min(unusedList.length, 2), 1, 1, 0],
-      [Math.min(unusedList.length, 1), 1, 0, 0],
-      [Math.min(unusedList.length, 1), 0, 0, 0],
+    const orphanList = rawHealth.orphanFiles ?? [];
+    const hotspotList = rawHealth.couplingHotspots ?? [];
+    const cycleList = rawHealth.circularDependencies ?? [];
+    const healthCaps: Array<[number, number, number, number, number]> = [
+      [unusedList.length, 20, 15, 10, 15],
+      [unusedList.length, 15, 10, 8, 10],
+      [unusedList.length, 10, 8, 5, 8],
+      [unusedList.length, 6, 5, 4, 5],
+      [Math.min(unusedList.length, 25), 5, 4, 3, 4],
+      [Math.min(unusedList.length, 15), 4, 3, 2, 3],
+      [Math.min(unusedList.length, 8), 3, 2, 1, 2],
+      [Math.min(unusedList.length, 5), 2, 1, 1, 1],
+      [Math.min(unusedList.length, 2), 1, 1, 0, 1],
+      [Math.min(unusedList.length, 1), 1, 0, 0, 0],
+      [Math.min(unusedList.length, 1), 0, 0, 0, 0],
     ];
     const baseOffset = env.pagination?.offset ?? 0;
     const totalUnused = env.pagination?.total ?? unusedList.length;
 
-    for (const [uCap, eCap, dCap, cCap] of healthCaps) {
+    for (const [uCap, eCap, dCap, cCap, archCap] of healthCaps) {
       const slicedUnused = unusedList.slice(0, uCap);
       const slicedExt = extList.slice(0, eCap);
       const slicedDup = dupList.slice(0, dCap);
       const slicedClones = cloneList.slice(0, cCap);
+      const slicedOrphans = orphanList.slice(0, archCap);
+      const slicedHotspots = hotspotList.slice(0, archCap);
+      const slicedCycles = cycleList.slice(0, archCap);
       const nextOffset = baseOffset + slicedUnused.length;
       const hasMoreUnused = nextOffset < totalUnused;
       const nextCursor = hasMoreUnused ? encodeOffsetCursor(nextOffset, env.workspaceRevision) : null;
@@ -234,6 +246,9 @@ export function fitEnvelopeResponseToBudget<T>(
           health: {
             ...rawHealth,
             unusedComponents: slicedUnused,
+            ...(Array.isArray(rawHealth.orphanFiles) ? { orphanFiles: slicedOrphans } : {}),
+            ...(Array.isArray(rawHealth.couplingHotspots) ? { couplingHotspots: slicedHotspots } : {}),
+            ...(Array.isArray(rawHealth.circularDependencies) ? { circularDependencies: slicedCycles } : {}),
             extractionCandidates: slicedExt,
             duplicateCandidates: slicedDup,
             ...(Array.isArray(rawHealth.templateClones) ? { templateClones: slicedClones } : {}),
@@ -254,7 +269,7 @@ export function fitEnvelopeResponseToBudget<T>(
           ...env.diagnostics,
           {
             code: 'BUDGET_AUTO_PAGINATED',
-            message: `Health view trimmed to fit max_bytes=${budget} (unused=${slicedUnused.length}/${totalUnused}, extraction=${slicedExt.length}/${extList.length}, duplicates=${slicedDup.length}/${dupList.length}${cloneList.length > 0 ? `, templateClones=${slicedClones.length}/${cloneList.length}` : ''}). Pass package filter or increase max_bytes for full results.`,
+            message: `Health view trimmed to fit max_bytes=${budget} (unused=${slicedUnused.length}/${totalUnused}, orphans=${slicedOrphans.length}/${orphanList.length}, hotspots=${slicedHotspots.length}/${hotspotList.length}, cycles=${slicedCycles.length}/${cycleList.length}, extraction=${slicedExt.length}/${extList.length}, duplicates=${slicedDup.length}/${dupList.length}${cloneList.length > 0 ? `, templateClones=${slicedClones.length}/${cloneList.length}` : ''}). Pass package filter or increase max_bytes for full results.`,
           },
         ],
       };
@@ -415,6 +430,29 @@ export function formatWorkspaceMapText(env: QueryEnvelope<WorkspaceMapData>): st
     for (const c of data.health.unusedComponents) {
       lines.push(`- [${c.packageKey}] ${c.name} (${c.relPath}:${c.line}) [confidence=${c.confidence}]`);
     }
+    if (data.health.orphanFiles && data.health.orphanFiles.length > 0) {
+      lines.push(`ORPHAN FILES (${data.health.orphanFiles.length}):`);
+      for (const o of data.health.orphanFiles) {
+        const symPart = o.primarySymbol ? ` (${o.primarySymbol})` : '';
+        lines.push(`- [${o.packageKey}] ${o.relPath}${symPart} [${o.framework}, ${o.lineCount}L]`);
+      }
+    }
+    if (data.health.couplingHotspots && data.health.couplingHotspots.length > 0) {
+      lines.push(`COUPLING HOTSPOTS (${data.health.couplingHotspots.length}):`);
+      for (const h of data.health.couplingHotspots) {
+        lines.push(
+          `- [${h.packageKey}] ${h.relPath} [${h.role}, fanIn=${h.fanIn}, fanOut=${h.fanOut}, I=${h.instability}] — ${h.reasons.join('; ')}`
+        );
+      }
+    }
+    if (data.health.circularDependencies && data.health.circularDependencies.length > 0) {
+      lines.push(`CIRCULAR DEPENDENCIES (${data.health.circularDependencies.length}):`);
+      for (const cy of data.health.circularDependencies) {
+        lines.push(
+          `- [${cy.packageKey}] (${cy.severity}, ${cy.length} files, ${cy.edgeKinds.join('+')}) ${cy.cycle.join(' -> ')} -> ${cy.cycle[0]}`
+        );
+      }
+    }
     if (data.health.extractionCandidates && data.health.extractionCandidates.length > 0) {
       lines.push(`EXTRACTION CANDIDATES (${data.health.extractionCandidates.length}):`);
       for (const e of data.health.extractionCandidates) {
@@ -468,6 +506,21 @@ export function formatWorkspaceMapText(env: QueryEnvelope<WorkspaceMapData>): st
       lines.push(
         `- Template clone clusters: ${diff.templateClones.before} -> ${diff.templateClones.after} (resolved=${diff.templateClones.resolvedCount}, new=${diff.templateClones.addedCount})`
       );
+      if (diff.orphanFiles) {
+        lines.push(
+          `- Orphan files: ${diff.orphanFiles.before} -> ${diff.orphanFiles.after} (resolved=${diff.orphanFiles.resolved.length}, new=${diff.orphanFiles.added.length})`
+        );
+      }
+      if (diff.couplingHotspots) {
+        lines.push(
+          `- Coupling hotspots: ${diff.couplingHotspots.before} -> ${diff.couplingHotspots.after} (resolved=${diff.couplingHotspots.resolved.length}, new=${diff.couplingHotspots.added.length})`
+        );
+      }
+      if (diff.circularDependencies) {
+        lines.push(
+          `- Circular dependencies: ${diff.circularDependencies.before} -> ${diff.circularDependencies.after} (resolved=${diff.circularDependencies.resolved.length}, new=${diff.circularDependencies.added.length})`
+        );
+      }
     }
   }
 
@@ -601,8 +654,12 @@ export function formatGraphQueryText(env: QueryEnvelope<GraphQueryData>): string
         .filter(Boolean)
         .join(',');
       const tag = flags ? `${item.kind},${flags}` : item.kind;
+      const countPart =
+        item.callCount && item.callCount > 1
+          ? ` (x${item.callCount}${item.lines?.length ? `, lines: ${item.lines.join(',')}` : ''})`
+          : '';
       lines.push(
-        `- [${item.packageKey}] ${item.relPath}:${item.line}:${item.column} [${tag}] ${item.snippet} (${item.sourceRef})`
+        `- [${item.packageKey}] ${item.relPath}:${item.line}:${item.column} [${tag}] ${item.snippet}${countPart} (${item.sourceRef})`
       );
     }
   }

@@ -65,7 +65,7 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
           enum: ['overview', 'packages', 'routes', 'files', 'health'],
           default: 'overview',
           description:
-            'View to return: "overview" (packages + totals), "packages" (monorepo topology), "routes" (pages & API routes), "files" (file list), or "health" (unused component candidates).',
+            'View to return: "overview" (packages + totals), "packages" (monorepo topology), "routes" (pages & API routes), "files" (file list), or "health" (unused components, orphan files, coupling hotspots, circular dependencies, extraction/duplicate candidates).',
         },
         package: {
           type: 'string',
@@ -156,7 +156,7 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
             enum: ['outline', 'template_outline', 'contract', 'boundaries', 'imports'],
           },
           description:
-            'Sections to include (default: ["outline", "contract", "boundaries"]). "outline" automatically includes SFC template landmarks when present; pass ["template_outline"] for template structure only.',
+            'Sections to include (default: ["outline", "contract", "boundaries"]). Pass "template_outline" explicitly to include SFC/JSX template structural landmarks.',
         },
         resolve_types: {
           type: 'boolean',
@@ -234,7 +234,20 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
               default: 4,
               description: 'Maximum traversal depth.',
             },
+            internal_only: {
+              type: 'boolean',
+              default: false,
+              description:
+                'For call_hierarchy (direction="down"): when true, excludes external/library calls without a resolved workspace target file.',
+            },
           },
+        },
+        group_by: {
+          type: 'string',
+          enum: ['none', 'target'],
+          default: 'none',
+          description:
+            'Optional aggregation mode for call_hierarchy: "target" merges repeated calls to the same target into one item with callCount and lines[].',
         },
         limit: {
           type: 'integer',
