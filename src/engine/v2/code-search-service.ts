@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { lineStarts, positionFromLineStarts } from '../../utils/source-position';
 import {
   createQueryEnvelope,
@@ -9,7 +10,16 @@ import {
 } from './contracts';
 import { ValidationError } from './errors';
 import { normalizeRelPrefix, openSyncedWorkspaceDb, safeJsonParse } from './service-context';
-import { formatSourceRef, shortHash, shortHashFromFull } from './source-ref';
+import { formatSourceRef, shortHashFromFull } from './source-ref';
+
+const TEXT_READ_BATCH_SIZE = 32;
+
+function extractLineSnippet(raw: string, starts: readonly number[], line: number): string {
+  const start = starts[line - 1] ?? 0;
+  const nextStart = line < starts.length ? starts[line]! : raw.length;
+  const end = nextStart > start && raw.charCodeAt(nextStart - 1) === 10 ? nextStart - 1 : nextStart;
+  return raw.slice(start, end).trim().slice(0, 140);
+}
 
 export type CodeSearchKind = 'symbol' | 'componentUsage' | 'propUsage' | 'text';
 
@@ -424,7 +434,7 @@ export async function searchCode(
   // kind === 'text': scoped literal search over indexed frontend files
   const fileRows = db
     .query(
-      `SELECT f.path AS file_path, f.rel_path, p.package_key
+      `SELECT f.path AS file_path, f.rel_path, f.content_hash, p.package_key
        FROM files f
        JOIN packages p ON p.id = f.package_id
        WHERE (? IS NULL OR p.package_key = ?)
@@ -434,6 +444,7 @@ export async function searchCode(
     .all(effectivePackageKey ?? null, effectivePackageKey ?? null, prefix, prefix) as Array<{
     file_path: string;
     rel_path: string;
+    content_hash: string;
     package_key: string;
   }>;
 
@@ -444,38 +455,46 @@ export async function searchCode(
     let totalHits = 0;
     const fileHits: CodeSearchAggregateFileItem[] = [];
 
-    for (const file of fileRows) {
-      if (!existsSync(file.file_path)) continue;
-      const raw = readFileSync(file.file_path, 'utf8');
-      let hitsInFile = 0;
+    for (let i = 0; i < fileRows.length; i += TEXT_READ_BATCH_SIZE) {
+      const batch = fileRows.slice(i, i + TEXT_READ_BATCH_SIZE);
+      const contents = await Promise.all(
+        batch.map((file) => readFile(file.file_path, 'utf8').catch(() => null))
+      );
 
-      if (compiledRegex) {
-        compiledRegex.lastIndex = 0;
-        let m: RegExpExecArray | null;
-        while ((m = compiledRegex.exec(raw)) !== null) {
-          hitsInFile++;
-          if (m[0].length === 0) {
-            compiledRegex.lastIndex++;
+      for (let j = 0; j < batch.length; j++) {
+        const raw = contents[j];
+        if (raw === null || raw === undefined) continue;
+        const file = batch[j]!;
+        let hitsInFile = 0;
+
+        if (compiledRegex) {
+          compiledRegex.lastIndex = 0;
+          let m: RegExpExecArray | null;
+          while ((m = compiledRegex.exec(raw)) !== null) {
+            hitsInFile++;
+            if (m[0].length === 0) {
+              compiledRegex.lastIndex++;
+            }
+          }
+        } else {
+          const haystack = caseSensitive ? raw : raw.toLowerCase();
+          const needle = caseSensitive ? query : lowerQuery;
+          let idx = haystack.indexOf(needle);
+          while (idx !== -1) {
+            hitsInFile++;
+            idx = haystack.indexOf(needle, idx + needle.length);
           }
         }
-      } else {
-        const haystack = caseSensitive ? raw : raw.toLowerCase();
-        const needle = caseSensitive ? query : lowerQuery;
-        let idx = haystack.indexOf(needle);
-        while (idx !== -1) {
-          hitsInFile++;
-          idx = haystack.indexOf(needle, idx + needle.length);
-        }
-      }
 
-      if (hitsInFile > 0) {
-        totalHits += hitsInFile;
-        fileHits.push({
-          packageKey: file.package_key,
-          filePath: file.file_path,
-          relPath: file.rel_path,
-          hits: hitsInFile,
-        });
+        if (hitsInFile > 0) {
+          totalHits += hitsInFile;
+          fileHits.push({
+            packageKey: file.package_key,
+            filePath: file.file_path,
+            relPath: file.rel_path,
+            hits: hitsInFile,
+          });
+        }
       }
     }
 
@@ -501,53 +520,60 @@ export async function searchCode(
     });
   }
 
-  for (const file of fileRows) {
-    if (!existsSync(file.file_path)) continue;
-    const raw = readFileSync(file.file_path, 'utf8');
+  for (let i = 0; i < fileRows.length && matches.length < 500; i += TEXT_READ_BATCH_SIZE) {
+    const batch = fileRows.slice(i, i + TEXT_READ_BATCH_SIZE);
+    const contents = await Promise.all(
+      batch.map((file) => readFile(file.file_path, 'utf8').catch(() => null))
+    );
 
-    const hitSpans: Array<{ start: number; end: number }> = [];
-    if (compiledRegex) {
-      compiledRegex.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = compiledRegex.exec(raw)) !== null) {
-        hitSpans.push({ start: m.index, end: m.index + m[0].length });
-        if (matches.length + hitSpans.length >= 500) break;
-        if (m[0].length === 0) {
-          compiledRegex.lastIndex++;
+    for (let j = 0; j < batch.length; j++) {
+      if (matches.length >= 500) break;
+      const raw = contents[j];
+      if (raw === null || raw === undefined) continue;
+      const file = batch[j]!;
+
+      const hitSpans: Array<{ start: number; end: number }> = [];
+      if (compiledRegex) {
+        compiledRegex.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = compiledRegex.exec(raw)) !== null) {
+          hitSpans.push({ start: m.index, end: m.index + m[0].length });
+          if (matches.length + hitSpans.length >= 500) break;
+          if (m[0].length === 0) {
+            compiledRegex.lastIndex++;
+          }
+        }
+      } else {
+        const haystack = caseSensitive ? raw : raw.toLowerCase();
+        const needle = caseSensitive ? query : lowerQuery;
+        let idx = haystack.indexOf(needle);
+        while (idx !== -1) {
+          hitSpans.push({ start: idx, end: idx + needle.length });
+          if (matches.length + hitSpans.length >= 500) break;
+          idx = haystack.indexOf(needle, idx + needle.length);
         }
       }
-    } else {
-      const haystack = caseSensitive ? raw : raw.toLowerCase();
-      const needle = caseSensitive ? query : lowerQuery;
-      let idx = haystack.indexOf(needle);
-      while (idx !== -1) {
-        hitSpans.push({ start: idx, end: idx + needle.length });
-        if (matches.length + hitSpans.length >= 500) break;
-        idx = haystack.indexOf(needle, idx + needle.length);
+
+      if (hitSpans.length === 0) continue;
+
+      const hash8 = shortHashFromFull(file.content_hash);
+      const starts = lineStarts(raw);
+      for (const span of hitSpans) {
+        const pos = positionFromLineStarts(starts, span.start);
+        matches.push({
+          packageKey: file.package_key,
+          filePath: file.file_path,
+          relPath: file.rel_path,
+          line: pos.line,
+          column: pos.column,
+          kind: 'text',
+          name: query,
+          snippet: extractLineSnippet(raw, starts, pos.line),
+          sourceRef: formatSourceRef(file.file_path, hash8, span.start, span.end),
+        });
+        if (matches.length >= 500) break;
       }
     }
-
-    if (hitSpans.length === 0) continue;
-
-    const hash8 = shortHash(raw);
-    const lines = raw.split('\n');
-    const starts = lineStarts(raw);
-    for (const span of hitSpans) {
-      const pos = positionFromLineStarts(starts, span.start);
-      matches.push({
-        packageKey: file.package_key,
-        filePath: file.file_path,
-        relPath: file.rel_path,
-        line: pos.line,
-        column: pos.column,
-        kind: 'text',
-        name: query,
-        snippet: (lines[pos.line - 1] ?? '').trim().slice(0, 140),
-        sourceRef: formatSourceRef(file.file_path, hash8, span.start, span.end),
-      });
-      if (matches.length >= 500) break;
-    }
-    if (matches.length >= 500) break;
   }
 
   const { page, pagination } = paginateItems(
