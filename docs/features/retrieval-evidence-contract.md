@@ -35,7 +35,7 @@ ref:<hash8>:<startOffset>-<endOffset>@<filePath>
 
 | Parameter | Default | Contract |
 |---|---|---|
-| `format` | `'text'` | Compact, token-efficient text by default (`'text' \| 'json'`). In MCP stdio transport (`src/mcp.ts`), `'text'` responses omit `structuredContent` to avoid duplicating payloads in the client context window; `'json'` responses retain `structuredContent`. |
+| `format` | `'text'` | Compact, token-efficient text by default (`'text' \| 'json'`). In MCP stdio transport (`src/mcp.ts`), both `'text'` and non-UI successful `'json'` responses omit duplicate `structuredContent` unless `include_structured: true` is passed, preventing 2× byte-budget overhead; UI-backed tools (`map_workspace`) and error responses retain `structuredContent`. |
 | `limit` & `cursor` | `100` (`map_workspace`) / `30` (`query_graph`, `search_code`) | `paginateItems` slices the ordered collection before reading file snippets or building heavy DTOs, returning `nextCursor: "o_<nextOffset>"` when `hasMore` is `true`. |
 | `max_bytes` | `16384` (min `512`) | `fitEnvelopeResponseToBudget` (`src/tools/v2/formatter.ts`) first fits oversized responses gracefully: list views (`routes`, `files`, `packages`, `items`, `matches`) auto-paginate via binary search with `nextCursor` + `BUDGET_AUTO_PAGINATED`, `view: "health"` progressively trims auxiliary candidate lists, and `componentTree` prunes depth/width with `COMPONENT_TREE_TRUNCATED`. `enforceResponseLimit` (`src/engine/context-budget.ts`) remains the final safety guard, returning `[BUDGET_RESPONSE_TOO_LARGE]` with `retryMaxBytes` only if even a minimal single-item response cannot fit. |
 
@@ -45,7 +45,7 @@ ref:<hash8>:<startOffset>-<endOffset>@<filePath>
 - `tests/core/scalability-optimizations.test.ts`: paginate-before-I/O, cursor pagination (`o_<offset>`), and `summaryByPackage` invariants.
 - `tests/core/evaluation-remediations.test.ts`: auto-pagination under `max_bytes`, `componentTree` pruning, health budget trimming, single monorepo index, and multi-framework alias/health signals.
 - `tests/core/source-reference.test.ts`: hash-bound `source_ref` validation and stale-source detection.
-- `tests/core/retrieval-evidence.test.ts`: evidence metadata, freshness, and omission reporting.
+- `tests/core/audit-improvements-v013.test.ts`: `outline`/`template_outline` separation, `call_hierarchy` ordering/filtering/`group_by`, architectural health signals, async text search, and non-duplicated MCP JSON payloads.
 - `tests/integration/mcp-v2-protocol.test.ts`: serialized `max_bytes` size limits and MCP transport framing.
 
 Owners: [contracts](../../src/engine/v2/contracts.ts),

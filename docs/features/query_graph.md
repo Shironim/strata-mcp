@@ -9,7 +9,8 @@ Unified relationship, dataflow, and impact query engine across files and workspa
 | `query` | `'definition' \| 'references' \| 'call_hierarchy' \| 'component_tree' \| 'state_flow' \| 'impact'` *(required)* | — | Graph query kind. |
 | `target` | `{ symbol_id?, file?, symbol?, member?, line?, column? }` *(required)* | — | Target symbol, file, prop/event member, or position. |
 | `direction` | `'up' \| 'down' \| 'both'` | `'up'` | Traversal direction for `call_hierarchy` and `component_tree`. |
-| `scope` | `{ packages?: string[], max_depth?: number }` | `max_depth: 4` | Restricts traversal/verification to selected monorepo packages and depth. |
+| `scope` | `{ packages?: string[], max_depth?: number, internal_only?: boolean }` | `max_depth: 4`, `internal_only: false` | Restricts traversal/verification to selected monorepo packages and depth. `internal_only: true` filters `call_hierarchy(down)` to resolved workspace-internal targets. |
+| `group_by` | `'none' \| 'target'` | `'none'` | Aggregation mode for `call_hierarchy`. `'target'` merges repeated calls to the same target into one item with `callCount` and `lines[]`. |
 | `limit` | `integer` (`1..500`) | `30` | Maximum items returned per page. |
 | `cursor` | `string` | — | Deterministic pagination cursor (`o_<offset>`) returned by a previous call. |
 | `root` | `string` | session root | Workspace root directory. |
@@ -21,7 +22,7 @@ Unified relationship, dataflow, and impact query engine across files and workspa
 
 - **`definition`**: Exact *Go to Definition* across files, barrel re-exports, monorepo `package.json#exports`, and Nuxt `.nuxt/imports.d.ts`.
 - **`references`**: Exact *Find All References* across `.ts`, `.tsx`, `.vue`, `.svelte`, and `.astro` with original SFC line/column remapping, supplemented with indexed SQLite graph edges (`calls`, `renders`, `reads_state`, `writes_state`) to capture Nuxt auto-imports even when `.nuxt/imports.d.ts` has not been generated.
-- **`call_hierarchy`**: Callers (`up`) and callees (`down`) for functions, composables, event listeners, and outbound HTTP calls. Each `GraphLocationItem` exposes explicit structured edge fields alongside call-site coordinates (`filePath`, `relPath`, `line`, `column`, `sourceRef`): `edgeKind`, `confidence`, `ownerSymbolId`, `ownerName`, `targetSymbolId`, `targetName`, `targetFilePath`, and `targetRelPath`.
+- **`call_hierarchy`**: Callers (`up`) and callees (`down`) for functions, composables, event listeners, and outbound HTTP calls. Downward callees are ordered **internal-first** (`target_file_id IS NOT NULL` workspace targets before external library/hook calls such as `useState`), support `scope.internal_only: true` to exclude external calls, and support `group_by: "target"` to merge repeated call sites into a single item with `callCount` and sorted `lines[]`. Each `GraphLocationItem` exposes explicit structured edge fields alongside call-site coordinates (`filePath`, `relPath`, `line`, `column`, `sourceRef`): `edgeKind`, `confidence`, `ownerSymbolId`, `ownerName`, `targetSymbolId`, `targetName`, `targetFilePath`, and `targetRelPath`.
 - **`component_tree`**: Upward consumer blast radius (`up`) or downward rendered tree (`down`) across packages, traversing transparently through barrel re-export files.
 - **`state_flow`**: Readers, writers, watchers, and context providers/consumers for Pinia stores (`use*Store`), Nuxt `useState()`, React Context (`createContext` / `Provider` / `useContext`), and Vue `provide` / `inject` (including local state variable alias resolution via `$.stateVar`).
 - **`impact`**: Verified consumer and refactor sites for a component, prop, event, slot, or symbol—paired with explicit `OMISSIONS` for dynamic spreads (`v-bind`, `{...props}`).
