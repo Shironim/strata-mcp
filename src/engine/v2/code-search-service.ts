@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { lineStarts, positionFromLineStarts } from '../../utils/source-position';
 import {
+  createQueryEnvelope,
   paginateItems,
   type DiagnosticRecord,
   type QueryEnvelope,
@@ -149,6 +150,7 @@ export async function searchCode(
       skipSync: request.skipSync,
       packageKey: request.packageKey,
       syncPackageScoped: true,
+      expectedRevision: request.expectedRevision,
     }
   );
 
@@ -195,7 +197,7 @@ export async function searchCode(
       : filteredByKind;
 
     if (aggregateOnly) {
-      return {
+      return createQueryEnvelope({
         scope,
         verification: 'graph',
         ...(workspaceRevision ? { workspaceRevision } : {}),
@@ -206,7 +208,7 @@ export async function searchCode(
         },
         omissions: [],
         diagnostics,
-      };
+      });
     }
 
     const { page: pagedRows, pagination } = paginateItems(
@@ -234,7 +236,7 @@ export async function searchCode(
       ),
     }));
 
-    return {
+    return createQueryEnvelope({
       scope,
       verification: 'graph',
       ...(workspaceRevision ? { workspaceRevision } : {}),
@@ -242,7 +244,7 @@ export async function searchCode(
       pagination,
       omissions: [],
       diagnostics,
-    };
+    });
   }
 
   if (kind === 'componentUsage' || kind === 'propUsage') {
@@ -346,7 +348,7 @@ export async function searchCode(
           });
 
     if (aggregateOnly) {
-      return {
+      return createQueryEnvelope({
         scope,
         verification: 'graph',
         ...(workspaceRevision ? { workspaceRevision } : {}),
@@ -357,7 +359,7 @@ export async function searchCode(
         },
         omissions: [],
         diagnostics,
-      };
+      });
     }
 
     const { page: pagedRows, pagination } = paginateItems(
@@ -408,7 +410,7 @@ export async function searchCode(
       };
     });
 
-    return {
+    return createQueryEnvelope({
       scope,
       verification: 'graph',
       ...(workspaceRevision ? { workspaceRevision } : {}),
@@ -416,7 +418,7 @@ export async function searchCode(
       pagination,
       omissions: [],
       diagnostics,
-    };
+    });
   }
 
   // kind === 'text': scoped literal search over indexed frontend files
@@ -481,7 +483,7 @@ export async function searchCode(
       .sort((a, b) => b.hits - a.hits || a.relPath.localeCompare(b.relPath))
       .slice(0, limit);
 
-    return {
+    return createQueryEnvelope({
       scope,
       verification: 'graph',
       ...(workspaceRevision ? { workspaceRevision } : {}),
@@ -496,7 +498,7 @@ export async function searchCode(
       },
       omissions: [],
       diagnostics,
-    };
+    });
   }
 
   for (const file of fileRows) {
@@ -555,7 +557,7 @@ export async function searchCode(
     workspaceRevision,
     diagnostics
   );
-  return {
+  return createQueryEnvelope({
     scope,
     verification: 'graph',
     ...(workspaceRevision ? { workspaceRevision } : {}),
@@ -563,5 +565,5 @@ export async function searchCode(
     pagination,
     omissions: [],
     diagnostics,
-  };
+  });
 }

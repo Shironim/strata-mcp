@@ -28,6 +28,12 @@ const MAX_BYTES_PROPERTY = {
   description: 'Optional maximum UTF-8 response byte budget (defaults to 16384). Increase when retrying after BUDGET_RESPONSE_TOO_LARGE.',
 } as const;
 
+const EXPECTED_REVISION_PROPERTY = {
+  type: 'string',
+  description:
+    'Optional workspaceRevision snapshot token from a prior call; rejects with STALE_REVISION if the workspace index changed.',
+} as const;
+
 export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
   {
     name: 'map_workspace',
@@ -117,6 +123,7 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
           default: 'text',
           description: 'Output format (compact text by default).',
         },
+        expected_revision: EXPECTED_REVISION_PROPERTY,
         max_bytes: MAX_BYTES_PROPERTY,
       },
     },
@@ -162,6 +169,7 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
           default: 'text',
           description: 'Output format (compact text by default).',
         },
+        expected_revision: EXPECTED_REVISION_PROPERTY,
         max_bytes: MAX_BYTES_PROPERTY,
       },
     },
@@ -249,6 +257,7 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
           default: 'text',
           description: 'Output format (compact text by default).',
         },
+        expected_revision: EXPECTED_REVISION_PROPERTY,
         max_bytes: MAX_BYTES_PROPERTY,
       },
     },
@@ -311,6 +320,7 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
           type: 'string',
           description: 'Optional workspace root directory.',
         },
+        expected_revision: EXPECTED_REVISION_PROPERTY,
         max_bytes: MAX_BYTES_PROPERTY,
       },
     },
@@ -390,6 +400,7 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
           default: 'text',
           description: 'Output format (compact text by default).',
         },
+        expected_revision: EXPECTED_REVISION_PROPERTY,
         max_bytes: MAX_BYTES_PROPERTY,
       },
     },

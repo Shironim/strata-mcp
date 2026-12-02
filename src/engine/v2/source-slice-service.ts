@@ -5,11 +5,15 @@ import { parseAstro } from '../astro-sfc';
 import { parseSvelte } from '../svelte-sfc';
 import { getSourcePosition } from '../../utils/source-position';
 import { canonicalizePath } from '../path-resolver';
-import type { QueryEnvelope, ServiceRuntimeOptions } from './contracts';
+import {
+  createQueryEnvelope,
+  type QueryEnvelope,
+  type ServiceRuntimeOptions,
+} from './contracts';
 import { NotFoundError, StaleSourceError, ValidationError } from './errors';
-import { defaultSyncCoordinator } from './sync-coordinator';
 import { getWorkspaceRevision } from './fast-sync';
 import { defaultWarmDbPool } from './schema-v3';
+import { openSyncedWorkspaceDb } from './service-context';
 import {
   formatSourceRef,
   parseSourceRef,
@@ -51,7 +55,10 @@ export async function readSlice(
   request: ReadSliceRequest
 ): Promise<QueryEnvelope<SourceSliceData>> {
   const monorepoScope = request.db
-    ? { workspaceRoot: canonicalizePath(request.workspaceRoot), requestedRoot: canonicalizePath(request.workspaceRoot) }
+    ? {
+        workspaceRoot: canonicalizePath(request.workspaceRoot),
+        requestedRoot: canonicalizePath(request.requestedRoot ?? request.workspaceRoot),
+      }
     : resolveMonorepoScope(request.workspaceRoot);
   const absRoot = monorepoScope.workspaceRoot;
   const contextLines = Math.max(0, Math.min(20, Math.trunc(request.contextLines ?? 2)));
@@ -62,6 +69,8 @@ export async function readSlice(
   let endOffset: number | null = null;
   let expectedHashPrefix: string | null = null;
   let explicitLines: [number, number] | null = null;
+  let resolvedWorkspaceRevision: string | undefined;
+  let revisionChecked = false;
 
   if (request.sourceRef) {
     const parsed = parseSourceRef(request.sourceRef);
@@ -70,11 +79,15 @@ export async function readSlice(
     endOffset = parsed.endOffset;
     expectedHashPrefix = parsed.hashPrefix;
   } else if (request.symbolId) {
-    const db = request.db ?? defaultWarmDbPool.get(absRoot, { dbFilename: request.dbFilename });
-    if (!request.skipSync) {
-      await defaultSyncCoordinator.ensureSynced(absRoot, { db });
-    }
-    const row = db
+    const synced = await openSyncedWorkspaceDb(request.workspaceRoot, {
+      db: request.db,
+      dbFilename: request.dbFilename,
+      skipSync: request.skipSync,
+      expectedRevision: request.expectedRevision,
+    });
+    resolvedWorkspaceRevision = synced.workspaceRevision;
+    revisionChecked = true;
+    const row = synced.db
       .query(
         `SELECT f.path AS file_path, s.start_offset, s.end_offset
          FROM symbols s
@@ -97,11 +110,15 @@ export async function readSlice(
     targetFile = resolveScopedPathWithinWorkspace(absRoot, monorepoScope.requestedRoot, request.path);
 
     if (request.symbol) {
-      const db = request.db ?? defaultWarmDbPool.get(absRoot, { dbFilename: request.dbFilename });
-      if (!request.skipSync) {
-        await defaultSyncCoordinator.ensureSynced(absRoot, { db });
-      }
-      const row = db
+      const synced = await openSyncedWorkspaceDb(request.workspaceRoot, {
+        db: request.db,
+        dbFilename: request.dbFilename,
+        skipSync: request.skipSync,
+        expectedRevision: request.expectedRevision,
+      });
+      resolvedWorkspaceRevision = synced.workspaceRevision;
+      revisionChecked = true;
+      const row = synced.db
         .query(
           `SELECT s.start_offset, s.end_offset
            FROM symbols s
@@ -155,6 +172,16 @@ export async function readSlice(
       `Source file "${targetFile}" changed on disk since sourceRef was issued (expected ${expectedHashPrefix}, actual ${currentHash}). Re-run inspect_file or query_graph to obtain a fresh sourceRef.`,
       { filePath: targetFile, expectedHashPrefix, actualHashPrefix: currentHash }
     );
+  }
+
+  if (!revisionChecked && request.expectedRevision?.trim()) {
+    const synced = await openSyncedWorkspaceDb(request.workspaceRoot, {
+      db: request.db,
+      dbFilename: request.dbFilename,
+      skipSync: request.skipSync,
+      expectedRevision: request.expectedRevision,
+    });
+    resolvedWorkspaceRevision = synced.workspaceRevision;
   }
 
   const allLines = rawContent.split('\n');
@@ -228,9 +255,10 @@ export async function readSlice(
 
   const activeDb =
     request.db ?? defaultWarmDbPool.getIfOpen(absRoot, { dbFilename: request.dbFilename });
-  const workspaceRevision = activeDb ? getWorkspaceRevision(activeDb) : undefined;
+  const workspaceRevision =
+    resolvedWorkspaceRevision ?? (activeDb ? getWorkspaceRevision(activeDb) : undefined);
 
-  return {
+  return createQueryEnvelope({
     scope: targetFile,
     verification: 'graph',
     ...(workspaceRevision ? { workspaceRevision } : {}),
@@ -245,7 +273,7 @@ export async function readSlice(
     },
     omissions: [],
     diagnostics,
-  };
+  });
 }
 
 function locateSfcBlock(

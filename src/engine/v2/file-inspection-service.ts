@@ -3,12 +3,13 @@ import ts from 'typescript';
 import { defaultPluginRegistry } from '../../plugins';
 import type { SfcBlockMetrics } from '../../plugins/types';
 import { assertSafeOffset, lineStarts, positionFromLineStarts } from '../../utils/source-position';
-import type {
-  DiagnosticRecord,
-  OmissionRecord,
-  QueryEnvelope,
-  ServiceRuntimeOptions,
-  VerificationTier,
+import {
+  createQueryEnvelope,
+  type DiagnosticRecord,
+  type OmissionRecord,
+  type QueryEnvelope,
+  type ServiceRuntimeOptions,
+  type VerificationTier,
 } from './contracts';
 import { NotFoundError, ValidationError } from './errors';
 import { openSyncedWorkspaceDb, safeJsonParse } from './service-context';
@@ -238,7 +239,9 @@ export async function inspectFile(
     {
       db: request.db,
       dbFilename: request.dbFilename,
+      requestedRoot: request.requestedRoot,
       skipSync: request.skipSync,
+      expectedRevision: request.expectedRevision,
     }
   );
   const targetFile = resolveScopedPathWithinWorkspace(absRoot, requestedRoot, request.path);
@@ -759,12 +762,12 @@ export async function inspectFile(
     });
   }
 
-  return {
+  return createQueryEnvelope({
     scope: targetFile,
     verification,
     ...(workspaceRevision ? { workspaceRevision } : {}),
     data,
     omissions,
     diagnostics,
-  };
+  });
 }

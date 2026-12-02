@@ -1,4 +1,9 @@
-import type { DiagnosticRecord, OmissionRecord, QueryEnvelope } from './contracts';
+import {
+  STRATA_ENVELOPE_SCHEMA_VERSION,
+  type DiagnosticRecord,
+  type OmissionRecord,
+  type QueryEnvelope,
+} from './contracts';
 import { ValidationError } from './errors';
 import { defaultSemanticPool } from './semantic';
 import { openSyncedWorkspaceDb } from './service-context';
@@ -53,7 +58,9 @@ export async function queryGraph(
     {
       db: request.db,
       dbFilename: request.dbFilename,
+      requestedRoot: request.requestedRoot,
       skipSync: request.skipSync,
+      expectedRevision: request.expectedRevision,
     }
   );
 
@@ -72,23 +79,26 @@ export async function queryGraph(
     builder: createLocationItemBuilder(db),
   };
 
+  const withSchemaVersion = (env: QueryEnvelope<GraphQueryData>): QueryEnvelope<GraphQueryData> =>
+    env.schemaVersion ? env : { schemaVersion: STRATA_ENVELOPE_SCHEMA_VERSION, ...env };
+
   // Special case: stateFlow can query by state identifier name directly even without file
   if (request.query === 'stateFlow') {
-    return executeStateFlowQuery(ctx);
+    return withSchemaVersion(executeStateFlowQuery(ctx));
   }
 
   const resolved = resolveTarget(db, absRoot, requestedRoot, request.target);
 
   switch (request.query) {
     case 'definition':
-      return executeDefinitionQuery(ctx, resolved);
+      return withSchemaVersion(executeDefinitionQuery(ctx, resolved));
     case 'references':
-      return executeReferencesQuery(ctx, resolved);
+      return withSchemaVersion(executeReferencesQuery(ctx, resolved));
     case 'componentTree':
-      return executeComponentTreeQuery(ctx, resolved);
+      return withSchemaVersion(executeComponentTreeQuery(ctx, resolved));
     case 'callHierarchy':
-      return executeCallHierarchyQuery(ctx, resolved);
+      return withSchemaVersion(executeCallHierarchyQuery(ctx, resolved));
     case 'impact':
-      return executeImpactQuery(ctx, resolved);
+      return withSchemaVersion(executeImpactQuery(ctx, resolved));
   }
 }

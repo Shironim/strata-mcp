@@ -53,6 +53,12 @@ function resolveFormat(args: Record<string, unknown>): 'text' | 'json' {
   return args.format === 'json' ? 'json' : 'text';
 }
 
+function resolveExpectedRevision(args: Record<string, unknown>): string | undefined {
+  return typeof args.expected_revision === 'string' && args.expected_revision.trim()
+    ? args.expected_revision.trim()
+    : undefined;
+}
+
 function resolveBudgetOptions(
   args: Record<string, unknown>,
   format: 'text' | 'json',
@@ -138,6 +144,7 @@ async function handleMapWorkspace(args: Record<string, unknown>): Promise<ToolCa
       snapshotLabel: typeof args.snapshot_label === 'string' ? args.snapshot_label : undefined,
       limit: typeof args.limit === 'number' ? args.limit : undefined,
       cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
+      expectedRevision: resolveExpectedRevision(args),
     });
     const budgetOpts = resolveBudgetOptions(args, format, true);
     if (view === 'health' && budgetOpts.maxBytes === undefined) {
@@ -158,8 +165,14 @@ async function handleInspectFile(args: Record<string, unknown>): Promise<ToolCal
       path: String(args.path ?? ''),
       sections: Array.isArray(args.sections) ? (args.sections as InspectSection[]) : undefined,
       resolveTypes: typeof args.resolve_types === 'boolean' ? args.resolve_types : true,
+      expectedRevision: resolveExpectedRevision(args),
     });
-    return buildEnvelopeResponse(env, format, formatFileInspectionText);
+    return fitEnvelopeResponseToBudget(
+      env,
+      format,
+      formatFileInspectionText,
+      resolveBudgetOptions(args, format, false)
+    );
   } catch (err) {
     return formatToolError(err);
   }
@@ -196,6 +209,7 @@ async function handleQueryGraph(args: Record<string, unknown>): Promise<ToolCall
         : undefined,
       limit: typeof args.limit === 'number' ? args.limit : undefined,
       cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
+      expectedRevision: resolveExpectedRevision(args),
     });
     return fitEnvelopeResponseToBudget(
       env,
@@ -225,6 +239,7 @@ async function handleReadSlice(args: Record<string, unknown>): Promise<ToolCallR
       lines,
       contextLines: typeof args.context_lines === 'number' ? args.context_lines : undefined,
       maxLines: typeof args.max_lines === 'number' ? args.max_lines : undefined,
+      expectedRevision: resolveExpectedRevision(args),
     });
     return buildEnvelopeResponse(env, 'text', formatSourceSliceText);
   } catch (err) {
@@ -250,6 +265,7 @@ async function handleSearchCode(args: Record<string, unknown>): Promise<ToolCall
       aggregateOnly: typeof args.aggregate_only === 'boolean' ? args.aggregate_only : undefined,
       limit: typeof args.limit === 'number' ? args.limit : undefined,
       cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
+      expectedRevision: resolveExpectedRevision(args),
     });
     return fitEnvelopeResponseToBudget(
       env,

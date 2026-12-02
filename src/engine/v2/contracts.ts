@@ -1,5 +1,8 @@
 import type { Database } from 'bun:sqlite';
 import type { SemanticProjectPool } from './semantic';
+import type { WorkspaceSyncCoordinator } from './sync-coordinator';
+
+export const STRATA_ENVELOPE_SCHEMA_VERSION = '2.1';
 
 export type VerificationTier = 'graph' | 'semantic' | 'syntax-fallback';
 
@@ -27,6 +30,7 @@ export interface PaginationMeta {
 }
 
 export interface QueryEnvelope<TData> {
+  schemaVersion?: string;
   scope: string;
   verification: VerificationTier;
   workspaceRevision?: string;
@@ -36,12 +40,25 @@ export interface QueryEnvelope<TData> {
   diagnostics: DiagnosticRecord[];
 }
 
+export function createQueryEnvelope<TData>(
+  envelope: Omit<QueryEnvelope<TData>, 'schemaVersion'>
+): QueryEnvelope<TData> {
+  return {
+    schemaVersion: STRATA_ENVELOPE_SCHEMA_VERSION,
+    ...envelope,
+  };
+}
+
 export interface ServiceRuntimeOptions {
   db?: Database;
   dbFilename?: string;
+  requestedRoot?: string;
   semanticPool?: SemanticProjectPool;
+  syncCoordinator?: WorkspaceSyncCoordinator;
   /** Skip automatic incremental sync before querying (useful when caller already synced). */
   skipSync?: boolean;
+  /** Optional workspaceRevision snapshot guard; throws StaleRevisionError on mismatch. */
+  expectedRevision?: string;
 }
 
 /**

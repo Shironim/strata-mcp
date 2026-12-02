@@ -1,4 +1,5 @@
 import {
+  createQueryEnvelope,
   paginateItems,
   type QueryEnvelope,
   type ServiceRuntimeOptions,
@@ -176,6 +177,7 @@ export async function mapWorkspace(
       packageKey: request.packageKey,
       forceSync: request.forceSync,
       syncPackageScoped: true,
+      expectedRevision: request.expectedRevision,
     });
 
   const extraDiagnostics: Array<{ code: string; message: string }> = [];
@@ -260,7 +262,7 @@ export async function mapWorkspace(
       extraDiagnostics
     );
 
-    return {
+    return createQueryEnvelope({
       scope,
       verification: 'graph',
       ...(workspaceRevision ? { workspaceRevision } : {}),
@@ -272,7 +274,7 @@ export async function mapWorkspace(
       pagination,
       omissions: [],
       diagnostics: extraDiagnostics,
-    };
+    });
   }
 
   if (view === 'routes') {
@@ -322,7 +324,7 @@ export async function mapWorkspace(
       layouts: r.layout_chain_json ? (JSON.parse(r.layout_chain_json) as string[]) : [],
     }));
 
-    return {
+    return createQueryEnvelope({
       scope,
       verification: 'graph',
       ...(workspaceRevision ? { workspaceRevision } : {}),
@@ -330,7 +332,7 @@ export async function mapWorkspace(
       pagination,
       omissions: [],
       diagnostics: extraDiagnostics,
-    };
+    });
   }
 
   if (view === 'files') {
@@ -421,7 +423,7 @@ export async function mapWorkspace(
       fanOut: r.fan_out ?? 0,
     }));
 
-    return {
+    return createQueryEnvelope({
       scope,
       verification: 'graph',
       ...(workspaceRevision ? { workspaceRevision } : {}),
@@ -429,7 +431,7 @@ export async function mapWorkspace(
       pagination,
       omissions: [],
       diagnostics: extraDiagnostics,
-    };
+    });
   }
 
   // view === 'health': candidate unused non-page/non-layout components
@@ -587,7 +589,7 @@ export async function mapWorkspace(
     });
   }
 
-  return {
+  return createQueryEnvelope({
     scope,
     verification: 'graph',
     ...(workspaceRevision ? { workspaceRevision } : {}),
@@ -607,5 +609,5 @@ export async function mapWorkspace(
     pagination: healthPagination,
     omissions: [],
     diagnostics: healthDiagnostics,
-  };
+  });
 }

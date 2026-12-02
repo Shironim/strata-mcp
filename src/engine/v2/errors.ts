@@ -2,6 +2,7 @@ export type DomainErrorCode =
   | 'VALIDATION_ERROR'
   | 'NOT_FOUND'
   | 'STALE_SOURCE'
+  | 'STALE_REVISION'
   | 'WORKSPACE_BOUNDARY_ERROR'
   | 'WORKSPACE_ROOT_REQUIRED';
 
@@ -34,6 +35,13 @@ export class StaleSourceError extends DomainError {
   constructor(message: string, details?: Record<string, unknown>) {
     super('STALE_SOURCE', message, details);
     this.name = 'StaleSourceError';
+  }
+}
+
+export class StaleRevisionError extends DomainError {
+  constructor(message: string, details?: Record<string, unknown>) {
+    super('STALE_REVISION', message, details);
+    this.name = 'StaleRevisionError';
   }
 }
 
