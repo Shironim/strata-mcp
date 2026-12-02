@@ -65,6 +65,32 @@ export interface ExtractedEdge {
   payload?: Record<string, unknown>;
 }
 
+import type ts from 'typescript';
+import type { VirtualDocument } from '../../../plugins/types';
+
+export interface ImportBinding {
+  targetFilePath?: string;
+  exportedName: string;
+  specifier: string;
+}
+
+export interface Tier1ExtractionContext {
+  filePath: string;
+  rawContent: string;
+  rawLineStarts: number[];
+  doc: VirtualDocument;
+  sf: ts.SourceFile;
+  isSfc: boolean;
+  isJsxFile: boolean;
+  rootComponentUid?: string;
+  symbols: ExtractedSymbol[];
+  edges: ExtractedEdge[];
+  importTargetByLocal: Map<string, ImportBinding>;
+  nextUid: (kind: ExtractedSymbolKind, name: string) => string;
+  resolveImportTarget: (specifier: string) => string | undefined;
+  findEnclosingSymbolUid: (offset: number, kinds?: ReadonlySet<ExtractedSymbolKind>) => string | undefined;
+}
+
 export interface Tier1ExtractionResult {
   filePath: string;
   relPath: string;

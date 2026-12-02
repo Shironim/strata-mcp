@@ -1,346 +1,44 @@
-import type { Database } from 'bun:sqlite';
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { promises as fs, existsSync } from 'node:fs';
-import { extname, join, relative } from 'node:path';
+import { promises as fs } from 'node:fs';
+import { extname } from 'node:path';
 import { ANALYSIS_FINGERPRINT } from '../../version';
 import { defaultPluginRegistry } from '../../plugins';
 import { canonicalizePath } from '../path-resolver';
 import { iterateFiles } from '../collector';
 import { scanRoutes } from '../routes';
-import { defaultWarmDbPool, type WarmDbOptions } from './schema-v3';
+import { defaultWarmDbPool } from './schema-v3';
 import {
   discoverWorkspacePackages,
-  matchOwningPackage,
   type WorkspacePackageInfo,
 } from './workspace-packages';
-import { extractTier1File, type Tier1ExtractionResult } from './symbol-extractor';
+import { extractTier1File } from './symbol-extractor';
 import { DEFAULT_PARALLEL_PARSE_THRESHOLD, parseFilesInWorkerPool } from './parse-pool';
-import { linkWorkspaceEdges } from './graph-linker';
+import { persistSyncBatch } from './sync/db-writer';
+import { executeDirtySyncV3 } from './sync/dirty-sync';
+import {
+  computeGitStateFingerprint,
+  getMeta,
+  getWorkspaceRevision,
+  refreshWorkspaceRevision,
+  setMeta,
+} from './sync/revision';
+import type {
+  DirtySyncFileCache,
+  ExtractedBatchItem,
+  FastSyncOptions,
+  FastSyncStats,
+  SyncProgressEvent,
+  SyncProgressStage,
+} from './sync/types';
 
-export type SyncProgressStage = 'scan' | 'parse' | 'resolve' | 'commit';
-
-export interface SyncProgressEvent {
-  stage: SyncProgressStage;
-  status: 'start' | 'progress' | 'done';
-  completed?: number;
-  total?: number;
-  detail?: string;
-  durationMs?: number;
-}
-
-export interface FastSyncOptions extends WarmDbOptions {
-  /** Optional packageKey (e.g. "apps/web") to sync only a single package partition. */
-  packageKey?: string;
-  /** Force full re-extraction ignoring mtime/git fast paths. */
-  force?: boolean;
-  /** Database instance override (defaults to WarmDatabasePool). */
-  db?: Database;
-  /** Optional stage-by-stage progress callback for CLI/UI feedback. */
-  onProgress?: (event: SyncProgressEvent) => void;
-  /** Minimum file count to activate the parallel CPU worker pool (default: 1000). */
-  parallelThreshold?: number;
-  /** Maximum worker threads for Stage 2 parsing (default: min(cpus - 1, 4)). */
-  maxWorkers?: number;
-}
-
-export interface FastSyncStats {
-  mode: 'git-fast-path' | 'watcher-clean' | 'watcher-dirty' | 'incremental' | 'full';
-  packagesSynced: number;
-  added: number;
-  modified: number;
-  unchanged: number;
-  deleted: number;
-  symbolsIndexed: number;
-  edgesIndexed: number;
-  durationMs: number;
-  workersUsed?: number;
-  workspaceRevision?: string;
-}
-
-function getMeta(db: Database, key: string): string | null {
-  const row = db.query('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | null;
-  return row ? row.value : null;
-}
-
-function setMeta(db: Database, key: string, value: string): void {
-  db.run('INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)', [key, value]);
-}
-
-/**
- * Returns the current workspace index revision token stored in SQLite meta, if initialized.
- */
-export function getWorkspaceRevision(db: Database): string | undefined {
-  return getMeta(db, 'workspace_revision') ?? undefined;
-}
-
-function refreshWorkspaceRevision(
-  db: Database,
-  engineFingerprint: string,
-  pkgFingerprint?: string,
-  forceAdvance = false
-): string {
-  const effectivePkgFp = pkgFingerprint ?? getMeta(db, 'packages_fingerprint') ?? '';
-  const fileRows = db
-    .query('SELECT path, content_hash FROM files ORDER BY path ASC')
-    .all() as Array<{ path: string; content_hash: string }>;
-
-  const hasher = createHash('sha256');
-  hasher.update(engineFingerprint);
-  hasher.update('\0');
-  hasher.update(effectivePkgFp);
-  for (const r of fileRows) {
-    hasher.update('\0');
-    hasher.update(r.path);
-    hasher.update(':');
-    hasher.update(r.content_hash);
-  }
-  const digest = hasher.digest('hex');
-
-  const prevDigest = getMeta(db, 'workspace_digest');
-  const existingRev = getMeta(db, 'workspace_revision');
-  if (!forceAdvance && prevDigest === digest && existingRev) {
-    return existingRev;
-  }
-
-  const prevEpoch = Number.parseInt(getMeta(db, 'workspace_epoch') ?? '0', 10);
-  const nextEpoch = Number.isFinite(prevEpoch) && prevEpoch >= 0 ? prevEpoch + 1 : 1;
-  const rev = `rev:${nextEpoch}:${digest.slice(0, 8)}`;
-  setMeta(db, 'workspace_epoch', String(nextEpoch));
-  setMeta(db, 'workspace_digest', digest);
-  setMeta(db, 'workspace_revision', rev);
-  return rev;
-}
-
-function computeGitStateFingerprint(absRoot: string): string | null {
-  if (!existsSync(join(absRoot, '.git'))) return null;
-  try {
-    const head = execFileSync('git', ['rev-parse', 'HEAD'], {
-      cwd: absRoot,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 1500,
-    }).trim();
-    const status = execFileSync('git', ['status', '--porcelain'], {
-      cwd: absRoot,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 2000,
-    });
-    // If working tree is completely clean, HEAD alone guarantees no source file changed
-    if (status.trim() === '') {
-      return `clean:${head}`;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-interface ExtractedBatchItem {
-  pkgId: number;
-  mtime: number;
-  size: number;
-  result: Tier1ExtractionResult;
-  isNew: boolean;
-}
-
-/**
- * Persists deleted files, upserted files, symbols, symbol_edges, incremental FTS5 entries,
- * and cross-file link resolution inside an active SQLite write transaction.
- */
-function persistSyncBatch(
-  db: Database,
-  params: {
-    deletedFileIds: number[];
-    extractedBatch: ExtractedBatchItem[];
-    fileIdByPath: Map<string, number>;
-    useFullFtsRebuild: boolean;
-    loadAllFilesForEdges: boolean;
-  }
-): void {
-  const { deletedFileIds, extractedBatch, fileIdByPath, useFullFtsRebuild, loadAllFilesForEdges } = params;
-  const selectFileSymbolsStmt = db.prepare(
-    'SELECT id, name, signature FROM symbols WHERE file_id = ?'
-  );
-  const deleteFtsStmt = db.prepare(
-    "INSERT INTO symbols_fts(symbols_fts, rowid, name, signature) VALUES ('delete', ?, ?, ?)"
-  );
-  const insertFtsStmt = db.prepare(
-    'INSERT INTO symbols_fts(rowid, name, signature) VALUES (?, ?, ?)'
-  );
-
-  const removeFileSymbolsFromFts = (fileId: number) => {
-    const oldSymbols = selectFileSymbolsStmt.all(fileId) as Array<{
-      id: number;
-      name: string;
-      signature: string | null;
-    }>;
-    for (const s of oldSymbols) {
-      deleteFtsStmt.run(s.id, s.name, s.signature ?? '');
-    }
-  };
-
-  const deleteFileStmt = db.prepare('DELETE FROM files WHERE id = ?');
-  for (const id of deletedFileIds) {
-    if (!useFullFtsRebuild) removeFileSymbolsFromFts(id);
-    deleteFileStmt.run(id);
-  }
-
-  const upsertFileStmt = db.prepare(`
-    INSERT INTO files(
-      package_id, path, rel_path, framework, mtime, size, content_hash,
-      is_page, is_layout, line_count, template_lines, render_boundary, boundary_directive, contract_json
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(path) DO UPDATE SET
-      package_id = excluded.package_id,
-      rel_path = excluded.rel_path,
-      framework = excluded.framework,
-      mtime = excluded.mtime,
-      size = excluded.size,
-      content_hash = excluded.content_hash,
-      is_page = excluded.is_page,
-      is_layout = excluded.is_layout,
-      line_count = excluded.line_count,
-      template_lines = excluded.template_lines,
-      render_boundary = excluded.render_boundary,
-      boundary_directive = excluded.boundary_directive,
-      contract_json = excluded.contract_json
-  `);
-  const selectFileIdStmt = db.prepare('SELECT id FROM files WHERE path = ?');
-  const clearSymbolsStmt = db.prepare('DELETE FROM symbols WHERE file_id = ?');
-  const clearEdgesStmt = db.prepare('DELETE FROM symbol_edges WHERE source_file_id = ?');
-
-  const insertSymbolStmt = db.prepare(`
-    INSERT INTO symbols(
-      symbol_uid, file_id, package_id, name, kind, parent_symbol_id,
-      is_exported, is_default, signature, start_offset, end_offset, start_line, end_line, meta_json
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  const insertEdgeStmt = db.prepare(`
-    INSERT INTO symbol_edges(
-      source_file_id, source_symbol_id, target_file_id, target_symbol_id,
-      target_name, edge_kind, is_dynamic, confidence, line_number, start_offset, end_offset, payload_json
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  const symbolIdByUid = new Map<string, number>();
-  const upsertedFileIds: number[] = [];
-
-  for (const item of extractedBatch) {
-    const r = item.result;
-    upsertFileStmt.run(
-      item.pkgId,
-      r.filePath,
-      r.relPath,
-      r.framework,
-      item.mtime,
-      item.size,
-      r.contentHash,
-      r.isPage ? 1 : 0,
-      r.isLayout ? 1 : 0,
-      r.lineCount,
-      r.templateLines,
-      r.renderBoundary,
-      r.boundaryDirective ?? null,
-      JSON.stringify(r.contractSummary)
-    );
-    const fileRow = selectFileIdStmt.get(r.filePath) as { id: number };
-    const fileId = fileRow.id;
-    fileIdByPath.set(r.filePath, fileId);
-    upsertedFileIds.push(fileId);
-
-    if (!useFullFtsRebuild && !item.isNew) {
-      removeFileSymbolsFromFts(fileId);
-    }
-    clearSymbolsStmt.run(fileId);
-    clearEdgesStmt.run(fileId);
-
-    for (const sym of r.symbols) {
-      const parentId = sym.parentSymbolUid ? symbolIdByUid.get(sym.parentSymbolUid) ?? null : null;
-      const info = insertSymbolStmt.run(
-        sym.symbolUid,
-        fileId,
-        item.pkgId,
-        sym.name,
-        sym.kind,
-        parentId,
-        sym.isExported ? 1 : 0,
-        sym.isDefault ? 1 : 0,
-        sym.signature,
-        sym.startOffset,
-        sym.endOffset,
-        sym.startLine,
-        sym.endLine,
-        sym.meta ? JSON.stringify(sym.meta) : null
-      );
-      const rowId = Number(info.lastInsertRowid);
-      symbolIdByUid.set(sym.symbolUid, rowId);
-      if (!useFullFtsRebuild) {
-        insertFtsStmt.run(rowId, sym.name, sym.signature ?? '');
-      }
-    }
-  }
-
-  if (loadAllFilesForEdges) {
-    const allFileRows = db.query('SELECT id, path FROM files').all() as Array<{
-      id: number;
-      path: string;
-    }>;
-    for (const row of allFileRows) {
-      fileIdByPath.set(row.path, row.id);
-    }
-  }
-
-  for (const item of extractedBatch) {
-    const sourceFileId = fileIdByPath.get(item.result.filePath)!;
-    for (const edge of item.result.edges) {
-      const sourceSymbolId = edge.sourceSymbolUid
-        ? symbolIdByUid.get(edge.sourceSymbolUid) ?? null
-        : null;
-      const targetFileId = edge.targetFilePath
-        ? fileIdByPath.get(edge.targetFilePath) ?? null
-        : null;
-      insertEdgeStmt.run(
-        sourceFileId,
-        sourceSymbolId,
-        targetFileId,
-        null,
-        edge.targetName,
-        edge.edgeKind,
-        edge.isDynamic ? 1 : 0,
-        edge.confidence,
-        edge.lineNumber,
-        edge.startOffset,
-        edge.endOffset,
-        edge.payload ? JSON.stringify(edge.payload) : null
-      );
-    }
-  }
-
-  const isPartialIncrementalEdit =
-    !useFullFtsRebuild &&
-    deletedFileIds.length === 0 &&
-    !extractedBatch.some(
-      (item) =>
-        item.isNew &&
-        item.result.symbols.some(
-          (s) => s.kind === 'component' || (s.isExported && /^use[A-Z]/.test(s.name))
-        )
-    );
-
-  if (isPartialIncrementalEdit) {
-    if (upsertedFileIds.length > 0) {
-      linkWorkspaceEdges(db, { scopedSourceFileIds: upsertedFileIds });
-    }
-  } else {
-    linkWorkspaceEdges(db);
-  }
-}
+export { getWorkspaceRevision };
+export type {
+  DirtySyncFileCache,
+  FastSyncOptions,
+  FastSyncStats,
+  SyncProgressEvent,
+  SyncProgressStage,
+};
 
 /**
  * Incremental Index Sync for SQLite Schema v3:
@@ -400,7 +98,6 @@ export async function syncWorkspaceV3(
   }
 
   const supportedExts = defaultPluginRegistry.supportedExtensions();
-
   const emitProgress = options.onProgress;
 
   // Upsert discovered packages first
@@ -591,14 +288,7 @@ export async function syncWorkspaceV3(
   const parseStart = performance.now();
   emitProgress?.({ stage: 'parse', status: 'start', completed: 0, total: toExtract.length });
 
-  const extractedBatch: Array<{
-    result: Tier1ExtractionResult;
-    pkgId: number;
-    mtime: number;
-    size: number;
-    isNew: boolean;
-  }> = [];
-
+  const extractedBatch: ExtractedBatchItem[] = [];
   let added = 0;
   let modified = 0;
   let parsedCount = 0;
@@ -860,15 +550,8 @@ export async function syncWorkspaceV3(
   };
 }
 
-export interface DirtySyncFileCache {
-  fileIdByPath: Map<string, number>;
-  knownFiles: Set<string>;
-}
-
 /**
  * O(|dirtyPaths|) targeted incremental sync driven by the MCP file watcher.
- * Updates only the specified changed/added/deleted files and applies incremental FTS5 updates
- * without walking the workspace directory tree.
  */
 export async function syncDirtyFilesV3(
   workspaceRoot: string,
@@ -876,212 +559,5 @@ export async function syncDirtyFilesV3(
   options: FastSyncOptions = {},
   fileCache?: DirtySyncFileCache
 ): Promise<FastSyncStats> {
-  const start = performance.now();
-  const absRoot = canonicalizePath(workspaceRoot);
-  const db = options.db ?? defaultWarmDbPool.get(absRoot, options);
-
-  if (getMeta(db, 'engine_fingerprint') !== ANALYSIS_FINGERPRINT) {
-    return syncWorkspaceV3(absRoot, { ...options, force: true });
-  }
-
-  const allPackages = discoverWorkspacePackages(absRoot);
-  const pkgRows = db.query('SELECT id, package_key FROM packages').all() as Array<{
-    id: number;
-    package_key: string;
-  }>;
-  const pkgIdByKey = new Map<string, number>();
-  for (const r of pkgRows) pkgIdByKey.set(r.package_key, r.id);
-
-  // If workspace packages aren't initialized in DB yet, fall back to full sync
-  for (const pkg of allPackages) {
-    if (!pkgIdByKey.has(pkg.packageKey)) {
-      return syncWorkspaceV3(absRoot, options);
-    }
-  }
-
-  const supportedExts = defaultPluginRegistry.supportedExtensions();
-  let knownFiles: Set<string>;
-  let fileIdByPath: Map<string, number>;
-  if (fileCache) {
-    knownFiles = fileCache.knownFiles;
-    fileIdByPath = fileCache.fileIdByPath;
-  } else {
-    knownFiles = new Set<string>();
-    fileIdByPath = new Map<string, number>();
-    const allFileRows = db.query('SELECT id, path FROM files').all() as Array<{
-      id: number;
-      path: string;
-    }>;
-    for (const r of allFileRows) {
-      knownFiles.add(r.path);
-      fileIdByPath.set(r.path, r.id);
-    }
-  }
-
-  const uniqueDirty = new Set<string>();
-  for (const raw of dirtyPaths) {
-    const ext = extname(raw).toLowerCase();
-    if (!supportedExts.has(ext)) continue;
-    uniqueDirty.add(canonicalizePath(raw));
-  }
-
-  const selectFileMeta = db.prepare(
-    'SELECT id, mtime, size, content_hash FROM files WHERE path = ?'
-  );
-
-  const deletedFileIds: number[] = [];
-  const toParse: Array<{
-    filePath: string;
-    pkg: WorkspacePackageInfo;
-    pkgId: number;
-    mtime: number;
-    size: number;
-    prev?: { id: number; mtime: number; size: number; content_hash: string };
-  }> = [];
-  let unchanged = 0;
-
-  for (const filePath of uniqueDirty) {
-    const owner = matchOwningPackage(filePath, allPackages);
-    if (!owner) continue;
-    const pkgId = pkgIdByKey.get(owner.packageKey);
-    if (pkgId === undefined) continue;
-
-    const prev = (selectFileMeta.get(filePath) as
-      | { id: number; mtime: number; size: number; content_hash: string }
-      | null) ?? undefined;
-
-    let st: Awaited<ReturnType<typeof fs.stat>> | null = null;
-    try {
-      st = await fs.stat(filePath);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-        if (prev) {
-          deletedFileIds.push(prev.id);
-          knownFiles.delete(filePath);
-          fileIdByPath.delete(filePath);
-        }
-        continue;
-      }
-      throw err;
-    }
-
-    if (!st.isFile()) continue;
-    knownFiles.add(filePath);
-
-    const mtime = Math.trunc(st.mtimeMs);
-    const size = st.size;
-    if (!options.force && prev && prev.mtime === mtime && prev.size === size) {
-      unchanged++;
-      continue;
-    }
-
-    toParse.push({ filePath, pkg: owner, pkgId, mtime, size, prev });
-  }
-
-  const importCache = new Map<string, string | undefined>();
-  const extractedBatch: Array<{
-    result: Tier1ExtractionResult;
-    pkgId: number;
-    mtime: number;
-    size: number;
-    isNew: boolean;
-  }> = [];
-  let added = 0;
-  let modified = 0;
-  const mtimeOnlyUpdates: Array<{ id: number; mtime: number; size: number }> = [];
-
-  for (const item of toParse) {
-    let content: string;
-    try {
-      content = await fs.readFile(item.filePath, 'utf8');
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-        if (item.prev) {
-          deletedFileIds.push(item.prev.id);
-          knownFiles.delete(item.filePath);
-          fileIdByPath.delete(item.filePath);
-        }
-        continue;
-      }
-      throw err;
-    }
-
-    const contentHash = createHash('sha256').update(content).digest('hex');
-    if (!options.force && item.prev && item.prev.content_hash === contentHash) {
-      mtimeOnlyUpdates.push({ id: item.prev.id, mtime: item.mtime, size: item.size });
-      unchanged++;
-      continue;
-    }
-
-    const extracted = extractTier1File(
-      item.filePath,
-      content,
-      item.pkg,
-      allPackages,
-      contentHash,
-      importCache,
-      knownFiles
-    );
-    if (!extracted) continue;
-
-    if (!item.prev) added++;
-    else modified++;
-
-    extractedBatch.push({
-      result: extracted,
-      pkgId: item.pkgId,
-      mtime: item.mtime,
-      size: item.size,
-      isNew: !item.prev,
-    });
-  }
-
-  let workspaceRevision = getWorkspaceRevision(db);
-  if (
-    extractedBatch.length > 0 ||
-    deletedFileIds.length > 0 ||
-    mtimeOnlyUpdates.length > 0 ||
-    !workspaceRevision
-  ) {
-    db.transaction(() => {
-      if (mtimeOnlyUpdates.length > 0) {
-        const updateMtimeStmt = db.prepare('UPDATE files SET mtime = ?, size = ? WHERE id = ?');
-        for (const u of mtimeOnlyUpdates) {
-          updateMtimeStmt.run(u.mtime, u.size, u.id);
-        }
-      }
-      if (extractedBatch.length > 0 || deletedFileIds.length > 0) {
-        persistSyncBatch(db, {
-          deletedFileIds,
-          extractedBatch,
-          fileIdByPath,
-          useFullFtsRebuild: false,
-          loadAllFilesForEdges: false,
-        });
-
-        db.run("DELETE FROM meta WHERE key = 'git_clean_head'");
-      }
-      if (extractedBatch.length > 0 || deletedFileIds.length > 0 || !workspaceRevision) {
-        workspaceRevision = refreshWorkspaceRevision(db, ANALYSIS_FINGERPRINT);
-      }
-    }).immediate();
-  }
-
-  const totals = db
-    .query('SELECT (SELECT count(*) FROM symbols) AS s, (SELECT count(*) FROM symbol_edges) AS e')
-    .get() as { s: number; e: number };
-
-  return {
-    mode: 'watcher-dirty',
-    packagesSynced: allPackages.length,
-    added,
-    modified,
-    unchanged,
-    deleted: deletedFileIds.length,
-    symbolsIndexed: totals.s,
-    edgesIndexed: totals.e,
-    durationMs: Math.round((performance.now() - start) * 100) / 100,
-    workersUsed: 1,
-    workspaceRevision,
-  };
+  return executeDirtySyncV3(workspaceRoot, dirtyPaths, options, fileCache, syncWorkspaceV3);
 }
