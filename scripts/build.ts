@@ -1,7 +1,8 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { buildExplorerHtml } from './build-explorer';
+import { createMockConsolidatePlugin } from './vue-compile-plugin';
 import { analysisBuildDefines } from '../src/analysis-source-fingerprint';
 
 const { values } = parseArgs({ options: { outdir: { type: 'string', default: 'dist' } } });
@@ -15,12 +16,34 @@ const result = await Bun.build({
   ],
   outdir,
   target: 'bun',
-  external: ['@vue/compiler-sfc', '@vue/compiler-dom', '@modelcontextprotocol/sdk'],
+  external: ['@modelcontextprotocol/sdk'],
+  plugins: [createMockConsolidatePlugin()],
   define: analysisBuildDefines(root),
 });
+if (!result.success) {
+  console.error('Bun.build failed:', result.logs);
+  process.exit(1);
+}
 for (const file of result.outputs) console.log(file.path);
 
 const uiOutPath = resolve(outdir, 'ui', 'explorer.html');
 mkdirSync(dirname(uiOutPath), { recursive: true });
 writeFileSync(uiOutPath, await buildExplorerHtml(root), 'utf8');
 console.log(uiOutPath);
+
+// Emit TypeScript declarations into <outdir>/types and expose <outdir>/index.d.ts
+const typesOutDir = resolve(outdir, 'types');
+rmSync(typesOutDir, { recursive: true, force: true });
+const tscBin = resolve(root, 'node_modules', '.bin', process.platform === 'win32' ? 'tsc.exe' : 'tsc');
+const tscProc = Bun.spawnSync(
+  [tscBin, '-p', resolve(root, 'tsconfig.build.json'), '--outDir', typesOutDir],
+  { cwd: root, stdout: 'inherit', stderr: 'inherit' }
+);
+if (tscProc.exitCode !== 0) {
+  console.error('TypeScript declaration emit failed.');
+  process.exit(tscProc.exitCode || 1);
+}
+
+const indexDtsPath = resolve(outdir, 'index.d.ts');
+writeFileSync(indexDtsPath, "export * from './types/src/index';\n", 'utf8');
+console.log(indexDtsPath);

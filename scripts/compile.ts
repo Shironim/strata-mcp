@@ -2,6 +2,7 @@
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { buildExplorerHtml } from './build-explorer';
+import { createMockConsolidatePlugin } from './vue-compile-plugin';
 import { analysisBuildDefines } from '../src/analysis-source-fingerprint';
 
 const targets = [
@@ -24,33 +25,7 @@ if (targetsToBuild.length === 0) {
 
 mkdirSync('dist', { recursive: true });
 
-const allowedVueDeps = new Set([
-  '@babel/parser',
-  'estree-walker',
-  'magic-string',
-  'postcss',
-  'source-map-js',
-  '@vue/compiler-core',
-  '@vue/shared',
-  '@vue/compiler-dom',
-]);
-
-const mockConsolidatePlugin = {
-  name: 'mock-consolidate-engines',
-  setup(build: any) {
-    build.onResolve({ filter: /.*/ }, (args: any) => {
-      if (args.importer?.includes('@vue/compiler-sfc')) {
-        const isAllowed = allowedVueDeps.has(args.path) || args.path.startsWith('.') || args.path.startsWith('/');
-        if (!isAllowed) {
-          return { path: args.path, namespace: 'mock-engine' };
-        }
-      }
-    });
-    build.onLoad({ filter: /.*/, namespace: 'mock-engine' }, () => {
-      return { contents: 'export default {};', loader: 'js' };
-    });
-  },
-};
+const mockConsolidatePlugin = createMockConsolidatePlugin();
 
 const root = resolve(import.meta.dir, '..');
 const define = {
