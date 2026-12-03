@@ -228,6 +228,7 @@ async function handleQueryGraph(args: Record<string, unknown>): Promise<ToolCall
 async function handleReadSlice(args: Record<string, unknown>): Promise<ToolCallResponse> {
   try {
     const workspaceRoot = resolveRoot(args);
+    const format = resolveFormat(args);
     const lines =
       Array.isArray(args.lines) && args.lines.length === 2
         ? ([Number(args.lines[0]), Number(args.lines[1])] as [number, number])
@@ -244,7 +245,12 @@ async function handleReadSlice(args: Record<string, unknown>): Promise<ToolCallR
       maxLines: typeof args.max_lines === 'number' ? args.max_lines : undefined,
       expectedRevision: resolveExpectedRevision(args),
     });
-    return buildEnvelopeResponse(env, 'text', formatSourceSliceText);
+    return fitEnvelopeResponseToBudget(
+      env,
+      format,
+      formatSourceSliceText,
+      resolveBudgetOptions(args, format, false)
+    );
   } catch (err) {
     return formatToolError(err);
   }

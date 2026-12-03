@@ -333,6 +333,12 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
           type: 'string',
           description: 'Optional workspace root directory.',
         },
+        format: {
+          type: 'string',
+          enum: ['text', 'json'],
+          default: 'text',
+          description: 'Output format (compact text by default).',
+        },
         expected_revision: EXPECTED_REVISION_PROPERTY,
         max_bytes: MAX_BYTES_PROPERTY,
       },

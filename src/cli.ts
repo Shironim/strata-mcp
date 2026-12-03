@@ -174,6 +174,7 @@ export async function main(argv: string[] = process.argv.slice(2)) {
           block: parseStringFlag(flags.block),
           ...(lines ? { lines } : {}),
           max_lines: parseSafePositiveInt(flags['max-lines']),
+          format: isJson ? 'json' : 'text',
         });
         printToolResponse(res);
         break;
