@@ -486,6 +486,7 @@ export function executeComponentTreeQuery(
     totalNodes++;
     const node: ComponentTreeNodeItem = {
       ...(identity.symbolUid ? { symbolId: identity.symbolUid } : {}),
+      nodeKind: identity.symbolUid ? 'component' : identity.isPage ? 'route' : 'file',
       packageKey: identity.packageKey,
       filePath: identity.filePath,
       relPath: identity.relPath,

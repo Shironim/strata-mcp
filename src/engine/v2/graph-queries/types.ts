@@ -72,8 +72,11 @@ export interface ComponentTreeEdgeEvidence {
   confidence: string;
 }
 
+export type ComponentTreeNodeKind = 'component' | 'route' | 'file';
+
 export interface ComponentTreeNodeItem {
   symbolId?: string;
+  nodeKind: ComponentTreeNodeKind;
   packageKey: string;
   filePath: string;
   relPath: string;
