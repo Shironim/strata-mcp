@@ -62,10 +62,10 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
         },
         view: {
           type: 'string',
-          enum: ['overview', 'packages', 'routes', 'files', 'health'],
+          enum: ['overview', 'packages', 'routes', 'files', 'flows', 'health'],
           default: 'overview',
           description:
-            'View to return: "overview" (packages + totals), "packages" (monorepo topology), "routes" (pages & API routes), "files" (file list), or "health" (unused components, orphan files, coupling hotspots, circular dependencies, extraction/duplicate candidates).',
+            'View to return: "overview" (packages + totals), "packages" (monorepo topology), "routes" (pages & API routes), "files" (file list), "flows" (workspace outbound HTTP calls matched to backend API routes), or "health" (unused components, orphan files, coupling hotspots, circular dependencies, extraction/duplicate candidates, state coupling).',
         },
         package: {
           type: 'string',

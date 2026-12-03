@@ -103,7 +103,7 @@ function resolvePageableAdapter(data: unknown): PageableSliceAdapter | null {
   if (!data || typeof data !== 'object') return null;
   const rec = data as Record<string, unknown>;
 
-  for (const key of ['routes', 'files', 'packages', 'items', 'matches'] as const) {
+  for (const key of ['routes', 'files', 'flows', 'packages', 'items', 'matches'] as const) {
     if (Array.isArray(rec[key])) {
       return {
         items: rec[key] as unknown[],
@@ -426,6 +426,19 @@ export function formatWorkspaceMapText(env: QueryEnvelope<WorkspaceMapData>): st
       const metricsPart = metrics.length > 0 ? ` [${metrics.join(', ')}]` : '';
       lines.push(
         `- [${f.packageKey}] ${f.relPath} (${f.framework}${flags ? `, ${flags}` : ''})${metricsPart}`
+      );
+    }
+  }
+
+  if (data.flows) {
+    lines.push(`FLOWS (${data.flows.length}):`);
+    for (const fl of data.flows) {
+      const symPart = fl.sourceSymbol ? `#${fl.sourceSymbol}` : '';
+      const hintPart = fl.backendTargetHint
+        ? ` -> ${fl.backendTargetHint.relPath} (${fl.backendTargetHint.endpoint})`
+        : '';
+      lines.push(
+        `- [${fl.packageKey}] ${fl.relPath}${symPart}:${fl.line} ${fl.client} ${fl.method} ${fl.url}${hintPart} (${fl.sourceRef})`
       );
     }
   }

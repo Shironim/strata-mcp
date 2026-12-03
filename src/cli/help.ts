@@ -63,7 +63,7 @@ Usage: strata map [target-dir] [options]
 Orient in a frontend workspace or monorepo without reading file bodies.
 
 Options:
-  --view <view>              overview | packages | routes | files | health (default: overview)
+  --view <view>              overview | packages | routes | files | flows | health (default: overview)
   --package <key>            Filter to one monorepo package
   --prefix <path>            Filter relative directory prefix (view=files)
   --limit <n>                Page size (default: 100)

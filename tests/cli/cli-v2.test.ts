@@ -79,6 +79,32 @@ describe('CLI 0.11.0 commands', () => {
       const searchRes = await runCli(['search', 'formatOrderTotal', '--path', workDir]);
       expect(searchRes.code).toBe(0);
       expect(searchRes.stdout).toContain('formatOrderTotal');
+
+      const readJsonRes = await runCli([
+        'read',
+        'packages/ui/src/OrderSummaryCard.vue',
+        '--block',
+        'scriptSetup',
+        '--path',
+        workDir,
+        '--json',
+      ]);
+      expect(readJsonRes.code).toBe(0);
+      const readParsed = JSON.parse(readJsonRes.stdout) as {
+        schemaVersion?: string;
+        data?: { filePath?: string; content?: string };
+      };
+      expect(readParsed.schemaVersion).toBeTruthy();
+      expect(readParsed.data?.filePath).toContain('OrderSummaryCard.vue');
+      expect(readParsed.data?.content).toBeTruthy();
+
+      const flowsJsonRes = await runCli(['map', workDir, '--view', 'flows', '--json']);
+      expect(flowsJsonRes.code).toBe(0);
+      const flowsParsed = JSON.parse(flowsJsonRes.stdout) as {
+        data?: { view?: string; flows?: unknown[] };
+      };
+      expect(flowsParsed.data?.view).toBe('flows');
+      expect(Array.isArray(flowsParsed.data?.flows)).toBe(true);
     } finally {
       await rm(workDir, { recursive: true, force: true });
     }

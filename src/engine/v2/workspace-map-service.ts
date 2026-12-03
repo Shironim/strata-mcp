@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs';
 import {
   createQueryEnvelope,
   paginateItems,
@@ -53,7 +54,7 @@ import {
   type TemplateCloneClusterItem,
 } from './template-clones';
 
-export type WorkspaceMapView = 'overview' | 'packages' | 'routes' | 'files' | 'health';
+export type WorkspaceMapView = 'overview' | 'packages' | 'routes' | 'files' | 'flows' | 'health';
 export type WorkspaceMapSortBy = 'path' | 'lines' | 'templateLines' | 'fanOut';
 
 export interface MapWorkspaceRequest extends ServiceRuntimeOptions {
@@ -147,7 +148,14 @@ export interface WorkspaceMapData {
   };
 }
 
-const VALID_VIEWS = new Set<WorkspaceMapView>(['overview', 'packages', 'routes', 'files', 'health']);
+const VALID_VIEWS = new Set<WorkspaceMapView>([
+  'overview',
+  'packages',
+  'routes',
+  'files',
+  'flows',
+  'health',
+]);
 const VALID_SORT_BY = new Set<WorkspaceMapSortBy>(['path', 'lines', 'templateLines', 'fanOut']);
 const VALID_SNAPSHOT_ACTIONS = new Set<HealthSnapshotAction>(['save', 'diff', 'clear']);
 
@@ -208,7 +216,7 @@ export async function mapWorkspace(
   const view: WorkspaceMapView = request.view ?? 'overview';
   if (!VALID_VIEWS.has(view)) {
     throw new ValidationError(
-      `Invalid view "${String(view)}". Expected one of: overview, packages, routes, files, health.`
+      `Invalid view "${String(view)}". Expected one of: overview, packages, routes, files, flows, health.`
     );
   }
 
@@ -471,6 +479,120 @@ export async function mapWorkspace(
       verification: 'graph',
       ...(workspaceRevision ? { workspaceRevision } : {}),
       data: { view, files: page },
+      pagination,
+      omissions: [],
+      diagnostics: extraDiagnostics,
+    });
+  }
+
+  if (view === 'flows') {
+    const prefix = request.pathPrefix
+      ? request.pathPrefix.replace(/\\/g, '/').replace(/^\/+/, '')
+      : null;
+    const rows = db
+      .query(
+        `SELECT
+           p.package_key,
+           f.path AS file_path,
+           f.rel_path,
+           f.content_hash,
+           s.name AS source_symbol,
+           e.target_name,
+           e.line_number,
+           e.start_offset,
+           e.end_offset,
+           e.payload_json
+         FROM symbol_edges e
+         JOIN files f ON f.id = e.source_file_id
+         JOIN packages p ON p.id = f.package_id
+         LEFT JOIN symbols s ON s.id = e.source_symbol_id
+         WHERE e.edge_kind = 'outbound_http'
+           AND (? IS NULL OR p.package_key = ?)
+           AND (? IS NULL OR f.rel_path LIKE ? || '%')
+         ORDER BY p.package_key ASC, f.rel_path ASC, e.line_number ASC, e.start_offset ASC`
+      )
+      .all(
+        effectivePackageKey ?? null,
+        effectivePackageKey ?? null,
+        prefix,
+        prefix
+      ) as Array<{
+      package_key: string;
+      file_path: string;
+      rel_path: string;
+      content_hash: string;
+      source_symbol: string | null;
+      target_name: string | null;
+      line_number: number;
+      start_offset: number;
+      end_offset: number;
+      payload_json: string | null;
+    }>;
+
+    const filteredRows = excludeMatcher ? rows.filter((r) => !excludeMatcher(r.rel_path)) : rows;
+    const matchApiRoute = createApiRouteMatcher(db);
+    const fileContentCache = new Map<string, string>();
+    const readCached = (filePath: string): string => {
+      let cached = fileContentCache.get(filePath);
+      if (cached === undefined) {
+        cached = existsSync(filePath) ? readFileSync(filePath, 'utf8') : '';
+        fileContentCache.set(filePath, cached);
+      }
+      return cached;
+    };
+
+    const seen = new Set<string>();
+    const allFlows: WorkspaceFlowItem[] = [];
+    for (const r of filteredRows) {
+      let payload: OutboundHttpPayload = {};
+      if (r.payload_json) {
+        try {
+          payload = JSON.parse(r.payload_json) as OutboundHttpPayload;
+        } catch {
+          payload = {};
+        }
+      }
+      const method = payload.method
+        ? payload.method.toUpperCase()
+        : payload.isDynamicMethod
+          ? 'DYNAMIC'
+          : extractHttpMethodFromCall(readCached(r.file_path), r.start_offset, r.end_offset);
+      const url = normalizeHttpUrl(payload.url ?? r.target_name ?? '');
+      const dedupeKey = `${r.file_path}:${r.line_number}:${method}:${url}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      const hash8 = r.content_hash ? shortHashFromFull(r.content_hash) : shortHash('');
+      const sourceRef = formatSourceRef(r.file_path, hash8, r.start_offset, r.end_offset);
+      const backendTargetHint = matchApiRoute(url, method);
+
+      allFlows.push({
+        packageKey: r.package_key,
+        sourceFile: r.file_path,
+        relPath: r.rel_path,
+        ...(r.source_symbol ? { sourceSymbol: r.source_symbol } : {}),
+        client: payload.client ?? 'fetch',
+        method,
+        url,
+        line: r.line_number,
+        sourceRef,
+        ...(backendTargetHint ? { backendTargetHint } : {}),
+      });
+    }
+
+    const { page, pagination } = paginateItems(
+      allFlows,
+      limit,
+      request.cursor,
+      workspaceRevision,
+      extraDiagnostics
+    );
+
+    return createQueryEnvelope({
+      scope,
+      verification: 'graph',
+      ...(workspaceRevision ? { workspaceRevision } : {}),
+      data: { view, flows: page },
       pagination,
       omissions: [],
       diagnostics: extraDiagnostics,
