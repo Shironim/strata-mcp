@@ -8,7 +8,7 @@ Strata MCP is a local static and semantic code analysis server and CLI for Vue, 
 
 | Tool | Purpose | Backing Engine | Documentation |
 | :--- | :--- | :--- | :--- |
-| **`map_workspace`** | Map projects, frameworks, routes, files, and unused candidates | SQLite Index | [map_workspace.md](./map_workspace.md) |
+| **`map_workspace`** | Map projects, frameworks, routes, files, outbound HTTP flows, and architectural health | SQLite Index | [map_workspace.md](./map_workspace.md) |
 | **`inspect_file`** | File outline, TypeChecker-resolved contract, and HTTP boundaries (body-free) | SQLite Index + TypeScript Language Service | [inspect_file.md](./inspect_file.md) |
 | **`query_graph`** | Definition, references, call/component/state flow, and refactor impact | SQLite Index + TypeScript Language Service | [query_graph.md](./query_graph.md) |
 | **`read_slice`** | Selective, hash-verified source reading | Direct disk read + hash verification | [read_slice.md](./read_slice.md) |

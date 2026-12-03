@@ -26,5 +26,5 @@ Inspect a frontend file's symbol outline, TypeChecker-resolved component contrac
   - Traces inline HTTP calls (`fetch`, `$fetch`, `useFetch`, `useAsyncData`, Axios, `useSWR`, `useQuery`) and **graph-first 1-hop calls** through imported or Nuxt auto-imported composables directly via SQLite `symbol_edges` (`calls` / `reads_state` → `outbound_http`), reading the callee file from disk only when `payload.method` is not already stored in the edge payload.
   - When `resolve_types: true`, falls back to AST inspection + `SemanticProjectPool.getDefinitionsAtOffset` only for called identifiers not already covered by SQLite graph edges.
   - Matches outbound HTTP URLs against indexed fullstack API routes (`server/api/**`, `app/api/**`) to populate `backendTargetHint`, and emits a `DYNAMIC_HTTP_METHOD` diagnostic when the HTTP method is determined at runtime.
-- **`imports`**: Lists static and dynamic module imports with their resolved internal workspace file path (`resolvedPath`) or external package specifier.
+- **`imports`**: Lists static and dynamic module imports with their resolved internal workspace file path (`resolvedFilePath`) or external package specifier.
 - **`omissions`**: Flags dynamic spreads (`v-bind="attrs"`, `{...props}`) with exact `sourceRef` handles for manual review.

@@ -15,6 +15,8 @@ Read a bounded, hash-verified source code slice after orienting with `map_worksp
 | `context_lines` | `integer` (`0..20`) | `2` | Extra surrounding context lines. |
 | `max_lines` | `integer` (`1..400`) | `80` | Maximum lines returned in one call (emits `SLICE_TRUNCATED` diagnostic if exceeded). |
 | `root` | `string` | session root | Workspace root directory. |
+| `format` | `'text' \| 'json'` | `'text'` | Output representation (`text` markdown slice or structured `json` `QueryEnvelope`). |
+| `expected_revision` | `string` | — | Optional `workspaceRevision` guard; rejects with `STALE_REVISION` if the index changed. |
 | `max_bytes` | `integer` (`>= 512`) | `16384` | Maximum UTF-8 response byte budget. Increase when retrying after `BUDGET_RESPONSE_TOO_LARGE`. |
 
 ## Safety & Freshness Guarantees
