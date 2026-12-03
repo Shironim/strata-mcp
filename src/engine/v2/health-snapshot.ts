@@ -6,6 +6,7 @@ import type {
   ExtractionCandidateItem,
   HealthCandidateItem,
   OrphanFileItem,
+  StateCouplingHotspotItem,
 } from './health-signals';
 import type { TemplateCloneClusterItem } from './template-clones';
 
@@ -30,6 +31,7 @@ export interface HealthSnapshot {
   orphanFilePaths?: string[];
   couplingHotspotPaths?: string[];
   circularCycleKeys?: string[];
+  stateCouplingKeys?: string[];
 }
 
 export interface HealthExtractionImprovement {
@@ -86,6 +88,12 @@ export interface HealthDiffSummary {
     resolved: string[];
     added: string[];
   };
+  stateCouplingHotspots?: {
+    before: number;
+    after: number;
+    resolved: string[];
+    added: string[];
+  };
 }
 
 function snapshotMetaKey(packageKey: string | undefined, label: string): string {
@@ -104,6 +112,7 @@ export function buildHealthSnapshot(params: {
   orphanFiles?: readonly OrphanFileItem[];
   couplingHotspots?: readonly CouplingHotspotItem[];
   circularDependencies?: readonly CircularDependencyItem[];
+  stateCouplingHotspots?: readonly StateCouplingHotspotItem[];
 }): HealthSnapshot {
   const extractionByFile: Record<string, HealthSnapshotExtractionEntry> = {};
   for (const e of params.extractionCandidates) {
@@ -129,6 +138,9 @@ export function buildHealthSnapshot(params: {
     orphanFilePaths: (params.orphanFiles ?? []).map((o) => o.relPath).sort(),
     couplingHotspotPaths: (params.couplingHotspots ?? []).map((c) => `${c.relPath}#${c.role}`).sort(),
     circularCycleKeys: (params.circularDependencies ?? []).map((c) => c.cycle.join(' -> ')).sort(),
+    stateCouplingKeys: (params.stateCouplingHotspots ?? [])
+      .map((s) => `${s.packageKey}:${s.stateName}`)
+      .sort(),
   };
 }
 
@@ -264,6 +276,9 @@ export function computeHealthDiff(
       : {}),
     ...(baseline.circularCycleKeys !== undefined
       ? { circularDependencies: diffSet(baseline.circularCycleKeys, current.circularCycleKeys) }
+      : {}),
+    ...(baseline.stateCouplingKeys !== undefined
+      ? { stateCouplingHotspots: diffSet(baseline.stateCouplingKeys, current.stateCouplingKeys) }
       : {}),
   };
 }

@@ -191,6 +191,7 @@ export function fitEnvelopeResponseToBudget<T>(
         orphanFiles?: unknown[];
         couplingHotspots?: unknown[];
         circularDependencies?: unknown[];
+        stateCouplingHotspots?: unknown[];
         extractionCandidates?: unknown[];
         duplicateCandidates?: unknown[];
         templateClones?: unknown[];
@@ -201,6 +202,7 @@ export function fitEnvelopeResponseToBudget<T>(
     ((Array.isArray(rawHealth.orphanFiles) && rawHealth.orphanFiles.length > 0) ||
       (Array.isArray(rawHealth.couplingHotspots) && rawHealth.couplingHotspots.length > 0) ||
       (Array.isArray(rawHealth.circularDependencies) && rawHealth.circularDependencies.length > 0) ||
+      (Array.isArray(rawHealth.stateCouplingHotspots) && rawHealth.stateCouplingHotspots.length > 0) ||
       (Array.isArray(rawHealth.extractionCandidates) && rawHealth.extractionCandidates.length > 0) ||
       (Array.isArray(rawHealth.duplicateCandidates) && rawHealth.duplicateCandidates.length > 0) ||
       (Array.isArray(rawHealth.templateClones) && rawHealth.templateClones.length > 0))
@@ -212,6 +214,7 @@ export function fitEnvelopeResponseToBudget<T>(
     const orphanList = rawHealth.orphanFiles ?? [];
     const hotspotList = rawHealth.couplingHotspots ?? [];
     const cycleList = rawHealth.circularDependencies ?? [];
+    const stateCouplingList = rawHealth.stateCouplingHotspots ?? [];
     const healthCaps: Array<[number, number, number, number, number]> = [
       [unusedList.length, 20, 15, 10, 15],
       [unusedList.length, 15, 10, 8, 10],
@@ -236,6 +239,7 @@ export function fitEnvelopeResponseToBudget<T>(
       const slicedOrphans = orphanList.slice(0, archCap);
       const slicedHotspots = hotspotList.slice(0, archCap);
       const slicedCycles = cycleList.slice(0, archCap);
+      const slicedStateCoupling = stateCouplingList.slice(0, archCap);
       const nextOffset = baseOffset + slicedUnused.length;
       const hasMoreUnused = nextOffset < totalUnused;
       const nextCursor = hasMoreUnused ? encodeOffsetCursor(nextOffset, env.workspaceRevision) : null;
@@ -249,6 +253,7 @@ export function fitEnvelopeResponseToBudget<T>(
             ...(Array.isArray(rawHealth.orphanFiles) ? { orphanFiles: slicedOrphans } : {}),
             ...(Array.isArray(rawHealth.couplingHotspots) ? { couplingHotspots: slicedHotspots } : {}),
             ...(Array.isArray(rawHealth.circularDependencies) ? { circularDependencies: slicedCycles } : {}),
+            ...(Array.isArray(rawHealth.stateCouplingHotspots) ? { stateCouplingHotspots: slicedStateCoupling } : {}),
             extractionCandidates: slicedExt,
             duplicateCandidates: slicedDup,
             ...(Array.isArray(rawHealth.templateClones) ? { templateClones: slicedClones } : {}),
@@ -269,7 +274,7 @@ export function fitEnvelopeResponseToBudget<T>(
           ...env.diagnostics,
           {
             code: 'BUDGET_AUTO_PAGINATED',
-            message: `Health view trimmed to fit max_bytes=${budget} (unused=${slicedUnused.length}/${totalUnused}, orphans=${slicedOrphans.length}/${orphanList.length}, hotspots=${slicedHotspots.length}/${hotspotList.length}, cycles=${slicedCycles.length}/${cycleList.length}, extraction=${slicedExt.length}/${extList.length}, duplicates=${slicedDup.length}/${dupList.length}${cloneList.length > 0 ? `, templateClones=${slicedClones.length}/${cloneList.length}` : ''}). Pass package filter or increase max_bytes for full results.`,
+            message: `Health view trimmed to fit max_bytes=${budget} (unused=${slicedUnused.length}/${totalUnused}, orphans=${slicedOrphans.length}/${orphanList.length}, hotspots=${slicedHotspots.length}/${hotspotList.length}, cycles=${slicedCycles.length}/${cycleList.length}${stateCouplingList.length > 0 ? `, stateCoupling=${slicedStateCoupling.length}/${stateCouplingList.length}` : ''}, extraction=${slicedExt.length}/${extList.length}, duplicates=${slicedDup.length}/${dupList.length}${cloneList.length > 0 ? `, templateClones=${slicedClones.length}/${cloneList.length}` : ''}). Pass package filter or increase max_bytes for full results.`,
           },
         ],
       };
@@ -453,6 +458,14 @@ export function formatWorkspaceMapText(env: QueryEnvelope<WorkspaceMapData>): st
         );
       }
     }
+    if (data.health.stateCouplingHotspots && data.health.stateCouplingHotspots.length > 0) {
+      lines.push(`STATE COUPLING HOTSPOTS (${data.health.stateCouplingHotspots.length}):`);
+      for (const sc of data.health.stateCouplingHotspots) {
+        lines.push(
+          `- [${sc.packageKey}] ${sc.stateName} [${sc.severity}, writers=${sc.writerFileCount}, readers=${sc.readerFileCount}, total=${sc.totalFileCount}] (${sc.sampleWriters.join(', ')})`
+        );
+      }
+    }
     if (data.health.extractionCandidates && data.health.extractionCandidates.length > 0) {
       lines.push(`EXTRACTION CANDIDATES (${data.health.extractionCandidates.length}):`);
       for (const e of data.health.extractionCandidates) {
@@ -519,6 +532,11 @@ export function formatWorkspaceMapText(env: QueryEnvelope<WorkspaceMapData>): st
       if (diff.circularDependencies) {
         lines.push(
           `- Circular dependencies: ${diff.circularDependencies.before} -> ${diff.circularDependencies.after} (resolved=${diff.circularDependencies.resolved.length}, new=${diff.circularDependencies.added.length})`
+        );
+      }
+      if (diff.stateCouplingHotspots) {
+        lines.push(
+          `- State coupling hotspots: ${diff.stateCouplingHotspots.before} -> ${diff.stateCouplingHotspots.after} (resolved=${diff.stateCouplingHotspots.resolved.length}, new=${diff.stateCouplingHotspots.added.length})`
         );
       }
     }

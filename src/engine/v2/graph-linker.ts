@@ -255,7 +255,7 @@ export function linkWorkspaceEdges(
        FROM symbol_edges e
        WHERE e.target_symbol_id IS NULL
          AND e.target_name IS NOT NULL
-         AND e.edge_kind IN ('renders', 'calls', 'listens_event', 'reads_state', 'provides_context', 'consumes_context')${scopedEitherClause}`
+         AND e.edge_kind IN ('renders', 'calls', 'listens_event', 'reads_state', 'writes_state', 'provides_context', 'consumes_context')${scopedEitherClause}`
     )
     .all(...scopedEitherParams) as UnlinkedSymbolTargetRow[];
 
@@ -332,7 +332,7 @@ export function linkWorkspaceEdges(
       `SELECT e.id, f.package_id AS source_package_id, e.target_name
        FROM symbol_edges e
        JOIN files f ON f.id = e.source_file_id
-       WHERE e.edge_kind = 'calls'
+       WHERE e.edge_kind IN ('calls', 'reads_state', 'writes_state')
          AND e.target_file_id IS NULL
          AND e.target_name GLOB 'use[A-Z]*'${scopedSourceClause}`
     )
@@ -571,6 +571,200 @@ export function linkWorkspaceEdges(
       if (!resolved) continue;
       updateEdgeStmt.run(resolved.fileId, resolved.symbolId, edge.id);
       linkedRenders++;
+    }
+  }
+
+  // Pass 4b: Also resolve barrel-reexported store/composable edges (`reads_state`, `writes_state`, `calls`)
+  const barrelStateEdges = db
+    .query(
+      `SELECT e.id, e.target_file_id, e.target_name, e.edge_kind, e.payload_json
+       FROM symbol_edges e
+       WHERE e.edge_kind IN ('reads_state', 'writes_state', 'calls')
+         AND e.target_file_id IS NOT NULL
+         AND e.target_symbol_id IS NULL
+         AND e.target_name IS NOT NULL
+         AND EXISTS (
+           SELECT 1 FROM symbol_edges re
+           WHERE re.source_file_id = e.target_file_id
+             AND re.edge_kind = 'reexports'
+             AND re.target_file_id IS NOT NULL
+         )${scopedEitherClause}`
+    )
+    .all(...scopedEitherParams) as Array<{
+    id: number;
+    target_file_id: number;
+    target_name: string;
+    edge_kind: string;
+    payload_json: string | null;
+  }>;
+
+  if (barrelStateEdges.length > 0) {
+    const reexportRows = db
+      .query(
+        `SELECT source_file_id, target_file_id, payload_json
+         FROM symbol_edges
+         WHERE edge_kind = 'reexports'
+           AND target_file_id IS NOT NULL`
+      )
+      .all() as Array<{
+      source_file_id: number;
+      target_file_id: number;
+      payload_json: string | null;
+    }>;
+    const reexportsByFile = new Map<
+      number,
+      Array<{ targetFileId: number; names: string[]; aliases: Record<string, string> }>
+    >();
+    for (const r of reexportRows) {
+      let names: string[] = ['*'];
+      let aliases: Record<string, string> = {};
+      if (r.payload_json) {
+        try {
+          const parsed = JSON.parse(r.payload_json) as {
+            names?: string[];
+            aliases?: Record<string, string>;
+          };
+          if (Array.isArray(parsed.names) && parsed.names.length > 0) names = parsed.names;
+          if (parsed.aliases && typeof parsed.aliases === 'object') aliases = parsed.aliases;
+        } catch {
+          // fallback
+        }
+      }
+      let list = reexportsByFile.get(r.source_file_id);
+      if (!list) {
+        list = [];
+        reexportsByFile.set(r.source_file_id, list);
+      }
+      list.push({ targetFileId: r.target_file_id, names, aliases });
+    }
+
+    const symByFile = new Map<number, FileSymbolLookupRow[]>();
+    const allSyms = db
+      .query(
+        `SELECT id, file_id, name, kind, is_exported, is_default
+         FROM symbols
+         WHERE is_exported = 1 AND kind NOT IN ('component', 'slot', 'prop', 'emit', 'model')`
+      )
+      .all() as FileSymbolLookupRow[];
+    for (const s of allSyms) {
+      let list = symByFile.get(s.file_id);
+      if (!list) {
+        list = [];
+        symByFile.set(s.file_id, list);
+      }
+      list.push(s);
+    }
+
+    for (const edge of barrelStateEdges) {
+      const lookupName = extractPayloadExportedName(edge.payload_json) ?? edge.target_name;
+      const visited = new Set<number>([edge.target_file_id]);
+      let frontier: Array<{ fileId: number; name: string }> = [
+        { fileId: edge.target_file_id, name: lookupName },
+      ];
+      let resolved: { fileId: number; symbolId: number } | null = null;
+      for (let hop = 0; hop < 3 && frontier.length > 0 && !resolved; hop++) {
+        const next: Array<{ fileId: number; name: string }> = [];
+        for (const item of frontier) {
+          for (const ent of reexportsByFile.get(item.fileId) ?? []) {
+            if (!ent.names.includes(item.name) && !ent.names.includes('*')) continue;
+            const nextName = ent.aliases[item.name] ?? item.name;
+            const match = pickSymbolInFile(symByFile.get(ent.targetFileId), nextName, edge.edge_kind);
+            if (match) {
+              resolved = { fileId: ent.targetFileId, symbolId: match.id };
+              break;
+            }
+            if (!visited.has(ent.targetFileId)) {
+              visited.add(ent.targetFileId);
+              next.push({ fileId: ent.targetFileId, name: nextName });
+            }
+          }
+          if (resolved) break;
+        }
+        frontier = next;
+      }
+      if (resolved) {
+        updateEdgeStmt.run(resolved.fileId, resolved.symbolId, edge.id);
+        if (edge.edge_kind === 'calls') linkedCalls++;
+      }
+    }
+  }
+
+  // Pass 5: Authoritative semantic classification of store method calls & imported singleton candidates
+  const candidateEdges = db
+    .query(
+      `SELECT e.id, e.edge_kind, e.target_symbol_id, e.payload_json, s.meta_json
+       FROM symbol_edges e
+       LEFT JOIN symbols s ON s.id = e.target_symbol_id
+       WHERE e.edge_kind IN ('reads_state', 'writes_state')
+         AND e.payload_json IS NOT NULL
+         AND (
+           json_extract(e.payload_json, '$.isStoreMethodCall') = 1
+           OR json_extract(e.payload_json, '$.importedStateCandidate') = 1
+         )${scopedEitherClause}`
+    )
+    .all(...scopedEitherParams) as Array<{
+    id: number;
+    edge_kind: string;
+    target_symbol_id: number | null;
+    payload_json: string;
+    meta_json: string | null;
+  }>;
+
+  if (candidateEdges.length > 0) {
+    const updateKindStmt = db.prepare('UPDATE symbol_edges SET edge_kind = ? WHERE id = ?');
+    const deleteEdgeStmt = db.prepare('DELETE FROM symbol_edges WHERE id = ?');
+
+    for (const edge of candidateEdges) {
+      let payload: {
+        isStoreMethodCall?: boolean;
+        member?: string;
+        importedStateCandidate?: boolean;
+        isMutation?: boolean;
+      };
+      try {
+        payload = JSON.parse(edge.payload_json) as typeof payload;
+      } catch {
+        continue;
+      }
+
+      type ParsedSymbolMeta = {
+        storeSchema?: { mutatingActions?: string[] };
+        reactiveSingleton?: string;
+      };
+      let meta: ParsedSymbolMeta | null = null;
+      if (edge.meta_json) {
+        try {
+          meta = JSON.parse(edge.meta_json) as ParsedSymbolMeta;
+        } catch {
+          meta = null;
+        }
+      }
+
+      if (payload.isStoreMethodCall) {
+        const isMutatingAction = Boolean(
+          edge.target_symbol_id &&
+            payload.member &&
+            meta?.storeSchema?.mutatingActions?.includes(payload.member)
+        );
+        const desiredKind = isMutatingAction ? 'writes_state' : 'reads_state';
+        if (edge.edge_kind !== desiredKind) {
+          updateKindStmt.run(desiredKind, edge.id);
+        }
+      } else if (payload.importedStateCandidate) {
+        if (!edge.target_symbol_id || !meta?.reactiveSingleton) {
+          deleteEdgeStmt.run(edge.id);
+          continue;
+        }
+        const desiredKind =
+          meta.reactiveSingleton === 'svelte_readable'
+            ? 'reads_state'
+            : payload.isMutation
+              ? 'writes_state'
+              : 'reads_state';
+        if (edge.edge_kind !== desiredKind) {
+          updateKindStmt.run(desiredKind, edge.id);
+        }
+      }
     }
   }
 

@@ -5,7 +5,8 @@ import {
   HTTP_CLIENT_METHODS,
   mapToOriginal,
 } from './ast-utils';
-import type { Tier1ExtractionContext } from './types';
+import { MUTATING_COLLECTION_METHODS, STORE_MUTATOR_METHODS } from './store-schema';
+import type { ExtractedEdge, Tier1ExtractionContext } from './types';
 
 const ASSIGNMENT_OPERATORS = new Set<ts.SyntaxKind>([
   ts.SyntaxKind.EqualsToken,
@@ -45,114 +46,421 @@ export function extractAstUsageEdges(ctx: Tier1ExtractionContext): void {
       .map((s) => s.name)
   );
 
+  const isSvelteFile = filePath.toLowerCase().endsWith('.svelte');
   const useStateVars = new Map<string, string>();
   const writeValueStartOffsets = new Set<number>();
 
-  const collectUseStateDecls = (node: ts.Node): void => {
-    if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer &&
-      ts.isCallExpression(node.initializer) &&
-      ts.isIdentifier(node.initializer.expression) &&
-      node.initializer.expression.text === 'useState'
-    ) {
-      const firstArg = node.initializer.arguments[0];
-      const stateKey =
-        firstArg && (ts.isStringLiteral(firstArg) || ts.isNoSubstitutionTemplateLiteral(firstArg))
-          ? firstArg.text
-          : node.name.text;
-      useStateVars.set(node.name.text, stateKey);
-    }
-    ts.forEachChild(node, collectUseStateDecls);
-  };
-  collectUseStateDecls(sf);
+  interface StoreBinding {
+    storeName: string;
+    targetFilePath?: string;
+  }
+  interface DestructuredStoreMember extends StoreBinding {
+    memberName: string;
+    isRef: boolean;
+  }
+  interface ContextBinding {
+    ctxName: string;
+    targetFilePath?: string;
+  }
 
-  const findUseStateValueAccess = (
-    expr: ts.Expression
-  ): { varName: string; stateKey: string; accessNode: ts.PropertyAccessExpression } | null => {
-    let cur: ts.Expression = expr;
-    while (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur)) {
-      if (
-        ts.isPropertyAccessExpression(cur) &&
-        cur.name.text === 'value' &&
-        ts.isIdentifier(cur.expression) &&
-        useStateVars.has(cur.expression.text)
-      ) {
-        return {
-          varName: cur.expression.text,
-          stateKey: useStateVars.get(cur.expression.text)!,
-          accessNode: cur,
-        };
+  const storeInstanceVars = new Map<string, StoreBinding>();
+  const destructuredStoreMembers = new Map<string, DestructuredStoreMember>();
+  const contextInstanceVars = new Map<string, ContextBinding>();
+  const contextSetters = new Map<string, ContextBinding>();
+
+  const isStoreCallName = (name: string): boolean => /^use[A-Z][A-Za-z0-9_$]*Store$/.test(name);
+
+  const resolveStoreBindingFromCall = (callExpr: ts.CallExpression): StoreBinding | null => {
+    if (!ts.isIdentifier(callExpr.expression)) return null;
+    const callee = callExpr.expression.text;
+    if (!isStoreCallName(callee)) return null;
+    const imp = importTargetByLocal.get(callee);
+    return {
+      storeName: imp?.exportedName && imp.exportedName !== 'default' ? imp.exportedName : callee,
+      targetFilePath: imp?.targetFilePath,
+    };
+  };
+
+  const extractSelectorMemberName = (arg: ts.Expression | undefined): string | null => {
+    if (!arg || (!ts.isArrowFunction(arg) && !ts.isFunctionExpression(arg))) return null;
+    const param0 = arg.parameters[0];
+    if (!param0 || !ts.isIdentifier(param0.name)) return null;
+    const pName = param0.name.text;
+    let bodyExpr: ts.Expression | undefined;
+    if (ts.isArrowFunction(arg) && !ts.isBlock(arg.body)) {
+      bodyExpr = arg.body;
+    } else if (ts.isBlock(arg.body)) {
+      for (const s of arg.body.statements) {
+        if (ts.isReturnStatement(s) && s.expression) {
+          bodyExpr = s.expression;
+          break;
+        }
       }
-      cur = cur.expression;
+    }
+    while (bodyExpr && ts.isParenthesizedExpression(bodyExpr)) bodyExpr = bodyExpr.expression;
+    if (
+      bodyExpr &&
+      ts.isPropertyAccessExpression(bodyExpr) &&
+      ts.isIdentifier(bodyExpr.expression) &&
+      bodyExpr.expression.text === pName
+    ) {
+      return bodyExpr.name.text;
     }
     return null;
   };
 
-  const visitExpr = (node: ts.Node): void => {
-    if (
-      useStateVars.size > 0 &&
-      ts.isBinaryExpression(node) &&
-      ASSIGNMENT_OPERATORS.has(node.operatorToken.kind)
-    ) {
-      const target = findUseStateValueAccess(node.left);
-      if (target) {
-        writeValueStartOffsets.add(target.accessNode.getStart(sf));
-        const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
-        edges.push({
-          sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
-          targetName: target.stateKey,
-          edgeKind: 'writes_state',
-          isDynamic: false,
-          confidence: 'syntax',
-          lineNumber: pos.startLine,
-          startOffset: pos.startOffset,
-          endOffset: pos.endOffset,
-          payload: { stateVar: target.varName },
-        });
+  const resolveContextCall = (callExpr: ts.CallExpression): ContextBinding | null => {
+    const callee = callExpr.expression;
+    const isUseContext =
+      (ts.isIdentifier(callee) && callee.text === 'useContext') ||
+      (ts.isPropertyAccessExpression(callee) && callee.name.text === 'useContext');
+    if (!isUseContext) return null;
+    const arg0 = callExpr.arguments[0];
+    if (!arg0 || !ts.isIdentifier(arg0)) return null;
+    const imp = importTargetByLocal.get(arg0.text);
+    return { ctxName: arg0.text, targetFilePath: imp?.targetFilePath };
+  };
+
+  const collectLocalStateBindings = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
+      const initCall = node.initializer;
+      // 1. Nuxt useState('key')
+      if (
+        ts.isIdentifier(node.name) &&
+        ts.isIdentifier(initCall.expression) &&
+        initCall.expression.text === 'useState'
+      ) {
+        const firstArg = initCall.arguments[0];
+        const stateKey =
+          firstArg && (ts.isStringLiteral(firstArg) || ts.isNoSubstitutionTemplateLiteral(firstArg))
+            ? firstArg.text
+            : node.name.text;
+        useStateVars.set(node.name.text, stateKey);
       }
+
+      // 2. Store instance or selector: const s = useXStore() / const fn = useXStore(s => s.fn) / const { a } = useXStore()
+      const directStore = resolveStoreBindingFromCall(initCall);
+      if (directStore) {
+        if (ts.isIdentifier(node.name)) {
+          const selectedMember = extractSelectorMemberName(initCall.arguments[0]);
+          if (selectedMember) {
+            destructuredStoreMembers.set(node.name.text, {
+              ...directStore,
+              memberName: selectedMember,
+              isRef: false,
+            });
+          } else {
+            storeInstanceVars.set(node.name.text, directStore);
+          }
+        } else if (ts.isObjectBindingPattern(node.name)) {
+          for (const el of node.name.elements) {
+            if (!ts.isBindingElement(el) || !ts.isIdentifier(el.name)) continue;
+            const memberName =
+              el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : el.name.text;
+            destructuredStoreMembers.set(el.name.text, {
+              ...directStore,
+              memberName,
+              isRef: false,
+            });
+          }
+        }
+      }
+
+      // 3. Pinia storeToRefs(useXStore()) or storeToRefs(storeVar)
+      if (
+        ts.isObjectBindingPattern(node.name) &&
+        ts.isIdentifier(initCall.expression) &&
+        initCall.expression.text === 'storeToRefs' &&
+        initCall.arguments[0]
+      ) {
+        const arg0 = initCall.arguments[0];
+        const refStore = ts.isCallExpression(arg0)
+          ? resolveStoreBindingFromCall(arg0)
+          : ts.isIdentifier(arg0)
+            ? (storeInstanceVars.get(arg0.text) ?? null)
+            : null;
+        if (refStore) {
+          for (const el of node.name.elements) {
+            if (!ts.isBindingElement(el) || !ts.isIdentifier(el.name)) continue;
+            const memberName =
+              el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : el.name.text;
+            destructuredStoreMembers.set(el.name.text, {
+              ...refStore,
+              memberName,
+              isRef: true,
+            });
+          }
+        }
+      }
+
+      // 4. React useContext(Ctx)
+      const ctxBinding = resolveContextCall(initCall);
+      if (ctxBinding) {
+        if (ts.isIdentifier(node.name)) {
+          contextInstanceVars.set(node.name.text, ctxBinding);
+        } else if (ts.isArrayBindingPattern(node.name)) {
+          const el1 = node.name.elements[1];
+          if (el1 && ts.isBindingElement(el1) && ts.isIdentifier(el1.name)) {
+            if (/^(?:set[A-Z]|dispatch)/.test(el1.name.text)) {
+              contextSetters.set(el1.name.text, ctxBinding);
+            }
+          }
+        } else if (ts.isObjectBindingPattern(node.name)) {
+          for (const el of node.name.elements) {
+            if (!ts.isBindingElement(el) || !ts.isIdentifier(el.name)) continue;
+            const origName =
+              el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : el.name.text;
+            if (/^(?:set[A-Z]|dispatch)/.test(origName) || /^(?:set[A-Z]|dispatch)/.test(el.name.text)) {
+              contextSetters.set(el.name.text, ctxBinding);
+            }
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, collectLocalStateBindings);
+  };
+  collectLocalStateBindings(sf);
+
+  const unwrapAccessChain = (
+    expr: ts.Expression
+  ): { rootIdent: ts.Identifier; segments: string[]; accessNodes: ts.Expression[] } | null => {
+    const segments: string[] = [];
+    const accessNodes: ts.Expression[] = [];
+    let cur: ts.Expression = expr;
+    while (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur)) {
+      accessNodes.push(cur);
+      if (ts.isPropertyAccessExpression(cur)) {
+        segments.unshift(cur.name.text);
+      } else {
+        segments.unshift('[]');
+      }
+      cur = cur.expression;
+    }
+    if (!ts.isIdentifier(cur)) return null;
+    return { rootIdent: cur, segments, accessNodes };
+  };
+
+  const emitStateEdge = (
+    spanNode: ts.Node,
+    targetName: string,
+    edgeKind: 'reads_state' | 'writes_state',
+    targetFilePath?: string,
+    payload?: Record<string, unknown>
+  ): void => {
+    const pos = mapToOriginal(doc, rawContent, rawLineStarts, spanNode.getStart(sf), spanNode.getEnd());
+    edges.push({
+      sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
+      ...(targetFilePath ? { targetFilePath } : {}),
+      targetName,
+      edgeKind,
+      isDynamic: false,
+      confidence: 'syntax',
+      lineNumber: pos.startLine,
+      startOffset: pos.startOffset,
+      endOffset: pos.endOffset,
+      ...(payload ? { payload } : {}),
+    });
+  };
+
+  const markChainHandled = (chain: { rootIdent: ts.Identifier; accessNodes: ts.Expression[] }): void => {
+    writeValueStartOffsets.add(chain.rootIdent.getStart(sf));
+    for (const an of chain.accessNodes) {
+      writeValueStartOffsets.add(an.getStart(sf));
+    }
+  };
+
+  const tryHandleStateMutationExpr = (targetExpr: ts.Expression, outerNode: ts.Node): boolean => {
+    const chain = unwrapAccessChain(targetExpr);
+    if (!chain) return false;
+    const rootName = chain.rootIdent.text;
+
+    // A. Nuxt useState var (.value = ...)
+    if (useStateVars.has(rootName) && chain.segments[0] === 'value') {
+      markChainHandled(chain);
+      emitStateEdge(outerNode, useStateVars.get(rootName)!, 'writes_state', undefined, {
+        stateVar: rootName,
+      });
+      return true;
+    }
+
+    // B. Pinia / Zustand store instance direct property write (store.items = ... / store.nested.x = ...)
+    if (storeInstanceVars.has(rootName) && chain.segments.length >= 1) {
+      const sb = storeInstanceVars.get(rootName)!;
+      markChainHandled(chain);
+      emitStateEdge(outerNode, sb.storeName, 'writes_state', sb.targetFilePath, {
+        storeVar: rootName,
+        member: chain.segments[0],
+      });
+      return true;
+    }
+
+    // C. Destructured storeToRefs ref (.value = ...) or destructured reactive store property
+    if (destructuredStoreMembers.has(rootName)) {
+      const dm = destructuredStoreMembers.get(rootName)!;
+      if ((dm.isRef && chain.segments[0] === 'value') || chain.segments.length >= 1) {
+        markChainHandled(chain);
+        emitStateEdge(outerNode, dm.storeName, 'writes_state', dm.targetFilePath, {
+          storeVar: rootName,
+          member: dm.memberName,
+        });
+        return true;
+      }
+    }
+
+    // D. React Context mutable property assignment (ctx.current = ...)
+    if (contextInstanceVars.has(rootName) && chain.segments.length >= 1) {
+      const cb = contextInstanceVars.get(rootName)!;
+      markChainHandled(chain);
+      emitStateEdge(outerNode, cb.ctxName, 'writes_state', cb.targetFilePath, {
+        contextVar: rootName,
+        member: chain.segments[0],
+      });
+      return true;
+    }
+
+    // E. Svelte $store auto-subscription write ($cart = ... / $cart.items = ...)
+    if (isSvelteFile && rootName.startsWith('$') && rootName.length > 1) {
+      const baseName = rootName.slice(1);
+      const imp = importTargetByLocal.get(baseName);
+      if (imp?.targetFilePath) {
+        markChainHandled(chain);
+        emitStateEdge(outerNode, imp.exportedName, 'writes_state', imp.targetFilePath, {
+          importedStateCandidate: true,
+          isMutation: true,
+          svelteAutoSub: true,
+        });
+        return true;
+      }
+    }
+
+    // F. Imported workspace reactive singleton write (globalRef.value = ... / globalReactive.prop = ...)
+    const imp = importTargetByLocal.get(rootName);
+    if (imp?.targetFilePath && chain.segments.length >= 1) {
+      markChainHandled(chain);
+      emitStateEdge(outerNode, imp.exportedName, 'writes_state', imp.targetFilePath, {
+        importedStateCandidate: true,
+        isMutation: true,
+        member: chain.segments[0],
+      });
+      return true;
+    }
+
+    return false;
+  };
+
+  const visitExpr = (node: ts.Node): void => {
+    // 0. Two-way template binding (Vue v-model="..." / Svelte bind:value="...")
+    if (
+      (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
+      !writeValueStartOffsets.has(node.getStart(sf))
+    ) {
+      const spanInfo = doc.toOriginalSpan(node.getStart(sf), node.getEnd());
+      if (spanInfo?.kind === 'template-model') {
+        const chain = unwrapAccessChain(node as ts.Expression);
+        if (chain) {
+          const rootName = chain.rootIdent.text;
+          if (useStateVars.has(rootName)) {
+            markChainHandled(chain);
+            emitStateEdge(node, useStateVars.get(rootName)!, 'writes_state', undefined, {
+              stateVar: rootName,
+              viaModel: true,
+            });
+          } else if (storeInstanceVars.has(rootName) && chain.segments.length >= 1) {
+            const sb = storeInstanceVars.get(rootName)!;
+            markChainHandled(chain);
+            emitStateEdge(node, sb.storeName, 'writes_state', sb.targetFilePath, {
+              storeVar: rootName,
+              member: chain.segments[0],
+              viaModel: true,
+            });
+          } else if (destructuredStoreMembers.has(rootName)) {
+            const dm = destructuredStoreMembers.get(rootName)!;
+            markChainHandled(chain);
+            emitStateEdge(node, dm.storeName, 'writes_state', dm.targetFilePath, {
+              storeVar: rootName,
+              member: dm.memberName,
+              viaModel: true,
+            });
+          } else if (isSvelteFile && rootName.startsWith('$') && rootName.length > 1) {
+            const imp = importTargetByLocal.get(rootName.slice(1));
+            if (imp?.targetFilePath) {
+              markChainHandled(chain);
+              emitStateEdge(node, imp.exportedName, 'writes_state', imp.targetFilePath, {
+                importedStateCandidate: true,
+                isMutation: true,
+                svelteAutoSub: true,
+                viaModel: true,
+              });
+            }
+          } else {
+            const imp = importTargetByLocal.get(rootName);
+            if (imp?.targetFilePath) {
+              markChainHandled(chain);
+              emitStateEdge(node, imp.exportedName, 'writes_state', imp.targetFilePath, {
+                importedStateCandidate: true,
+                isMutation: true,
+                viaModel: true,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    // 1. Assignments, ++/--, and reads on tracked state bindings
+    if (ts.isBinaryExpression(node) && ASSIGNMENT_OPERATORS.has(node.operatorToken.kind)) {
+      tryHandleStateMutationExpr(node.left, node);
     } else if (
-      useStateVars.size > 0 &&
       (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
       (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)
     ) {
-      const target = findUseStateValueAccess(node.operand);
-      if (target) {
-        writeValueStartOffsets.add(target.accessNode.getStart(sf));
-        const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
-        edges.push({
-          sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
-          targetName: target.stateKey,
-          edgeKind: 'writes_state',
-          isDynamic: false,
-          confidence: 'syntax',
-          lineNumber: pos.startLine,
-          startOffset: pos.startOffset,
-          endOffset: pos.endOffset,
-          payload: { stateVar: target.varName },
-        });
-      }
+      tryHandleStateMutationExpr(node.operand, node);
     } else if (
-      useStateVars.size > 0 &&
       ts.isPropertyAccessExpression(node) &&
-      node.name.text === 'value' &&
-      ts.isIdentifier(node.expression) &&
-      useStateVars.has(node.expression.text) &&
       !writeValueStartOffsets.has(node.getStart(sf))
     ) {
-      const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
-      edges.push({
-        sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
-        targetName: useStateVars.get(node.expression.text)!,
-        edgeKind: 'reads_state',
-        isDynamic: false,
-        confidence: 'syntax',
-        lineNumber: pos.startLine,
-        startOffset: pos.startOffset,
-        endOffset: pos.endOffset,
-        payload: { stateVar: node.expression.text },
-      });
+      if (node.name.text === 'value' && ts.isIdentifier(node.expression)) {
+        const rootName = node.expression.text;
+        if (useStateVars.has(rootName)) {
+          emitStateEdge(node, useStateVars.get(rootName)!, 'reads_state', undefined, {
+            stateVar: rootName,
+          });
+        } else if (destructuredStoreMembers.has(rootName)) {
+          const dm = destructuredStoreMembers.get(rootName)!;
+          if (dm.isRef) {
+            writeValueStartOffsets.add(node.getStart(sf));
+            emitStateEdge(node, dm.storeName, 'reads_state', dm.targetFilePath, {
+              storeVar: rootName,
+              member: dm.memberName,
+            });
+          }
+        } else {
+          const imp = importTargetByLocal.get(rootName);
+          if (imp?.targetFilePath) {
+            writeValueStartOffsets.add(node.getStart(sf));
+            emitStateEdge(node, imp.exportedName, 'reads_state', imp.targetFilePath, {
+              importedStateCandidate: true,
+              isMutation: false,
+            });
+          }
+        }
+      }
+    } else if (
+      isSvelteFile &&
+      ts.isIdentifier(node) &&
+      node.text.startsWith('$') &&
+      node.text.length > 1 &&
+      !writeValueStartOffsets.has(node.getStart(sf))
+    ) {
+      const imp = importTargetByLocal.get(node.text.slice(1));
+      if (imp?.targetFilePath) {
+        writeValueStartOffsets.add(node.getStart(sf));
+        emitStateEdge(node, imp.exportedName, 'reads_state', imp.targetFilePath, {
+          importedStateCandidate: true,
+          isMutation: false,
+          svelteAutoSub: true,
+        });
+      }
     }
 
     // Track PascalCase component identifier references passed in object literals (e.g. `{ ProseImg: DocsProseImg }`)
@@ -189,19 +497,22 @@ export function extractAstUsageEdges(ctx: Tier1ExtractionContext): void {
 
       if (ts.isIdentifier(expr)) {
         const callee = expr.text;
-        if (/^use[A-Z][A-Za-z0-9_$]*Store$/.test(callee)) {
-          const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
+        if (isStoreCallName(callee)) {
           const imp = importTargetByLocal.get(callee);
-          edges.push({
-            sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
-            targetFilePath: imp?.targetFilePath,
-            targetName: callee,
-            edgeKind: 'reads_state',
-            isDynamic: false,
-            confidence: 'syntax',
-            lineNumber: pos.startLine,
-            startOffset: pos.startOffset,
-            endOffset: pos.endOffset,
+          const storeName =
+            imp?.exportedName && imp.exportedName !== 'default' ? imp.exportedName : callee;
+          emitStateEdge(node, storeName, 'reads_state', imp?.targetFilePath);
+        } else if (destructuredStoreMembers.has(callee)) {
+          const dm = destructuredStoreMembers.get(callee)!;
+          emitStateEdge(node, dm.storeName, 'reads_state', dm.targetFilePath, {
+            storeVar: callee,
+            member: dm.memberName,
+            isStoreMethodCall: true,
+          });
+        } else if (contextSetters.has(callee)) {
+          const cb = contextSetters.get(callee)!;
+          emitStateEdge(node, cb.ctxName, 'writes_state', cb.targetFilePath, {
+            contextSetter: callee,
           });
         } else if (callee === 'fetch' || callee === '$fetch' || callee === 'useFetch' || callee === 'useLazyFetch') {
           const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
@@ -322,6 +633,112 @@ export function extractAstUsageEdges(ctx: Tier1ExtractionContext): void {
         }
       } else if (ts.isPropertyAccessExpression(expr)) {
         const methodProp = expr.name.text;
+        const receiverChain = unwrapAccessChain(expr.expression);
+        if (receiverChain) {
+          const rootName = receiverChain.rootIdent.text;
+          const isCollectionMutator = MUTATING_COLLECTION_METHODS.has(methodProp);
+
+          if (useStateVars.has(rootName) && receiverChain.segments[0] === 'value' && isCollectionMutator) {
+            markChainHandled(receiverChain);
+            writeValueStartOffsets.add(expr.getStart(sf));
+            emitStateEdge(node, useStateVars.get(rootName)!, 'writes_state', undefined, {
+              stateVar: rootName,
+              method: methodProp,
+            });
+          } else if (storeInstanceVars.has(rootName)) {
+            const sb = storeInstanceVars.get(rootName)!;
+            if (receiverChain.segments.length === 0) {
+              if (STORE_MUTATOR_METHODS.has(methodProp)) {
+                markChainHandled(receiverChain);
+                writeValueStartOffsets.add(expr.getStart(sf));
+                emitStateEdge(node, sb.storeName, 'writes_state', sb.targetFilePath, {
+                  storeVar: rootName,
+                  member: methodProp,
+                });
+              } else {
+                markChainHandled(receiverChain);
+                writeValueStartOffsets.add(expr.getStart(sf));
+                emitStateEdge(node, sb.storeName, 'reads_state', sb.targetFilePath, {
+                  storeVar: rootName,
+                  member: methodProp,
+                  isStoreMethodCall: true,
+                });
+              }
+            } else if (isCollectionMutator) {
+              markChainHandled(receiverChain);
+              writeValueStartOffsets.add(expr.getStart(sf));
+              emitStateEdge(node, sb.storeName, 'writes_state', sb.targetFilePath, {
+                storeVar: rootName,
+                member: receiverChain.segments[0],
+                method: methodProp,
+              });
+            }
+          } else if (
+            receiverChain.segments.length === 0 &&
+            isStoreCallName(rootName) &&
+            STORE_MUTATOR_METHODS.has(methodProp)
+          ) {
+            const imp = importTargetByLocal.get(rootName);
+            const storeName =
+              imp?.exportedName && imp.exportedName !== 'default' ? imp.exportedName : rootName;
+            markChainHandled(receiverChain);
+            writeValueStartOffsets.add(expr.getStart(sf));
+            emitStateEdge(node, storeName, 'writes_state', imp?.targetFilePath, {
+              member: methodProp,
+            });
+          } else if (destructuredStoreMembers.has(rootName) && isCollectionMutator) {
+            const dm = destructuredStoreMembers.get(rootName)!;
+            if (!dm.isRef || receiverChain.segments[0] === 'value') {
+              markChainHandled(receiverChain);
+              writeValueStartOffsets.add(expr.getStart(sf));
+              emitStateEdge(node, dm.storeName, 'writes_state', dm.targetFilePath, {
+                storeVar: rootName,
+                member: dm.memberName,
+                method: methodProp,
+              });
+            }
+          } else if (
+            contextInstanceVars.has(rootName) &&
+            receiverChain.segments.length === 0 &&
+            /^(?:set[A-Z]|dispatch)/.test(methodProp)
+          ) {
+            const cb = contextInstanceVars.get(rootName)!;
+            markChainHandled(receiverChain);
+            writeValueStartOffsets.add(expr.getStart(sf));
+            emitStateEdge(node, cb.ctxName, 'writes_state', cb.targetFilePath, {
+              contextVar: rootName,
+              contextSetter: methodProp,
+            });
+          } else if (isSvelteFile && rootName.startsWith('$') && rootName.length > 1 && isCollectionMutator) {
+            const imp = importTargetByLocal.get(rootName.slice(1));
+            if (imp?.targetFilePath) {
+              markChainHandled(receiverChain);
+              writeValueStartOffsets.add(expr.getStart(sf));
+              emitStateEdge(node, imp.exportedName, 'writes_state', imp.targetFilePath, {
+                importedStateCandidate: true,
+                isMutation: true,
+                svelteAutoSub: true,
+                method: methodProp,
+              });
+            }
+          } else {
+            const imp = importTargetByLocal.get(rootName);
+            if (imp?.targetFilePath) {
+              const isSvelteOrNanostoreWrite =
+                receiverChain.segments.length === 0 &&
+                (methodProp === 'set' || methodProp === 'update' || methodProp === 'setKey');
+              if (isSvelteOrNanostoreWrite || (receiverChain.segments.length >= 1 && isCollectionMutator)) {
+                markChainHandled(receiverChain);
+                writeValueStartOffsets.add(expr.getStart(sf));
+                emitStateEdge(node, imp.exportedName, 'writes_state', imp.targetFilePath, {
+                  importedStateCandidate: true,
+                  isMutation: true,
+                  method: methodProp,
+                });
+              }
+            }
+          }
+        }
         if (methodProp === 'useContext') {
           const arg0 = node.arguments[0];
           const ctxName = arg0 && ts.isIdentifier(arg0) ? arg0.text : undefined;

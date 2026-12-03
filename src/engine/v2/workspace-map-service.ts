@@ -5,13 +5,22 @@ import {
   type ServiceRuntimeOptions,
 } from './contracts';
 import { ValidationError } from './errors';
-import { openSyncedWorkspaceDb, safeJsonParse } from './service-context';
+import {
+  createApiRouteMatcher,
+  extractHttpMethodFromCall,
+  normalizeHttpUrl,
+  type BoundaryBackendTargetHint,
+  type OutboundHttpPayload,
+} from './http-boundaries';
+import { openSyncedWorkspaceDb } from './service-context';
+import { formatSourceRef, shortHash, shortHashFromFull } from './source-ref';
 import {
   computeCircularDependencies,
   computeCouplingHotspots,
   computeDuplicateCandidates,
   computeExtractionCandidates,
   computeOrphanFiles,
+  computeStateCouplingHotspots,
   isFrameworkRootEntry,
   type CircularDependencyItem,
   type CouplingHotspotItem,
@@ -19,6 +28,7 @@ import {
   type ExtractionCandidateItem,
   type HealthCandidateItem,
   type OrphanFileItem,
+  type StateCouplingHotspotItem,
 } from './health-signals';
 export type {
   CircularDependencyItem,
@@ -26,6 +36,8 @@ export type {
   CouplingHotspotRole,
   HealthCandidateItem,
   OrphanFileItem,
+  StateCouplingHotspotItem,
+  StateCouplingSeverity,
 } from './health-signals';
 import {
   buildHealthSnapshot,
@@ -94,17 +106,32 @@ export interface FileInventoryItem {
   fanOut: number;
 }
 
+export interface WorkspaceFlowItem {
+  packageKey: string;
+  sourceFile: string;
+  relPath: string;
+  sourceSymbol?: string;
+  client: string;
+  method: string;
+  url: string;
+  line: number;
+  sourceRef: string;
+  backendTargetHint?: BoundaryBackendTargetHint;
+}
+
 export interface WorkspaceMapData {
   view: WorkspaceMapView;
   packages?: PackageSummaryItem[];
   routes?: RouteSummaryItem[];
   files?: FileInventoryItem[];
+  flows?: WorkspaceFlowItem[];
   health?: {
     unusedComponents: HealthCandidateItem[];
     unusedExports: HealthCandidateItem[];
     orphanFiles?: OrphanFileItem[];
     couplingHotspots?: CouplingHotspotItem[];
     circularDependencies?: CircularDependencyItem[];
+    stateCouplingHotspots?: StateCouplingHotspotItem[];
     extractionCandidates?: ExtractionCandidateItem[];
     duplicateCandidates?: DuplicateCandidateItem[];
     templateClones?: TemplateCloneClusterItem[];
@@ -524,6 +551,9 @@ export async function mapWorkspace(
   const circularDependencies = computeCircularDependencies(db, effectivePackageKey, {
     excludeMatcher,
   });
+  const stateCouplingHotspots = computeStateCouplingHotspots(db, effectivePackageKey, {
+    excludeMatcher,
+  });
   const extractionCandidates = computeExtractionCandidates(db, effectivePackageKey, {
     excludeMatcher,
     sortBy: extractionSortBy,
@@ -551,6 +581,7 @@ export async function mapWorkspace(
       orphanFiles,
       couplingHotspots,
       circularDependencies,
+      stateCouplingHotspots,
     });
     saveHealthSnapshot(db, effectivePackageKey, snap);
     snapshotSaved = { label: snap.label, capturedAt: snap.capturedAt };
@@ -576,6 +607,7 @@ export async function mapWorkspace(
         orphanFiles,
         couplingHotspots,
         circularDependencies,
+        stateCouplingHotspots,
       });
       diff = computeHealthDiff(baseline, currentSnap);
     }
@@ -596,6 +628,7 @@ export async function mapWorkspace(
     orphanFiles.length > 0 ||
     couplingHotspots.length > 0 ||
     circularDependencies.length > 0 ||
+    stateCouplingHotspots.length > 0 ||
     extractionCandidates.length > 0 ||
     duplicateCandidates.length > 0 ||
     templateClones.length > 0
@@ -619,6 +652,7 @@ export async function mapWorkspace(
         orphanFiles,
         couplingHotspots,
         circularDependencies,
+        stateCouplingHotspots,
         extractionCandidates,
         duplicateCandidates,
         templateClones,

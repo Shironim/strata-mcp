@@ -58,6 +58,20 @@ export function executeStateFlowQuery(ctx: GraphQueryContext): QueryEnvelope<Gra
     if (aliasRow?.state_key) {
       resolvedStateKey = aliasRow.state_key;
       rows = stateEdgeQuery.all(resolvedStateKey) as StateEdgeRow[];
+    } else {
+      const storeIdRow = db
+        .query(
+          `SELECT name AS store_name
+           FROM symbols
+           WHERE kind = 'store'
+             AND json_extract(meta_json, '$.storeSchema.storeId') = ?
+           LIMIT 1`
+        )
+        .get(stateName) as { store_name: string } | null;
+      if (storeIdRow?.store_name) {
+        resolvedStateKey = storeIdRow.store_name;
+        rows = stateEdgeQuery.all(resolvedStateKey) as StateEdgeRow[];
+      }
     }
   }
 

@@ -8,6 +8,11 @@ import {
   mapToOriginal,
   unwrapComponentInitializer,
 } from './ast-utils';
+import {
+  analyzeSetupStoreFunction,
+  detectReactiveSingletonMeta,
+  extractStoreDefinitionMeta,
+} from './store-schema';
 import type { ExtractedSymbolKind, Tier1ExtractionContext } from './types';
 
 /**
@@ -131,6 +136,8 @@ export function extractTopLevelAndNestedDeclarations(ctx: Tier1ExtractionContext
       const name = stmt.name ? stmt.name.text : 'default';
       const isDefaultJsxComp = !stmt.name && isDefault && isJsxFile && containsJsxNode(stmt);
       const kind = classifyCallableKind(name, isJsxFile, isDefaultJsxComp);
+      const storeSchema =
+        kind === 'store' ? analyzeSetupStoreFunction(stmt) ?? undefined : undefined;
       const pos = mapToOriginal(doc, rawContent, rawLineStarts, stmt.getStart(sf), stmt.getEnd());
       const uid = nextUid(kind, name);
       symbols.push({
@@ -142,6 +149,7 @@ export function extractTopLevelAndNestedDeclarations(ctx: Tier1ExtractionContext
         isDefault,
         signature: compactSignature(stmt, sf),
         ...pos,
+        ...(storeSchema ? { meta: { storeSchema } } : {}),
       });
       continue;
     }
@@ -237,11 +245,22 @@ export function extractTopLevelAndNestedDeclarations(ctx: Tier1ExtractionContext
               (ts.isPropertyAccessExpression(init.expression) &&
                 init.expression.name.text === 'createContext'))
         );
+        const storeMeta = extractStoreDefinitionMeta(name, init, importTargetByLocal);
+        const singletonMeta =
+          !isSfc && isExported ? detectReactiveSingletonMeta(init, importTargetByLocal) : null;
+
         const kind: ExtractedSymbolKind = isContextInit
           ? 'context'
-          : unwrapped.isCallable
-            ? classifyCallableKind(name, isJsxFile, unwrapped.isExplicitComponent)
-            : 'variable';
+          : storeMeta.isStore || singletonMeta?.isStoreSymbol
+            ? 'store'
+            : unwrapped.isCallable
+              ? classifyCallableKind(name, isJsxFile, unwrapped.isExplicitComponent)
+              : 'variable';
+
+        const meta: Record<string, unknown> = {};
+        if (storeMeta.storeSchema) meta.storeSchema = storeMeta.storeSchema;
+        if (singletonMeta) meta.reactiveSingleton = singletonMeta.reactiveSingleton;
+
         // Keep exported variables, functions/composables/stores/contexts, or SFC script-setup top-level bindings
         if (!isExported && kind === 'variable' && !isSfc) continue;
         const pos = mapToOriginal(doc, rawContent, rawLineStarts, decl.getStart(sf), decl.getEnd());
@@ -255,6 +274,7 @@ export function extractTopLevelAndNestedDeclarations(ctx: Tier1ExtractionContext
           isDefault,
           signature: compactSignature(decl, sf),
           ...pos,
+          ...(Object.keys(meta).length > 0 ? { meta } : {}),
         });
       }
       continue;

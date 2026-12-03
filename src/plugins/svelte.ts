@@ -218,7 +218,12 @@ function projectSvelteSfc(
         });
       } else if (node.type === 'RegularElement') {
         for (const attr of node.attributes ?? []) {
-          if (attr.expression) emitExpression(attr.expression);
+          if (attr.expression) {
+            emitExpression(
+              attr.expression,
+              attr.type === 'BindDirective' ? 'template-model' : 'template-expr'
+            );
+          }
           if (attr.value?.type === 'ExpressionTag' && attr.value.expression) {
             emitExpression(attr.value.expression);
           } else if (Array.isArray(attr.value)) {

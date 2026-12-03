@@ -321,7 +321,11 @@ function projectVueSfc(
                 } else {
                   builder
                     .appendSynthetic('  void (')
-                    .appendMapped(expStart, expEnd, 'template-expr')
+                    .appendMapped(
+                      expStart,
+                      expEnd,
+                      prop.name === 'model' ? 'template-model' : 'template-expr'
+                    )
                     .appendSynthetic(');\n');
                 }
               }

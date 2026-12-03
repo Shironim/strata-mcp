@@ -182,12 +182,13 @@ export function persistSyncBatch(
   const isPartialIncrementalEdit =
     !useFullFtsRebuild &&
     deletedFileIds.length === 0 &&
-    !extractedBatch.some(
-      (item) =>
-        item.isNew &&
-        item.result.symbols.some(
-          (s) => s.kind === 'component' || (s.isExported && /^use[A-Z]/.test(s.name))
-        )
+    !extractedBatch.some((item) =>
+      item.result.symbols.some(
+        (s) =>
+          s.kind === 'store' ||
+          Boolean(s.meta?.reactiveSingleton) ||
+          (item.isNew && (s.kind === 'component' || (s.isExported && /^use[A-Z]/.test(s.name))))
+      )
     );
 
   if (isPartialIncrementalEdit) {

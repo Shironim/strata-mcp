@@ -74,6 +74,23 @@ export interface CircularDependencyItem {
   severity: 'high' | 'medium';
 }
 
+export type StateCouplingSeverity = 'high' | 'medium';
+
+export interface StateCouplingHotspotItem {
+  packageKey: string;
+  stateName: string;
+  targetFilePath?: string;
+  targetRelPath?: string;
+  writerFileCount: number;
+  readerFileCount: number;
+  totalFileCount: number;
+  writeEdgeCount: number;
+  readEdgeCount: number;
+  sampleWriters: string[];
+  severity: StateCouplingSeverity;
+  reasons: string[];
+}
+
 export type ExtractionSortBy = 'score' | 'lines' | 'templateLines' | 'fanOut';
 
 export interface HealthSignalOptions {
