@@ -12,6 +12,13 @@ import {
   type VerificationTier,
 } from './contracts';
 import { NotFoundError, ValidationError } from './errors';
+import {
+  createApiRouteMatcher,
+  extractHttpMethodFromCall,
+  normalizeHttpUrl,
+  type BoundaryBackendTargetHint,
+  type OutboundHttpPayload,
+} from './http-boundaries';
 import { openSyncedWorkspaceDb, safeJsonParse } from './service-context';
 import { defaultSemanticPool, type SemanticPropInfo } from './semantic';
 import {
@@ -45,12 +52,7 @@ export interface OutlineSymbolItem {
   sourceRef: string;
 }
 
-export interface BoundaryBackendTargetHint {
-  endpoint: string;
-  method: string;
-  filePath: string;
-  relPath: string;
-}
+export type { BoundaryBackendTargetHint };
 
 export interface OutboundHttpBoundaryItem {
   client: string;
@@ -123,44 +125,11 @@ const VALID_SECTIONS = new Set<InspectSection>([
   'imports',
 ]);
 
-function extractHttpMethodFromCall(
-  rawContent: string,
-  startOffset: number,
-  endOffset: number,
-  payloadMethod?: string
-): string {
-  if (payloadMethod && typeof payloadMethod === 'string') {
-    return payloadMethod.toUpperCase();
-  }
-  const snippet = rawContent.slice(startOffset, endOffset);
-  const literalMatch = /\bmethod\s*:\s*['"`](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)['"`]/i.exec(snippet);
-  if (literalMatch) return literalMatch[1].toUpperCase();
-  if (/\bmethod\s*:/i.test(snippet)) return 'DYNAMIC';
-  return 'GET';
-}
-
-function normalizeHttpUrl(rawUrl: string): string {
-  return rawUrl
-    .trim()
-    .replace(/^['"`]|['"`]$/g, '')
-    .replace(/\$\{([^}]+)\}/g, (_, expr: string) => {
-      const leaf = expr.trim().split('.').pop() ?? 'param';
-      return `:${leaf.replace(/[^a-zA-Z0-9_]/g, '')}`;
-    });
-}
-
 /**
  * File Inspection Service (Outline & Public Contract — body-free):
  * Combines indexed SQLite symbols/edges with TypeScript TypeChecker prop expansion
  * and 1-hop semantic composable outbound-HTTP tracing.
  */
-interface OutboundHttpPayload {
-  client?: string;
-  url?: string;
-  method?: string;
-  isDynamicMethod?: boolean;
-}
-
 function recordOutboundHttpEdge(params: {
   payloadJson: string | null;
   targetName: string;
@@ -658,74 +627,7 @@ export async function inspectFile(
     }
 
     if (outboundHttp.length > 0) {
-      const apiRoutes = db
-        .query(
-          `SELECT r.url_path, r.handlers_json, f.path AS file_path, f.rel_path
-           FROM routes r
-           JOIN files f ON f.id = r.file_id
-           WHERE r.route_type = 'api'`
-        )
-        .all() as Array<{
-        url_path: string;
-        handlers_json: string | null;
-        file_path: string;
-        rel_path: string;
-      }>;
-
-      const matchApiRoute = (rawUrl: string, method: string): BoundaryBackendTargetHint | undefined => {
-        const cleanUrl = rawUrl.split('?')[0]!.replace(/\/+$/, '') || '/';
-        if (!cleanUrl.startsWith('/')) return undefined;
-        const upperMethod = method.toUpperCase();
-
-        const matchesMethod = (handlersJson: string | null): boolean => {
-          if (upperMethod === 'DYNAMIC') return true;
-          if (!handlersJson) return true;
-          const handlers = JSON.parse(handlersJson) as string[];
-          return handlers.length === 0 || handlers.includes('ALL') || handlers.includes(upperMethod);
-        };
-
-        // 1. Exact path match
-        for (const r of apiRoutes) {
-          const normRoute = r.url_path.replace(/\/+$/, '') || '/';
-          if (normRoute === cleanUrl && matchesMethod(r.handlers_json)) {
-            return {
-              endpoint: r.url_path,
-              method: upperMethod,
-              filePath: r.file_path,
-              relPath: r.rel_path,
-            };
-          }
-        }
-
-        // 2. Parameterized Nitro/Next API route match (e.g. /api/users/[id] or /api/docs/[...slug])
-        const urlSegs = cleanUrl.split('/').filter(Boolean);
-        for (const r of apiRoutes) {
-          if (!matchesMethod(r.handlers_json)) continue;
-          const routeSegs = r.url_path.split('/').filter(Boolean);
-          const hasCatchAll = routeSegs.some((s) => s.startsWith('[...'));
-          if (!hasCatchAll && routeSegs.length !== urlSegs.length) continue;
-          let matched = true;
-          for (let i = 0; i < routeSegs.length; i++) {
-            const rs = routeSegs[i]!;
-            if (rs.startsWith('[...')) break;
-            if (rs.startsWith('[')) continue;
-            if (rs !== urlSegs[i]) {
-              matched = false;
-              break;
-            }
-          }
-          if (matched) {
-            return {
-              endpoint: r.url_path,
-              method: upperMethod,
-              filePath: r.file_path,
-              relPath: r.rel_path,
-            };
-          }
-        }
-        return undefined;
-      };
-
+      const matchApiRoute = createApiRouteMatcher(db);
       for (const item of outboundHttp) {
         const hint = matchApiRoute(item.url, item.method);
         if (hint) item.backendTargetHint = hint;
