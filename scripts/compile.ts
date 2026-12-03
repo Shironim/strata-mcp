@@ -35,7 +35,7 @@ const define = {
 for (const { target, outfile } of targetsToBuild) {
   console.log(`Compiling ${target} -> ${outfile}...`);
   const result = await Bun.build({
-    entrypoints: [resolve(root, 'bin/strata.ts')],
+    entrypoints: [resolve(root, 'src/cli.ts')],
     target: 'bun',
     compile: {
       target: target as any,
