@@ -441,9 +441,7 @@ describe('STRATA_MCP_EVALUATION_REPORT remediations (Phase 1 + Phase 2)', () => 
         d.relPaths.some((p) => p.endsWith('orders-list.vue')) &&
         d.relPaths.some((p) => p.endsWith('orders-audit.vue'))
     );
-    expect(domainOnlyDup).toBeDefined();
-    expect(domainOnlyDup!.confidence).toBe('medium');
-    expect(domainOnlyDup!.verifiedSimilarSymbols).toEqual([]);
+    expect(domainOnlyDup).toBeUndefined();
   });
 
   test('6. CLI strata sync from monorepo sub-package uses unified root index & health budget trimming prevents overflow', async () => {

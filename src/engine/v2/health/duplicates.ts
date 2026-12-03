@@ -188,46 +188,54 @@ export function computeDuplicateCandidates(
     return cached;
   };
 
-  const results: DuplicateCandidateItem[] = shortlist.map(({ pair, sharedRenderCount }) => {
-    const sharedSymbols = [...pair.sharedSymbols.keys()].sort();
-    const verifiedSimilarSymbols: string[] = [];
+  const results: DuplicateCandidateItem[] = shortlist
+    .map(({ pair, sharedRenderCount }) => {
+      const sharedSymbols = [...pair.sharedSymbols.keys()].sort();
+      const verifiedSimilarSymbols: string[] = [];
 
-    const rawA = readCached(pair.files[0]);
-    const rawB = readCached(pair.files[1]);
-    if (rawA && rawB) {
-      for (const symName of sharedSymbols) {
-        const [occA, occB] = pair.sharedSymbols.get(symName)!;
-        const sliceA = rawA.slice(occA.startOffset, occA.endOffset);
-        const sliceB = rawB.slice(occB.startOffset, occB.endOffset);
-        if (computeCodeSimilarity(sliceA, sliceB) >= 0.65) {
-          verifiedSimilarSymbols.push(symName);
+      const rawA = readCached(pair.files[0]);
+      const rawB = readCached(pair.files[1]);
+      if (rawA && rawB) {
+        for (const symName of sharedSymbols) {
+          const [occA, occB] = pair.sharedSymbols.get(symName)!;
+          const sliceA = rawA.slice(occA.startOffset, occA.endOffset);
+          const sliceB = rawB.slice(occB.startOffset, occB.endOffset);
+          if (computeCodeSimilarity(sliceA, sliceB) >= 0.65) {
+            verifiedSimilarSymbols.push(symName);
+          }
         }
       }
-    }
 
-    const confidence: 'high' | 'medium' =
-      verifiedSimilarSymbols.length > 0 || (sharedSymbols.length >= 3 && sharedRenderCount >= 2)
-        ? 'high'
-        : 'medium';
+      // Guard against false positives on shared interface/adapter method names (e.g. getOverview, inspectFile)
+      // when neither AST/token body similarity nor shared template component renders exist.
+      if (verifiedSimilarSymbols.length === 0 && sharedRenderCount === 0) {
+        return null;
+      }
 
-    const verifiedNote =
-      verifiedSimilarSymbols.length > 0
-        ? `; ${verifiedSimilarSymbols.length} body-verified (${verifiedSimilarSymbols.slice(0, 3).join(', ')})`
-        : '';
-    const renderNote =
-      sharedRenderCount > 0 ? ` + ${sharedRenderCount} shared rendered component(s)` : '';
+      const confidence: 'high' | 'medium' =
+        verifiedSimilarSymbols.length > 0 || (sharedSymbols.length >= 3 && sharedRenderCount >= 2)
+          ? 'high'
+          : 'medium';
 
-    return {
-      packageKey: pair.packageKey,
-      files: pair.files,
-      relPaths: pair.relPaths,
-      sharedSymbols,
-      verifiedSimilarSymbols,
-      sharedRenderCount,
-      confidence,
-      reason: `Shares ${sharedSymbols.length} typed symbol(s) (${sharedSymbols.slice(0, 4).join(', ')})${renderNote}${verifiedNote}.`,
-    };
-  });
+      const verifiedNote =
+        verifiedSimilarSymbols.length > 0
+          ? `; ${verifiedSimilarSymbols.length} body-verified (${verifiedSimilarSymbols.slice(0, 3).join(', ')})`
+          : '';
+      const renderNote =
+        sharedRenderCount > 0 ? ` + ${sharedRenderCount} shared rendered component(s)` : '';
+
+      return {
+        packageKey: pair.packageKey,
+        files: pair.files,
+        relPaths: pair.relPaths,
+        sharedSymbols,
+        verifiedSimilarSymbols,
+        sharedRenderCount,
+        confidence,
+        reason: `Shares ${sharedSymbols.length} typed symbol(s) (${sharedSymbols.slice(0, 4).join(', ')})${renderNote}${verifiedNote}.`,
+      } satisfies DuplicateCandidateItem;
+    })
+    .filter((item): item is DuplicateCandidateItem => item !== null);
 
   return results
     .sort(
