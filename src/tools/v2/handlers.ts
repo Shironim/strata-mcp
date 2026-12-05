@@ -9,6 +9,7 @@ import {
   type GraphDirection,
   type GraphGroupBy,
   type GraphQueryKind,
+  type HealthCategory,
   type HealthSnapshotAction,
   type InspectSection,
   type SourceBlockKind,
@@ -18,7 +19,6 @@ import {
 import {
   getLastKnownProjectRoot,
   isBroadOrHomeDirectory,
-  setLastKnownProjectRoot,
 } from '../../engine/path-resolver';
 import type { McpToolDefinition, ToolCallResponse } from '../types';
 import { V2_TOOL_CATALOG, type StrataToolName } from './catalog';
@@ -43,10 +43,8 @@ function resolveRoot(args: Record<string, unknown>): string {
         `Refused to auto-scan broad directory "${cwd}" because no explicit "root" argument or MCP client workspace root was provided. Pass { root: "<active-workspace-root>" }.`
       );
     }
-    setLastKnownProjectRoot(cwd);
     return cwd;
   }
-  setLastKnownProjectRoot(known);
   return known;
 }
 
@@ -139,6 +137,9 @@ async function handleMapWorkspace(args: Record<string, unknown>): Promise<ToolCa
       pathPrefix: typeof args.path_prefix === 'string' ? args.path_prefix : undefined,
       sortBy: mappedSortBy,
       excludeGlob,
+      categories: Array.isArray(args.categories)
+        ? (args.categories.filter((v): v is HealthCategory => typeof v === 'string'))
+        : undefined,
       forceSync: typeof args.force_sync === 'boolean' ? args.force_sync : undefined,
       snapshot: typeof args.snapshot === 'string' ? (args.snapshot as HealthSnapshotAction) : undefined,
       snapshotLabel: typeof args.snapshot_label === 'string' ? args.snapshot_label : undefined,
@@ -160,9 +161,10 @@ async function handleInspectFile(args: Record<string, unknown>): Promise<ToolCal
   try {
     const workspaceRoot = resolveRoot(args);
     const format = resolveFormat(args);
+    const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
     const env = await inspectFile({
       workspaceRoot,
-      path: String(args.path ?? ''),
+      path: rawPath,
       sections: Array.isArray(args.sections) ? (args.sections as InspectSection[]) : undefined,
       resolveTypes: typeof args.resolve_types === 'boolean' ? args.resolve_types : true,
       expectedRevision: resolveExpectedRevision(args),
@@ -207,9 +209,14 @@ async function handleQueryGraph(args: Record<string, unknown>): Promise<ToolCall
             maxDepth: typeof rawScope.max_depth === 'number' ? rawScope.max_depth : undefined,
             internalOnly:
               typeof rawScope.internal_only === 'boolean' ? rawScope.internal_only : undefined,
+            excludePaths: Array.isArray(rawScope.exclude_paths)
+              ? (rawScope.exclude_paths.filter((v): v is string => typeof v === 'string'))
+              : undefined,
           }
         : undefined,
       groupBy: typeof args.group_by === 'string' ? (args.group_by as GraphGroupBy) : undefined,
+      excludeGenerated:
+        typeof args.exclude_generated === 'boolean' ? args.exclude_generated : undefined,
       limit: typeof args.limit === 'number' ? args.limit : undefined,
       cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
       expectedRevision: resolveExpectedRevision(args),

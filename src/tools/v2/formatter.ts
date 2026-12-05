@@ -134,6 +134,11 @@ function countTreeNodes(node: ComponentTreeNodeItem): number {
   for (const child of node.children) {
     count += countTreeNodes(child);
   }
+  if (node.ancestors) {
+    for (const anc of node.ancestors) {
+      count += countTreeNodes(anc);
+    }
+  }
   return count;
 }
 
@@ -143,13 +148,22 @@ function pruneComponentTree(
   maxChildren: number,
   depth = 0
 ): ComponentTreeNodeItem {
-  if (depth >= maxDepth || node.children.length === 0) {
-    return { ...node, children: [] };
+  if (depth >= maxDepth || (node.children.length === 0 && !node.ancestors?.length)) {
+    return { ...node, children: [], ...(node.ancestors ? { ancestors: [] } : {}) };
   }
   const kept = node.children
     .slice(0, maxChildren)
     .map((child) => pruneComponentTree(child, maxDepth, maxChildren, depth + 1));
-  return { ...node, children: kept };
+  const keptAncestors = node.ancestors
+    ? node.ancestors
+        .slice(0, maxChildren)
+        .map((anc) => pruneComponentTree(anc, maxDepth, maxChildren, depth + 1))
+    : undefined;
+  return {
+    ...node,
+    children: kept,
+    ...(keptAncestors !== undefined ? { ancestors: keptAncestors } : {}),
+  };
 }
 
 /**
@@ -444,6 +458,21 @@ export function formatWorkspaceMapText(env: QueryEnvelope<WorkspaceMapData>): st
   }
 
   if (data.health) {
+    if (data.health.packageSummary && data.health.packageSummary.length > 0) {
+      lines.push(`HEALTH SUMMARY BY PACKAGE (${data.health.packageSummary.length}):`);
+      for (const ps of data.health.packageSummary) {
+        const parts: string[] = [];
+        if (ps.unused > 0) parts.push(`unused=${ps.unused}`);
+        if (ps.orphans > 0) parts.push(`orphans=${ps.orphans}`);
+        if (ps.hotspots > 0) parts.push(`hotspots=${ps.hotspots}`);
+        if (ps.cycles > 0) parts.push(`cycles=${ps.cycles}`);
+        if (ps.stateCoupling > 0) parts.push(`stateCoupling=${ps.stateCoupling}`);
+        if (ps.extraction > 0) parts.push(`extraction=${ps.extraction}`);
+        if (ps.duplicates > 0) parts.push(`duplicates=${ps.duplicates}`);
+        if (ps.templateClones > 0) parts.push(`templateClones=${ps.templateClones}`);
+        lines.push(`- ${ps.packageKey}: ${parts.join(', ')}`);
+      }
+    }
     lines.push(`UNUSED COMPONENT CANDIDATES (${data.health.unusedComponents.length}):`);
     for (const c of data.health.unusedComponents) {
       lines.push(`- [${c.packageKey}] ${c.name} (${c.relPath}:${c.line}) [confidence=${c.confidence}]`);
@@ -674,6 +703,12 @@ export function formatGraphQueryText(env: QueryEnvelope<GraphQueryData>): string
   }
 
   if (data.tree) {
+    if (data.tree.ancestors?.length) {
+      lines.push('ANCESTORS (up):');
+      for (const anc of data.tree.ancestors) {
+        renderTreeLines(anc, lines, '  ');
+      }
+    }
     lines.push('COMPONENT TREE:');
     renderTreeLines(data.tree, lines);
   }

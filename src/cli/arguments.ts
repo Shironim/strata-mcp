@@ -18,6 +18,8 @@ export const BOOLEAN_FLAGS = new Set([
   'auditEvents',
   'include-pages',
   'includePages',
+  'exclude-generated',
+  'excludeGenerated',
   'map',
   'outline',
 ]);

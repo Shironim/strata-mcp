@@ -19,6 +19,14 @@ export function executeComponentTreeQuery(
   const direction = request.direction ?? 'up';
   const maxDepth = Math.max(1, Math.min(8, Math.trunc(request.scope?.maxDepth ?? 4)));
   const scopePkgs = request.scope?.packages ? new Set(request.scope.packages) : null;
+  const excludePathFragments = (request.scope?.excludePaths ?? [])
+    .map((p) => p.trim().replace(/\\/g, '/').replace(/^\/+/, '').replace(/\*+/g, '').toLowerCase())
+    .filter(Boolean);
+  const isExcludedRelPath = (relPath: string): boolean => {
+    if (excludePathFragments.length === 0) return false;
+    const norm = relPath.replace(/\\/g, '/').toLowerCase();
+    return excludePathFragments.some((frag) => norm.includes(frag));
+  };
 
   type TreeSymbolRow = {
     id: number;
@@ -308,7 +316,6 @@ export function executeComponentTreeQuery(
 
   const maxChildrenPerNode = request.limit !== undefined ? Math.max(1, request.limit) : 50;
   const MAX_COMPONENT_TREE_NODES = request.limit !== undefined ? Math.max(1, Math.min(500, request.limit * 10)) : 500;
-  const expanded = new Set<string>();
   let totalNodes = 0;
   let truncated = false;
 
@@ -478,9 +485,11 @@ export function executeComponentTreeQuery(
     return [...collected.values()];
   };
 
-  const buildNode = (
+  const buildBranch = (
     identity: TreeNodeIdentity,
     depth: number,
+    walkDir: 'up' | 'down',
+    expanded: Set<string>,
     pathVisited: Set<string>
   ): ComponentTreeNodeItem => {
     totalNodes++;
@@ -499,27 +508,16 @@ export function executeComponentTreeQuery(
     if (depth >= maxDepth || expanded.has(identity.key)) return node;
     expanded.add(identity.key);
 
-    const nextMap = new Map<string, TreeNodeIdentity>();
-    if (direction === 'up' || direction === 'both') {
-      for (const n of collectDirectNeighbors(identity, 'up')) {
-        if (!nextMap.has(n.key)) nextMap.set(n.key, n);
-      }
-    }
-    if (direction === 'down' || direction === 'both') {
-      for (const n of collectDirectNeighbors(identity, 'down')) {
-        if (!nextMap.has(n.key)) nextMap.set(n.key, n);
-      }
-    }
-
-    for (const nextIdentity of nextMap.values()) {
+    for (const nextIdentity of collectDirectNeighbors(identity, walkDir)) {
       if (pathVisited.has(nextIdentity.key)) continue;
+      if (isExcludedRelPath(nextIdentity.relPath)) continue;
       if (node.children.length >= maxChildrenPerNode || totalNodes >= MAX_COMPONENT_TREE_NODES) {
         truncated = true;
         break;
       }
       if (scopePkgs && !scopePkgs.has(nextIdentity.packageKey)) continue;
       pathVisited.add(nextIdentity.key);
-      node.children.push(buildNode(nextIdentity, depth + 1, pathVisited));
+      node.children.push(buildBranch(nextIdentity, depth + 1, walkDir, expanded, pathVisited));
       pathVisited.delete(nextIdentity.key);
     }
     return node;
@@ -536,7 +534,20 @@ export function executeComponentTreeQuery(
     rootIdentity = nodeFromFile(fInfo);
   }
 
-  const tree = buildNode(rootIdentity, 0, new Set([rootIdentity.key]));
+  let tree: ComponentTreeNodeItem;
+  if (direction === 'both') {
+    // Separate upward ancestor chain from downward rendered subtree so layout hubs never fan-out into sibling pages
+    const downTree = buildBranch(rootIdentity, 0, 'down', new Set<string>(), new Set([rootIdentity.key]));
+    const upRoot = buildBranch(rootIdentity, 0, 'up', new Set<string>(), new Set([rootIdentity.key]));
+    // buildBranch incremented totalNodes twice for rootIdentity; normalize count to avoid off-by-one
+    totalNodes = Math.max(1, totalNodes - 1);
+    tree = {
+      ...downTree,
+      ancestors: upRoot.children,
+    };
+  } else {
+    tree = buildBranch(rootIdentity, 0, direction, new Set<string>(), new Set([rootIdentity.key]));
+  }
   if (truncated) {
     diagnostics.push({
       code: 'COMPONENT_TREE_TRUNCATED',

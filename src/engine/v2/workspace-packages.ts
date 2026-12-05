@@ -206,6 +206,21 @@ function detectPackageFrameworkAndRouter(
   if (has('astro.config.mjs') || has('astro.config.ts') || has('astro.config.js') || deps.astro) {
     return { framework: 'astro', router: 'astro' };
   }
+  const hasInertiaDep = Boolean(
+    deps['@inertiajs/vue3'] ||
+      deps['@inertiajs/react'] ||
+      deps['@inertiajs/svelte'] ||
+      deps['@inertiajs/inertia-vue3'] ||
+      deps['@inertiajs/inertia-react'] ||
+      deps['@inertiajs/inertia-svelte']
+  );
+  const hasInertiaPagesDir =
+    has('resources/js/Pages') ||
+    has('resources/js/pages') ||
+    has('resources/ts/Pages') ||
+    has('resources/ts/pages') ||
+    has('resources/scripts/Pages');
+
   if (
     has('svelte.config.js') ||
     has('svelte.config.ts') ||
@@ -213,13 +228,34 @@ function detectPackageFrameworkAndRouter(
     deps['@sveltejs/kit'] ||
     (deps.svelte && hasFileWithExtension(pkgRoot, '.svelte'))
   ) {
-    return { framework: 'svelte', router: deps['@sveltejs/kit'] ? 'sveltekit' : 'none' };
+    return {
+      framework: 'svelte',
+      router: deps['@sveltejs/kit'] ? 'sveltekit' : hasInertiaDep || hasInertiaPagesDir ? 'inertia' : 'none',
+    };
   }
   if (deps.vue) {
-    return { framework: 'vue', router: deps['vue-router'] ? 'vue-router' : 'none' };
+    return {
+      framework: 'vue',
+      router: deps['vue-router'] ? 'vue-router' : hasInertiaDep || hasInertiaPagesDir ? 'inertia' : 'none',
+    };
   }
   if (deps.react) {
-    return { framework: 'react', router: deps['react-router-dom'] || deps['react-router'] ? 'react-router' : 'none' };
+    return {
+      framework: 'react',
+      router:
+        deps['react-router-dom'] || deps['react-router']
+          ? 'react-router'
+          : hasInertiaDep || hasInertiaPagesDir
+            ? 'inertia'
+            : 'none',
+    };
+  }
+  if (hasInertiaDep || hasInertiaPagesDir) {
+    const isVueInertia = hasFileWithExtension(pkgRoot, '.vue');
+    return {
+      framework: isVueInertia ? 'vue' : hasFileWithExtension(pkgRoot, '.svelte') ? 'svelte' : 'react',
+      router: 'inertia',
+    };
   }
   return { framework: 'ts', router: 'none' };
 }
@@ -314,6 +350,156 @@ function readSingleTsconfigAliases(
   }
 }
 
+function extractViteAliasTarget(expr: ts.Expression, pkgRoot: string): string | null {
+  const unwrapped = ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) ? expr.expression : expr;
+
+  if (ts.isStringLiteralLike(unwrapped)) {
+    const raw = unwrapped.text.trim();
+    if (!raw) return null;
+    const normalized = raw.startsWith('/') ? raw.slice(1) : raw;
+    return relative(pkgRoot, resolve(pkgRoot, normalized)).replace(/\\/g, '/') || '.';
+  }
+
+  if (ts.isNewExpression(unwrapped) && ts.isIdentifier(unwrapped.expression) && unwrapped.expression.text === 'URL') {
+    const firstArg = unwrapped.arguments?.[0];
+    if (firstArg && ts.isStringLiteralLike(firstArg)) {
+      const target = resolve(pkgRoot, firstArg.text.trim());
+      return relative(pkgRoot, target).replace(/\\/g, '/') || '.';
+    }
+    return null;
+  }
+
+  if (ts.isCallExpression(unwrapped)) {
+    const calleeName = ts.isIdentifier(unwrapped.expression)
+      ? unwrapped.expression.text
+      : ts.isPropertyAccessExpression(unwrapped.expression)
+        ? unwrapped.expression.name.text
+        : '';
+
+    if (calleeName === 'fileURLToPath' && unwrapped.arguments[0]) {
+      return extractViteAliasTarget(unwrapped.arguments[0], pkgRoot);
+    }
+
+    if (calleeName === 'resolve' || calleeName === 'join') {
+      const parts: string[] = [];
+      for (const arg of unwrapped.arguments) {
+        if (ts.isStringLiteralLike(arg)) {
+          parts.push(arg.text);
+        }
+      }
+      if (parts.length > 0) {
+        return relative(pkgRoot, resolve(pkgRoot, ...parts)).replace(/\\/g, '/') || '.';
+      }
+    }
+  }
+
+  return null;
+}
+
+function addViteAliasEntry(
+  paths: Record<string, string[]>,
+  aliasKey: string,
+  relTarget: string
+): void {
+  const cleanKey = aliasKey.replace(/\/+$/, '');
+  const cleanTarget = relTarget.replace(/\/+$/, '') || '.';
+  if (!cleanKey) return;
+
+  const wildcardPattern = `${cleanKey}/*`;
+  const wildcardTarget = cleanTarget === '.' ? './*' : `${cleanTarget}/*`;
+  if (!paths[wildcardPattern]) paths[wildcardPattern] = [];
+  if (!paths[wildcardPattern].includes(wildcardTarget)) {
+    paths[wildcardPattern].push(wildcardTarget);
+  }
+
+  if (!aliasKey.endsWith('/')) {
+    if (!paths[cleanKey]) paths[cleanKey] = [];
+    if (!paths[cleanKey].includes(cleanTarget)) {
+      paths[cleanKey].push(cleanTarget);
+    }
+  }
+}
+
+function readViteConfigAliases(pkgRoot: string): {
+  source?: PathAliasSource;
+  rawText?: string;
+} {
+  const candidates = ['vite.config.ts', 'vite.config.js', 'vite.config.mts', 'vite.config.mjs'];
+  let configPath: string | null = null;
+  for (const name of candidates) {
+    const full = join(pkgRoot, name);
+    if (existsSync(full)) {
+      configPath = full;
+      break;
+    }
+  }
+  if (!configPath) return {};
+
+  let rawText = '';
+  try {
+    rawText = readFileSync(configPath, 'utf8');
+  } catch {
+    return {};
+  }
+
+  const sf = ts.createSourceFile(configPath, rawText, ts.ScriptTarget.Latest, true);
+  const paths: Record<string, string[]> = {};
+
+  const collectAliasValue = (expr: ts.Expression) => {
+    const targetExpr = ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) ? expr.expression : expr;
+    if (ts.isObjectLiteralExpression(targetExpr)) {
+      for (const prop of targetExpr.properties) {
+        if (!ts.isPropertyAssignment(prop)) continue;
+        const key = ts.isStringLiteralLike(prop.name) || ts.isIdentifier(prop.name) ? prop.name.text : null;
+        if (!key) continue;
+        const relTarget = extractViteAliasTarget(prop.initializer, pkgRoot);
+        if (relTarget) {
+          addViteAliasEntry(paths, key, relTarget);
+        }
+      }
+      return;
+    }
+    if (ts.isArrayLiteralExpression(targetExpr)) {
+      for (const elem of targetExpr.elements) {
+        if (!ts.isObjectLiteralExpression(elem)) continue;
+        let findKey: string | null = null;
+        let replacementExpr: ts.Expression | null = null;
+        for (const prop of elem.properties) {
+          if (!ts.isPropertyAssignment(prop)) continue;
+          const propName = ts.isIdentifier(prop.name) || ts.isStringLiteralLike(prop.name) ? prop.name.text : null;
+          if (propName === 'find' && ts.isStringLiteralLike(prop.initializer)) {
+            findKey = prop.initializer.text;
+          } else if (propName === 'replacement') {
+            replacementExpr = prop.initializer;
+          }
+        }
+        if (findKey && replacementExpr) {
+          const relTarget = extractViteAliasTarget(replacementExpr, pkgRoot);
+          if (relTarget) {
+            addViteAliasEntry(paths, findKey, relTarget);
+          }
+        }
+      }
+    }
+  };
+
+  const visit = (node: ts.Node) => {
+    if (ts.isPropertyAssignment(node)) {
+      const propName = ts.isIdentifier(node.name) || ts.isStringLiteralLike(node.name) ? node.name.text : null;
+      if (propName === 'alias') {
+        collectAliasValue(node.initializer);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+
+  return {
+    rawText,
+    ...(Object.keys(paths).length > 0 ? { source: { baseUrl: pkgRoot, paths } } : {}),
+  };
+}
+
 function extractTsconfigAliases(
   pkgRoot: string,
   tsconfigPath: string | null,
@@ -373,6 +559,14 @@ function extractTsconfigAliases(
       if (!primaryBaseUrl && res.baseUrl) primaryBaseUrl = res.baseUrl;
       if (res.source) sources.push(res.source);
     }
+  }
+
+  const viteAlias = readViteConfigAliases(pkgRoot);
+  if (viteAlias.rawText) {
+    extraManifestTexts.push(viteAlias.rawText);
+  }
+  if (viteAlias.source) {
+    sources.push(viteAlias.source);
   }
 
   if (sources.length === 0) {
@@ -843,12 +1037,14 @@ export function resolvePackageAliasImport(
     if (hit) return hit;
   }
 
-  // Fallback for Nuxt 4 (`app/`), Vite/Webpack (`src/`), and Nuxt 3 / root-level `@/` or `~/` aliases
+  // Fallback for Nuxt 4 (`app/`), Vite/Webpack (`src/`), Laravel Vite (`resources/js/`, `resources/ts/`), and Nuxt 3 / root-level `@/` or `~/` aliases
   if (specifier.startsWith('@/') || specifier.startsWith('~/')) {
     const rest = specifier.slice(2);
     const candidates = [
       resolve(pkg.rootPath, 'app', rest),
       resolve(pkg.rootPath, 'src', rest),
+      resolve(pkg.rootPath, 'resources', 'js', rest),
+      resolve(pkg.rootPath, 'resources', 'ts', rest),
       resolve(pkg.rootPath, rest),
     ];
     for (const candidate of candidates) {

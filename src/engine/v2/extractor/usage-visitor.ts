@@ -8,6 +8,34 @@ import {
 import { MUTATING_COLLECTION_METHODS, STORE_MUTATOR_METHODS } from './store-schema';
 import type { ExtractedEdge, Tier1ExtractionContext } from './types';
 
+const JS_BUILTIN_PASCAL_GLOBALS = new Set<string>([
+  'Object', 'Number', 'String', 'Boolean', 'Array', 'Function', 'Symbol', 'BigInt',
+  'Date', 'RegExp', 'Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError',
+  'Map', 'Set', 'WeakMap', 'WeakSet', 'Promise', 'Proxy', 'Reflect', 'Intl', 'JSON', 'Math',
+  'URL', 'URLSearchParams', 'Headers', 'Request', 'Response', 'FormData', 'Blob', 'File',
+  'AbortController', 'Event', 'CustomEvent', 'HTMLElement', 'Element', 'Node', 'Document',
+  'Window', 'Buffer', 'Uint8Array', 'ArrayBuffer', 'DataView', 'WeakRef',
+]);
+
+const VUE_MACRO_CALLEES = new Set<string>([
+  'defineProps', 'defineEmits', 'withDefaults', 'defineModel', 'defineSlots', 'defineOptions',
+]);
+
+function isInsideVueMacroCall(node: ts.Node): boolean {
+  let cur: ts.Node | undefined = node.parent;
+  while (cur) {
+    if (
+      ts.isCallExpression(cur) &&
+      ts.isIdentifier(cur.expression) &&
+      VUE_MACRO_CALLEES.has(cur.expression.text)
+    ) {
+      return true;
+    }
+    cur = cur.parent;
+  }
+  return false;
+}
+
 const ASSIGNMENT_OPERATORS = new Set<ts.SyntaxKind>([
   ts.SyntaxKind.EqualsToken,
   ts.SyntaxKind.PlusEqualsToken,
@@ -67,6 +95,10 @@ export function extractAstUsageEdges(ctx: Tier1ExtractionContext): void {
   const destructuredStoreMembers = new Map<string, DestructuredStoreMember>();
   const contextInstanceVars = new Map<string, ContextBinding>();
   const contextSetters = new Map<string, ContextBinding>();
+  const inertiaFormVars = new Set<string>();
+  const hasInertiaImport = [...importTargetByLocal.values()].some((imp) =>
+    imp.specifier.includes('@inertiajs/')
+  );
 
   const isStoreCallName = (name: string): boolean => /^use[A-Z][A-Za-z0-9_$]*Store$/.test(name);
 
@@ -214,6 +246,21 @@ export function extractAstUsageEdges(ctx: Tier1ExtractionContext): void {
               contextSetters.set(el.name.text, ctxBinding);
             }
           }
+        }
+      }
+
+      // 5. Inertia useForm(...)
+      if (
+        ts.isIdentifier(node.name) &&
+        ((ts.isIdentifier(initCall.expression) && initCall.expression.text === 'useForm') ||
+          (ts.isPropertyAccessExpression(initCall.expression) &&
+            initCall.expression.name.text === 'form'))
+      ) {
+        const useFormImp = ts.isIdentifier(initCall.expression)
+          ? importTargetByLocal.get(initCall.expression.text)
+          : undefined;
+        if (!useFormImp || useFormImp.specifier.includes('@inertiajs/')) {
+          inertiaFormVars.add(node.name.text);
         }
       }
     }
@@ -419,7 +466,12 @@ export function extractAstUsageEdges(ctx: Tier1ExtractionContext): void {
       ts.isPropertyAccessExpression(node) &&
       !writeValueStartOffsets.has(node.getStart(sf))
     ) {
-      if (node.name.text === 'value' && ts.isIdentifier(node.expression)) {
+      if (node.name.text === 'props' && ts.isIdentifier(node.expression) && node.expression.text === '$page') {
+        writeValueStartOffsets.add(node.getStart(sf));
+        emitStateEdge(node, 'inertia:$page.props', 'reads_state', undefined, {
+          inertiaSharedProps: true,
+        });
+      } else if (node.name.text === 'value' && ts.isIdentifier(node.expression)) {
         const rootName = node.expression.text;
         if (useStateVars.has(rootName)) {
           emitStateEdge(node, useStateVars.get(rootName)!, 'reads_state', undefined, {
@@ -472,7 +524,12 @@ export function extractAstUsageEdges(ctx: Tier1ExtractionContext): void {
         ? (node.initializer as ts.Identifier)
         : node.name;
       const refName = refIdent.text;
-      if (/^[A-Z][A-Za-z0-9]+$/.test(refName)) {
+      if (
+        /^[A-Z][A-Za-z0-9]+$/.test(refName) &&
+        !/^[A-Z0-9_]+$/.test(refName) &&
+        !JS_BUILTIN_PASCAL_GLOBALS.has(refName) &&
+        !isInsideVueMacroCall(node)
+      ) {
         const imp = importTargetByLocal.get(refName);
         if (!imp || imp.specifier === '#components' || imp.specifier === '#build/components') {
           const pos = mapToOriginal(doc, rawContent, rawLineStarts, refIdent.getStart(sf), refIdent.getEnd());
@@ -544,6 +601,13 @@ export function extractAstUsageEdges(ctx: Tier1ExtractionContext): void {
             endOffset: pos.endOffset,
             payload: { client: callee, url, method: isMutation ? 'DYNAMIC' : 'GET', isDynamicMethod: isMutation },
           });
+        } else if (callee === 'usePage') {
+          const imp = importTargetByLocal.get(callee);
+          if (imp?.specifier.includes('@inertiajs/') || hasInertiaImport) {
+            emitStateEdge(node, 'inertia:$page.props', 'reads_state', imp?.targetFilePath, {
+              inertiaSharedProps: true,
+            });
+          }
         } else if (callee === 'useContext' || callee === 'inject') {
           const arg0 = node.arguments[0];
           const ctxName =
@@ -759,6 +823,7 @@ export function extractAstUsageEdges(ctx: Tier1ExtractionContext): void {
           }
         }
         const lowerMethodProp = methodProp.toLowerCase();
+        let handledAsHttpClient = false;
         if (HTTP_CLIENT_METHODS.has(lowerMethodProp)) {
           const receiverText = expr.expression.getText(sf);
           const receiverLeaf = ts.isIdentifier(expr.expression)
@@ -771,6 +836,7 @@ export function extractAstUsageEdges(ctx: Tier1ExtractionContext): void {
             /^(?:\$?axios|\$?http|api|apiClient|httpClient|ky|got|request)$/i.test(receiverLeaf) ||
             Boolean(imp && /(?:^|\/)(?:api|axios|http|client)(?:\.[a-z]+)?$/i.test(imp.specifier));
           if (isHttpClient && node.arguments.length > 0) {
+            handledAsHttpClient = true;
             const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
             let url: string;
             let isDynamic: boolean;
@@ -815,6 +881,175 @@ export function extractAstUsageEdges(ctx: Tier1ExtractionContext): void {
               startOffset: pos.startOffset,
               endOffset: pos.endOffset,
               payload: { client: receiverText, url, method, isDynamicMethod },
+            });
+          }
+        }
+        if (!handledAsHttpClient) {
+          const receiverLeaf = ts.isIdentifier(expr.expression)
+            ? expr.expression.text
+            : ts.isPropertyAccessExpression(expr.expression)
+              ? expr.expression.name.text
+              : '';
+          const imp = receiverLeaf ? importTargetByLocal.get(receiverLeaf) : undefined;
+          const isInertiaMethod =
+            lowerMethodProp === 'get' ||
+            lowerMethodProp === 'post' ||
+            lowerMethodProp === 'put' ||
+            lowerMethodProp === 'patch' ||
+            lowerMethodProp === 'delete' ||
+            lowerMethodProp === 'visit' ||
+            lowerMethodProp === 'replace' ||
+            lowerMethodProp === 'reload' ||
+            lowerMethodProp === 'submit';
+          const isInertiaFormCall =
+            inertiaFormVars.has(receiverLeaf) &&
+            (lowerMethodProp === 'get' ||
+              lowerMethodProp === 'post' ||
+              lowerMethodProp === 'put' ||
+              lowerMethodProp === 'patch' ||
+              lowerMethodProp === 'delete' ||
+              lowerMethodProp === 'submit');
+          const isInertiaRouterReceiver =
+            Boolean(imp?.specifier.includes('@inertiajs/')) ||
+            receiverLeaf === 'Inertia' ||
+            receiverLeaf === '$inertia' ||
+            (receiverLeaf === 'router' &&
+              (hasInertiaImport || lowerMethodProp === 'visit' || lowerMethodProp === 'reload' || lowerMethodProp === 'replace'));
+
+          if (isInertiaMethod && (isInertiaFormCall || isInertiaRouterReceiver)) {
+            const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
+            let url = '(current-route)';
+            let isDynamic = false;
+            let method = lowerMethodProp.toUpperCase();
+            let isDynamicMethod = false;
+            let optionsArg: ts.Expression | undefined;
+
+            if (lowerMethodProp === 'reload') {
+              method = 'RELOAD';
+              optionsArg = node.arguments[0];
+            } else if (lowerMethodProp === 'submit' && isInertiaFormCall) {
+              const mArg = node.arguments[0];
+              if (mArg && (ts.isStringLiteral(mArg) || ts.isNoSubstitutionTemplateLiteral(mArg))) {
+                method = mArg.text.toUpperCase();
+              } else {
+                method = 'DYNAMIC';
+                isDynamicMethod = true;
+              }
+              const extracted = extractUrlText(node.arguments[1], sf);
+              url = extracted.url;
+              isDynamic = extracted.isDynamic;
+              optionsArg = node.arguments[2];
+            } else if (lowerMethodProp === 'visit' || lowerMethodProp === 'replace') {
+              const extracted = extractUrlText(node.arguments[0], sf);
+              url = extracted.url;
+              isDynamic = extracted.isDynamic;
+              const mRes = extractMethodFromOptionsArg(node.arguments[1]);
+              method = mRes.method;
+              isDynamicMethod = mRes.isDynamicMethod;
+              optionsArg = node.arguments[1];
+            } else if (node.arguments.length > 0) {
+              const extracted = extractUrlText(node.arguments[0], sf);
+              url = extracted.url;
+              isDynamic = extracted.isDynamic;
+              optionsArg =
+                lowerMethodProp === 'delete'
+                  ? node.arguments[1]
+                  : (node.arguments[2] ?? node.arguments[1]);
+            }
+
+            // Capture Inertia partial reload `only: [...]` keys if present
+            let inertiaOnly: string[] | undefined;
+            if (optionsArg && ts.isObjectLiteralExpression(optionsArg)) {
+              for (const p of optionsArg.properties) {
+                if (
+                  ts.isPropertyAssignment(p) &&
+                  ts.isIdentifier(p.name) &&
+                  p.name.text === 'only' &&
+                  ts.isArrayLiteralExpression(p.initializer)
+                ) {
+                  const cols = p.initializer.elements
+                    .filter((el): el is ts.StringLiteral => ts.isStringLiteral(el))
+                    .map((el) => el.text);
+                  if (cols.length > 0) inertiaOnly = cols;
+                }
+              }
+            }
+
+            const clientName = isInertiaFormCall ? 'inertia:useForm' : 'inertia:router';
+            const displayUrl = inertiaOnly ? `${url} [only:${inertiaOnly.join(',')}]` : url;
+            edges.push({
+              sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
+              targetName: displayUrl,
+              edgeKind: 'outbound_http',
+              isDynamic: isDynamic || isDynamicMethod,
+              confidence: 'syntax',
+              lineNumber: pos.startLine,
+              startOffset: pos.startOffset,
+              endOffset: pos.endOffset,
+              payload: {
+                client: clientName,
+                url: displayUrl,
+                method,
+                isDynamicMethod,
+                ...(inertiaOnly ? { inertiaOnly } : {}),
+              },
+            });
+          }
+        }
+      }
+    }
+
+    // Track Inertia <Link :href="..." /> / <InertiaLink href="..." /> navigation boundaries
+    if (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) {
+      const tagText = ts.isIdentifier(node.tagName) ? node.tagName.text : '';
+      if (tagText === 'Link' || tagText === 'InertiaLink') {
+        let hrefExpr: ts.Expression | undefined;
+        let methodStr = 'GET';
+        let isDynamicMethod = false;
+
+        for (const attr of node.attributes.properties) {
+          if (!ts.isJsxAttribute(attr) || !ts.isIdentifier(attr.name)) continue;
+          const attrName = attr.name.text;
+          if (attrName === 'href' && attr.initializer) {
+            hrefExpr = ts.isJsxExpression(attr.initializer)
+              ? attr.initializer.expression
+              : attr.initializer;
+          } else if (attrName === 'method' && attr.initializer) {
+            if (ts.isStringLiteral(attr.initializer)) {
+              methodStr = attr.initializer.text.toUpperCase();
+            } else if (
+              ts.isJsxExpression(attr.initializer) &&
+              attr.initializer.expression &&
+              ts.isStringLiteral(attr.initializer.expression)
+            ) {
+              methodStr = attr.initializer.expression.text.toUpperCase();
+            } else {
+              methodStr = 'DYNAMIC';
+              isDynamicMethod = true;
+            }
+          }
+        }
+
+        if (hrefExpr) {
+          const { url, isDynamic } = extractUrlText(hrefExpr, sf);
+          const linkImp = importTargetByLocal.get(tagText);
+          const isInertiaLink =
+            tagText === 'InertiaLink' ||
+            Boolean(linkImp?.specifier.includes('@inertiajs/')) ||
+            hasInertiaImport ||
+            url.startsWith("route('");
+          if (isInertiaLink) {
+            const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
+            edges.push({
+              sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
+              targetName: url,
+              edgeKind: 'outbound_http',
+              isDynamic: isDynamic || isDynamicMethod,
+              confidence: 'syntax',
+              lineNumber: pos.startLine,
+              startOffset: pos.startOffset,
+              endOffset: pos.endOffset,
+              payload: { client: 'inertia:Link', url, method: methodStr, isDynamicMethod },
             });
           }
         }

@@ -1,5 +1,9 @@
 import { paginateItems, type QueryEnvelope, type VerificationTier } from '../contracts';
-import { findCandidatePackagesForTarget, summarizeByPackage } from './shared';
+import {
+  filterGeneratedDescriptors,
+  findCandidatePackagesForTarget,
+  summarizeByPackage,
+} from './shared';
 import type {
   GraphQueryContext,
   GraphQueryData,
@@ -214,8 +218,11 @@ export function executeReferencesQuery(
     }
   }
 
+  const excludeGenerated = request.excludeGenerated !== false;
+  const visibleDescriptors = filterGeneratedDescriptors(descriptors, excludeGenerated, diagnostics);
+
   const { page, pagination } = paginateItems(
-    descriptors,
+    visibleDescriptors,
     limit,
     request.cursor,
     workspaceRevision,
@@ -230,7 +237,7 @@ export function executeReferencesQuery(
       query: 'references',
       targetSummary: `${resolved.symbolName} (${resolved.symbolKind})`,
       items: page.map(buildFromDescriptor),
-      summaryByPackage: summarizeByPackage(descriptors),
+      summaryByPackage: summarizeByPackage(visibleDescriptors),
     },
     pagination,
     omissions,

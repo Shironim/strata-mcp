@@ -35,8 +35,10 @@ export interface GraphQueryRequest extends ServiceRuntimeOptions {
     packages?: string[];
     maxDepth?: number;
     internalOnly?: boolean;
+    excludePaths?: string[];
   };
   groupBy?: GraphGroupBy;
+  excludeGenerated?: boolean;
   limit?: number;
   cursor?: string;
 }
@@ -85,6 +87,7 @@ export interface ComponentTreeNodeItem {
   isPage: boolean;
   evidence?: ComponentTreeEdgeEvidence;
   children: ComponentTreeNodeItem[];
+  ancestors?: ComponentTreeNodeItem[];
 }
 
 export interface PackageGroupSummary {

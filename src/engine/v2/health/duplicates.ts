@@ -19,6 +19,7 @@ interface SymbolOccurrence {
   fileId: number;
   filePath: string;
   relPath: string;
+  symbolKind: string;
   startOffset: number;
   endOffset: number;
 }
@@ -99,6 +100,7 @@ export function computeDuplicateCandidates(
         fileId: row.file_id,
         filePath: row.file_path,
         relPath: row.rel_path,
+        symbolKind: row.symbol_kind,
         startOffset: row.start_offset,
         endOffset: row.end_offset,
       });
@@ -159,14 +161,33 @@ export function computeDuplicateCandidates(
      )`
   );
 
-  // Tier 1 shortlist: >= 2 shared (kind, name) symbols OR (1 shared symbol + >= 3 shared renders)
+  // Tier 1 shortlist: >= 2 shared symbols, OR 1 shared symbol + >= 3 shared renders,
+  // OR 1 substantial shared pure function/composable (>= 180 chars) verified by strict body similarity.
+  const hasSubstantialCallable = (pair: CandidatePair): boolean => {
+    for (const [occA, occB] of pair.sharedSymbols.values()) {
+      if (
+        (occA.symbolKind === 'function' || occA.symbolKind === 'composable' || occA.symbolKind === 'method') &&
+        occA.endOffset - occA.startOffset >= 180 &&
+        occB.endOffset - occB.startOffset >= 180
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const shortlist = [...pairMap.values()]
     .map((pair) => {
       const renderRow = sharedRenderStmt.get(pair.fileIds[0], pair.fileIds[1]) as { cnt: number } | null;
       const sharedRenderCount = renderRow?.cnt ?? 0;
       return { pair, sharedRenderCount };
     })
-    .filter(({ pair, sharedRenderCount }) => pair.sharedSymbols.size >= 2 || (pair.sharedSymbols.size >= 1 && sharedRenderCount >= 3))
+    .filter(
+      ({ pair, sharedRenderCount }) =>
+        pair.sharedSymbols.size >= 2 ||
+        (pair.sharedSymbols.size >= 1 && sharedRenderCount >= 3) ||
+        (pair.sharedSymbols.size === 1 && hasSubstantialCallable(pair))
+    )
     .sort(
       (a, b) =>
         b.pair.sharedSymbols.size - a.pair.sharedSymbols.size ||
@@ -195,12 +216,13 @@ export function computeDuplicateCandidates(
 
       const rawA = readCached(pair.files[0]);
       const rawB = readCached(pair.files[1]);
+      const simThreshold = sharedSymbols.length === 1 && sharedRenderCount < 3 ? 0.8 : 0.65;
       if (rawA && rawB) {
         for (const symName of sharedSymbols) {
           const [occA, occB] = pair.sharedSymbols.get(symName)!;
           const sliceA = rawA.slice(occA.startOffset, occA.endOffset);
           const sliceB = rawB.slice(occB.startOffset, occB.endOffset);
-          if (computeCodeSimilarity(sliceA, sliceB) >= 0.65) {
+          if (computeCodeSimilarity(sliceA, sliceB) >= simThreshold) {
             verifiedSimilarSymbols.push(symName);
           }
         }

@@ -684,30 +684,56 @@ async function cleanupLegacyManagedFile(filePath: string, marker: string): Promi
   } catch {}
 }
 
+const LEGACY_MANAGED_RULE_MARKERS = [
+  'managed-marker: strata-rule-',
+  '# RULE: Strata-MCP Frontend Structural Intelligence Engine',
+  '# RULE: Strata-MCP TypeScript / JavaScript Structural Intelligence Engine',
+  '# RULE: strata-mcp Workspace Reference',
+];
+
+const LEGACY_MANAGED_SKILL_MARKERS = [
+  'managed-marker: strata-skill-',
+  '# use-strata — Static and Semantic Code Analysis',
+  '# use-strata — TypeScript / JavaScript AST Navigation',
+];
+
+const LEGACY_MANAGED_COMMAND_MARKERS = [
+  'managed-marker: strata-command-',
+  'Use `strata-mcp` v2 tools for structural frontend intelligence',
+  'Use `strata-mcp` tools (`map_workspace`, `inspect_file`,',
+];
+
 /**
- * Writes a dedicated artifact file (overwrites only if force is true).
+ * Writes or auto-upgrades a Strata-managed markdown artifact (rules, skills, commands).
+ * Auto-migrates existing Strata-managed files (via managed-marker or known v1 headers) without
+ * requiring --force, while preserving custom user-authored files untouched unless --force is set.
  */
-async function writeDedicatedArtifact(
+async function writeManagedMarkdownArtifact(
   filePath: string,
   content: string,
-  force: boolean = false,
-  mode?: number
+  legacyMarkers: readonly string[],
+  force: boolean = false
 ): Promise<ConfigAction> {
   const dir = dirname(filePath);
   if (!existsSync(dir)) {
     await fs.mkdir(dir, { recursive: true });
   }
 
-  if (existsSync(filePath) && !force) {
-    return 'skipped';
+  if (existsSync(filePath)) {
+    const existing = await fs.readFile(filePath, 'utf8');
+    if (existing === content) {
+      return 'skipped';
+    }
+    const isManaged = legacyMarkers.some((marker) => existing.includes(marker));
+    if (!isManaged && !force) {
+      return 'skipped';
+    }
+    await fs.writeFile(filePath, content, 'utf8');
+    return 'updated';
   }
 
-  const isExisting = existsSync(filePath);
-  await fs.writeFile(filePath, content, mode ? { encoding: 'utf8', mode } : 'utf8');
-  if (mode) {
-    await fs.chmod(filePath, mode);
-  }
-  return isExisting ? 'updated' : 'created';
+  await fs.writeFile(filePath, content, 'utf8');
+  return 'created';
 }
 
 export interface SetupHarnessArtifactOptions {
@@ -780,7 +806,12 @@ export async function setupHarnessArtifacts(
     if (sharedAgentsSkillHandledThisRun) return;
     sharedAgentsSkillHandledThisRun = true;
     await cleanupLegacy(join(projectRoot, '.agents', 'skills', 'strata-inspect'));
-    const sAction = await writeDedicatedArtifact(sharedSkillPath, skillTemplate, force);
+    const sAction = await writeManagedMarkdownArtifact(
+      sharedSkillPath,
+      skillTemplate,
+      LEGACY_MANAGED_SKILL_MARKERS,
+      force
+    );
     record(harnessLabel, '.agents/skills/use-strata/SKILL.md', sAction);
   };
 
@@ -792,7 +823,12 @@ export async function setupHarnessArtifacts(
         ? STRATA_RULE_REFERENCE_FROM_GEMINI
         : ruleTemplate;
 
-    const rAction = await writeDedicatedArtifact(join(projectRoot, '.agents', 'rules', 'strata-frontend.md'), agentsRuleContent, force);
+    const rAction = await writeManagedMarkdownArtifact(
+      join(projectRoot, '.agents', 'rules', 'strata-frontend.md'),
+      agentsRuleContent,
+      LEGACY_MANAGED_RULE_MARKERS,
+      force
+    );
     record('Google Antigravity', '.agents/rules/strata-frontend.md', rAction);
 
     // Avoid duplicating rules into GEMINI.md when AGENTS.md + .agents/rules/ already cover workspace guidance;
@@ -818,11 +854,21 @@ export async function setupHarnessArtifacts(
     record('Claude Code', 'CLAUDE.md', rAction);
 
     await cleanupLegacy(join(projectRoot, '.claude', 'skills', 'strata-inspect'));
-    const skillAction = await writeDedicatedArtifact(join(projectRoot, '.claude', 'skills', 'use-strata', 'SKILL.md'), skillTemplate, force);
+    const skillAction = await writeManagedMarkdownArtifact(
+      join(projectRoot, '.claude', 'skills', 'use-strata', 'SKILL.md'),
+      skillTemplate,
+      LEGACY_MANAGED_SKILL_MARKERS,
+      force
+    );
     record('Claude Code', '.claude/skills/use-strata/SKILL.md', skillAction);
 
     await cleanupLegacy(join(projectRoot, '.claude', 'commands', 'strata-inspect.md'));
-    const cAction = await writeDedicatedArtifact(join(projectRoot, '.claude', 'commands', 'use-strata.md'), claudeCommandTemplate, force);
+    const cAction = await writeManagedMarkdownArtifact(
+      join(projectRoot, '.claude', 'commands', 'use-strata.md'),
+      claudeCommandTemplate,
+      LEGACY_MANAGED_COMMAND_MARKERS,
+      force
+    );
     record('Claude Code', '.claude/commands/use-strata.md', cAction);
 
     const hAction = await writeManagedHookScript(join(projectRoot, '.claude', 'hooks', 'strata-post-write.sh'), force);
@@ -843,7 +889,12 @@ export async function setupHarnessArtifacts(
     await ensureAgentsGuidance('Codex');
 
     await cleanupLegacy(join(projectRoot, '.codex', 'skills', 'strata-inspect'));
-    const sAction = await writeDedicatedArtifact(join(projectRoot, '.codex', 'skills', 'use-strata', 'SKILL.md'), skillTemplate, force);
+    const sAction = await writeManagedMarkdownArtifact(
+      join(projectRoot, '.codex', 'skills', 'use-strata', 'SKILL.md'),
+      skillTemplate,
+      LEGACY_MANAGED_SKILL_MARKERS,
+      force
+    );
     record('Codex', '.codex/skills/use-strata/SKILL.md', sAction);
 
     const hAction = await writeManagedHookScript(join(projectRoot, '.codex', 'hooks', 'strata-post-write.sh'), force);
@@ -855,7 +906,12 @@ export async function setupHarnessArtifacts(
     await ensureAgentsGuidance('OpenCode');
 
     await cleanupLegacy(join(projectRoot, 'opencode', 'skills', 'strata-inspect'));
-    const sAction = await writeDedicatedArtifact(join(projectRoot, 'opencode', 'skills', 'use-strata', 'SKILL.md'), skillTemplate, force);
+    const sAction = await writeManagedMarkdownArtifact(
+      join(projectRoot, 'opencode', 'skills', 'use-strata', 'SKILL.md'),
+      skillTemplate,
+      LEGACY_MANAGED_SKILL_MARKERS,
+      force
+    );
     record('OpenCode', 'opencode/skills/use-strata/SKILL.md', sAction);
 
     await cleanupLegacyManagedFile(join(projectRoot, 'opencode', 'hooks', 'strata-post-write.sh'), 'Strata-MCP Post-Write');

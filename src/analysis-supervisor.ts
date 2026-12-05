@@ -3,7 +3,6 @@ import { defaultWarmDbPool, defaultSemanticPool, defaultSyncCoordinator } from '
 import {
   getLastKnownProjectRoot,
   runWithRequestProjectRoot,
-  setLastKnownProjectRoot,
 } from './engine/path-resolver';
 import type { ToolCallResponse } from './tools/types';
 import { withAnalysisContext, type ProgressReporter } from './engine/analysis-context';
@@ -190,7 +189,6 @@ export class AnalysisSupervisor {
     try {
       const response = await runWithRequestProjectRoot(effectiveRoot, () =>
         withAnalysisContext(async (): Promise<AnalysisResponse> => {
-          if (job.rootHint) setLastKnownProjectRoot(job.rootHint);
           const tool = findTool(job.name);
           if (!tool) throw new Error(`UNKNOWN_TOOL: ${job.name}`);
 

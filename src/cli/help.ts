@@ -65,7 +65,9 @@ Orient in a frontend workspace or monorepo without reading file bodies.
 Options:
   --view <view>              overview | packages | routes | files | flows | health (default: overview)
   --package <key>            Filter to one monorepo package
-  --prefix <path>            Filter relative directory prefix (view=files)
+  --prefix <path>            Filter relative directory prefix (view=files | view=health)
+  --sort-by <key>            path | lines | template_lines | fan_out (view=files)
+  --categories <csv>         Filter health categories (e.g. unusedComponents,extractionCandidates,duplicateCandidates)
   --limit <n>                Page size (default: 100)
   --cursor <token>           Pagination cursor
   --json                     Output structured JSON
@@ -101,6 +103,7 @@ Options:
   --direction <up|down|both> Traversal direction (default: up)
   --package <csv>            Restrict scope to package key(s)
   --depth <n>                Max traversal depth (default: 4)
+  --no-exclude-generated     Include generated dirs (.nuxt, .next, dist, build)
   --limit <n>                Page size (default: 30)
   --cursor <token>           Pagination cursor
   -p, --path <dir>           Workspace root (default: .)

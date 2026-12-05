@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -32,11 +32,14 @@ import { defaultSyncCoordinator, resolveMonorepoScope } from './engine/v2';
 import { enforceResponseLimit } from './engine/context-budget';
 import {
   canonicalizePath,
-  getLastKnownProjectRoot,
+  findMonorepoRoot,
+  findProjectRoot,
   isBroadOrHomeDirectory,
   runWithRequestProjectRoot,
-  setLastKnownProjectRoot,
 } from './engine/path-resolver';
+import { parseSourceRef } from './engine/v2/source-ref';
+import { WorkspaceRootRequiredError } from './engine/v2';
+import { formatToolError } from './tools/v2/formatter';
 
 export { TOOLS, findTool } from './tools';
 
@@ -86,6 +89,30 @@ export function createMcpServer(): Server {
   let clientRoots: string[] = [];
   let rootsLoadedOnce = false;
   let rootsSyncInFlight: Promise<string[]> | undefined;
+  let connectionRoot: string | undefined;
+
+  const isPathInsideRoot = (candidatePath: string, rootDir: string): boolean => {
+    const absPath = canonicalizePath(candidatePath);
+    const absRoot = canonicalizePath(rootDir);
+    return absPath === absRoot || absPath.startsWith(`${absRoot}/`) || absPath.startsWith(`${absRoot}\\`);
+  };
+
+  const extractTargetPathHint = (args: Record<string, unknown>): string | undefined => {
+    if (typeof args.path === 'string' && args.path.trim()) return args.path.trim();
+    const target = args.target;
+    if (target && typeof target === 'object' && typeof (target as { file?: unknown }).file === 'string') {
+      const f = ((target as { file: string }).file).trim();
+      if (f) return f;
+    }
+    if (typeof args.source_ref === 'string' && args.source_ref.trim()) {
+      try {
+        return parseSourceRef(args.source_ref).filePath;
+      } catch {
+        // Ignore malformed source_ref here; service layer will validate and return structured error
+      }
+    }
+    return undefined;
+  };
 
   const parseFileRootUris = (roots: Array<{ uri: string }>): string[] => {
     const parsed: string[] = [];
@@ -121,10 +148,7 @@ export function createMcpServer(): Server {
         }
         return clientRoots;
       })
-      .catch(() => {
-        rootsLoadedOnce = true;
-        return clientRoots;
-      })
+      .catch(() => clientRoots)
       .finally(() => {
         rootsSyncInFlight = undefined;
       });
@@ -159,17 +183,17 @@ export function createMcpServer(): Server {
   );
   server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
     const roots = await ensureClientRoots();
-    const rootHint = roots[0] ?? getLastKnownProjectRoot();
+    const rootHint = roots.length === 1 ? roots[0] : (roots.length === 0 ? connectionRoot : undefined);
     return await runWithRequestProjectRoot(rootHint, () =>
-      readStrataResource(request.params.uri, rootHint)
+      readStrataResource(request.params.uri, rootHint, { allowGlobalFallback: false })
     );
   });
   server.setRequestHandler(ListPromptsRequestSchema, async () => listStrataPrompts());
   server.setRequestHandler(GetPromptRequestSchema, async (request) => {
     const roots = await ensureClientRoots();
-    const rootHint = roots[0] ?? getLastKnownProjectRoot();
+    const rootHint = roots.length === 1 ? roots[0] : (roots.length === 0 ? connectionRoot : undefined);
     return await runWithRequestProjectRoot(rootHint, () =>
-      getStrataPrompt(request.params.name, request.params.arguments, rootHint)
+      getStrataPrompt(request.params.name, request.params.arguments, rootHint, { allowGlobalFallback: false })
     );
   });
 
@@ -214,15 +238,58 @@ export function createMcpServer(): Server {
     const roots = await ensureClientRoots();
     const explicitRoot =
       typeof args.root === 'string' && args.root.trim() ? args.root.trim() : undefined;
-    const requestRootHint =
-      explicitRoot ??
-      (sessionId ? sessionRoots.get(sessionId) : undefined) ??
-      roots[0] ??
-      getLastKnownProjectRoot();
+    const pathHint = extractTargetPathHint(args);
+
+    let requestRootHint: string | undefined = explicitRoot;
+    let ambiguousMultiRootError: WorkspaceRootRequiredError | undefined;
+
+    if (!requestRootHint && pathHint && isAbsolute(pathHint)) {
+      const absPathHint = canonicalizePath(pathHint);
+      const matchingClientRoot = roots.find((r) => isPathInsideRoot(absPathHint, r));
+      if (matchingClientRoot) {
+        requestRootHint = matchingClientRoot;
+      } else if (connectionRoot && isPathInsideRoot(absPathHint, connectionRoot)) {
+        requestRootHint = connectionRoot;
+      } else if (existsSync(absPathHint)) {
+        const discovered = findMonorepoRoot(absPathHint) ?? findProjectRoot(absPathHint);
+        if (discovered && !isBroadOrHomeDirectory(discovered)) {
+          requestRootHint = discovered;
+        }
+      }
+    }
+
+    if (!requestRootHint && sessionId && sessionRoots.has(sessionId)) {
+      requestRootHint = sessionRoots.get(sessionId);
+    }
+
+    if (!requestRootHint) {
+      if (roots.length === 1) {
+        requestRootHint = roots[0];
+      } else if (roots.length > 1) {
+        if (pathHint && !isAbsolute(pathHint)) {
+          const matchingRoots = roots.filter((r) => existsSync(resolve(r, pathHint)));
+          if (matchingRoots.length === 1) {
+            requestRootHint = matchingRoots[0];
+          }
+        }
+        if (!requestRootHint) {
+          ambiguousMultiRootError = new WorkspaceRootRequiredError(
+            `Multiple MCP workspace roots are active (${roots.join(', ')}) and no "root" argument was provided. Pass { root: "<active-workspace-root>" }.`
+          );
+        }
+      } else {
+        requestRootHint = connectionRoot;
+      }
+    }
+
+    if (ambiguousMultiRootError) {
+      const errorResp = formatToolError(ambiguousMultiRootError);
+      return enforceResponseLimit(errorResp, resolveEffectiveToolMaxBytes(name, args));
+    }
 
     if (!tool) {
       const errorMsg = `Unknown tool name: ${name}. Available tools: ${TOOLS.map((t) => t.name).join(', ')}.`;
-      const fallbackRoot = explicitRoot ?? getLastKnownProjectRoot() ?? process.cwd();
+      const fallbackRoot = explicitRoot ?? requestRootHint ?? process.cwd();
       const publicResponse = enforceResponseLimit(
         { isError: true, content: [{ type: 'text', text: errorMsg }] },
         args.max_bytes as number | undefined
@@ -278,15 +345,14 @@ export function createMcpServer(): Server {
             const normalizedRoot = resolveMonorepoScope(rawResolvedRoot).workspaceRoot;
             if (sessionId) {
               rememberSessionRoot(sessionId, normalizedRoot);
-            } else {
-              const currentGlobal = getLastKnownProjectRoot();
+            } else if (roots.length === 0 && (explicitRoot || !connectionRoot)) {
               const isSubdirOfCurrent =
-                Boolean(currentGlobal) &&
-                normalizedRoot !== currentGlobal &&
-                (normalizedRoot.startsWith(`${currentGlobal}/`) ||
-                  normalizedRoot.startsWith(`${currentGlobal}\\`));
+                Boolean(connectionRoot) &&
+                normalizedRoot !== connectionRoot &&
+                (normalizedRoot.startsWith(`${connectionRoot}/`) ||
+                  normalizedRoot.startsWith(`${connectionRoot}\\`));
               if (!isSubdirOfCurrent) {
-                setLastKnownProjectRoot(normalizedRoot);
+                connectionRoot = normalizedRoot;
               }
             }
             if (existsSync(join(normalizedRoot, '.strata', 'graph.db'))) {

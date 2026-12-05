@@ -1,6 +1,10 @@
 import { paginateItems, type QueryEnvelope, type VerificationTier } from '../contracts';
 import { formatSourceRef, shortHash, shortHashFromFull } from '../source-ref';
-import { findCandidatePackagesForTarget, summarizeByPackage } from './shared';
+import {
+  filterGeneratedDescriptors,
+  findCandidatePackagesForTarget,
+  summarizeByPackage,
+} from './shared';
 import type {
   GraphQueryContext,
   GraphQueryData,
@@ -198,8 +202,11 @@ export function executeImpactQuery(
     }
   }
 
+  const excludeGenerated = request.excludeGenerated !== false;
+  const visibleDescriptors = filterGeneratedDescriptors(impactDescriptors, excludeGenerated, diagnostics);
+
   const { page, pagination } = paginateItems(
-    impactDescriptors,
+    visibleDescriptors,
     limit,
     request.cursor,
     workspaceRevision,
@@ -214,7 +221,7 @@ export function executeImpactQuery(
       query: 'impact',
       targetSummary: member ? `${resolved.symbolName}#${member}` : resolved.symbolName,
       items: page.map(buildFromDescriptor),
-      summaryByPackage: summarizeByPackage(impactDescriptors),
+      summaryByPackage: summarizeByPackage(visibleDescriptors),
     },
     pagination,
     omissions,

@@ -85,11 +85,14 @@ export async function main(argv: string[] = process.argv.slice(2)) {
 
       case 'map': {
         const root = resolve(parseStringFlag(flags.path ?? flags.p) ?? positional[1] ?? process.cwd());
+        const categories = parseStringList(flags.categories);
         const res = await mapWorkspaceTool.handler({
           root,
           view: parseStringFlag(flags.view) ?? 'overview',
           package: parseStringFlag(flags.package),
           path_prefix: parseStringFlag(flags.prefix),
+          sort_by: parseStringFlag(flags['sort-by']),
+          ...(categories?.length ? { categories } : {}),
           limit: parseSafePositiveInt(flags.limit),
           cursor: parseStringFlag(flags.cursor),
           format: isJson ? 'json' : 'text',
@@ -129,6 +132,7 @@ export async function main(argv: string[] = process.argv.slice(2)) {
         const file = parseStringFlag(flags.file) ?? positional[2];
         const packages = parseStringList(flags.package);
         const maxDepth = parseSafePositiveInt(flags.depth ?? flags['max-depth']);
+        const excludeGenerated = flags['exclude-generated'] === false ? false : undefined;
         const res = await queryGraphTool.handler({
           root,
           query,
@@ -139,6 +143,7 @@ export async function main(argv: string[] = process.argv.slice(2)) {
             ...(parseStringFlag(flags.member) ? { member: parseStringFlag(flags.member) } : {}),
           },
           direction: parseStringFlag(flags.direction),
+          ...(excludeGenerated !== undefined ? { exclude_generated: excludeGenerated } : {}),
           ...(packages?.length || maxDepth
             ? {
                 scope: {

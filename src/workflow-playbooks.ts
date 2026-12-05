@@ -38,7 +38,7 @@ export const WORKFLOW_PLAYBOOKS: readonly WorkflowPlaybook[] = [
       `Open the Strata Explorer MCP App for \`${workspaceRoot}\` and summarize the workspace:`,
     steps: ({ workspaceRoot }) => [
       `1. Call \`map_workspace\` with \`{ root: "${workspaceRoot}", view: "overview" }\` to open **Strata Explorer** (\`ui://strata/explorer.html\`) and load package topology, frameworks, and totals.`,
-      `2. Call \`map_workspace\` with \`{ root: "${workspaceRoot}", view: "health" }\` (or read \`strata://apps\`) to check the verification tier, unused component candidates, and any diagnostics.`,
+      `2. Call \`map_workspace\` with \`{ root: "${workspaceRoot}", view: "health" }\` (optionally narrow with \`categories\` or \`package\`) or read \`strata://apps\` to check the verification tier, health summary, and any diagnostics.`,
       '3. Summarize what you found and list next steps you can take inside **Strata Explorer**:',
       '   - **Overview & Health tab**: Review package totals and any unused component candidates; select candidates and click **Ask AI** / **Attach Context** for cleanup triage, or click **Tree** to check consumers.',
       '   - **Routes tab**: Filter page and API routes by URL or file path, select routes for AI analysis, or click **Open** to jump to source.',
@@ -61,7 +61,7 @@ export const WORKFLOW_PLAYBOOKS: readonly WorkflowPlaybook[] = [
     intro: ({ target }) => `Map the architecture of ${target ? `package '${target}'` : 'this workspace'}:`,
     steps: ({ target, workspaceRoot }) => [
       `1. Call \`map_workspace\` with \`{ root: "${workspaceRoot}", view: "overview"${target ? `, package: "${target}"` : ''} }\` to list packages, frameworks, and totals.`,
-      `2. Call \`map_workspace\` with \`{ root: "${workspaceRoot}", view: "routes"${target ? `, package: "${target}"` : ''} }\` to locate page, layout, and API entrypoints.`,
+      `2. Call \`map_workspace\` with \`{ root: "${workspaceRoot}", view: "routes"${target ? `, package: "${target}"` : ''} }\` and \`view: "flows"\` to locate page/layout/API entrypoints and outbound HTTP or Inertia/Ziggy navigation boundaries.`,
       `3. Call \`inspect_file\` on key entrypoints to review symbol outlines, props/slots contracts, and outbound HTTP boundaries without reading file bodies.`,
     ],
   },

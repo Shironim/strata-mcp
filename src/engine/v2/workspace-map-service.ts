@@ -56,6 +56,15 @@ import {
 
 export type WorkspaceMapView = 'overview' | 'packages' | 'routes' | 'files' | 'flows' | 'health';
 export type WorkspaceMapSortBy = 'path' | 'lines' | 'templateLines' | 'fanOut';
+export type HealthCategory =
+  | 'unusedComponents'
+  | 'orphanFiles'
+  | 'couplingHotspots'
+  | 'circularDependencies'
+  | 'stateCouplingHotspots'
+  | 'extractionCandidates'
+  | 'duplicateCandidates'
+  | 'templateClones';
 
 export interface MapWorkspaceRequest extends ServiceRuntimeOptions {
   workspaceRoot: string;
@@ -64,6 +73,7 @@ export interface MapWorkspaceRequest extends ServiceRuntimeOptions {
   pathPrefix?: string;
   sortBy?: WorkspaceMapSortBy;
   excludeGlob?: string | string[];
+  categories?: HealthCategory[];
   forceSync?: boolean;
   snapshot?: HealthSnapshotAction;
   snapshotLabel?: string;
@@ -120,6 +130,18 @@ export interface WorkspaceFlowItem {
   backendTargetHint?: BoundaryBackendTargetHint;
 }
 
+export interface HealthPackageSummaryItem {
+  packageKey: string;
+  unused: number;
+  orphans: number;
+  hotspots: number;
+  cycles: number;
+  stateCoupling: number;
+  extraction: number;
+  duplicates: number;
+  templateClones: number;
+}
+
 export interface WorkspaceMapData {
   view: WorkspaceMapView;
   packages?: PackageSummaryItem[];
@@ -127,6 +149,7 @@ export interface WorkspaceMapData {
   files?: FileInventoryItem[];
   flows?: WorkspaceFlowItem[];
   health?: {
+    packageSummary?: HealthPackageSummaryItem[];
     unusedComponents: HealthCandidateItem[];
     unusedExports: HealthCandidateItem[];
     orphanFiles?: OrphanFileItem[];
@@ -158,6 +181,16 @@ const VALID_VIEWS = new Set<WorkspaceMapView>([
 ]);
 const VALID_SORT_BY = new Set<WorkspaceMapSortBy>(['path', 'lines', 'templateLines', 'fanOut']);
 const VALID_SNAPSHOT_ACTIONS = new Set<HealthSnapshotAction>(['save', 'diff', 'clear']);
+const VALID_HEALTH_CATEGORIES = new Set<HealthCategory>([
+  'unusedComponents',
+  'orphanFiles',
+  'couplingHotspots',
+  'circularDependencies',
+  'stateCouplingHotspots',
+  'extractionCandidates',
+  'duplicateCandidates',
+  'templateClones',
+]);
 
 function globToRegExp(pattern: string): RegExp {
   const norm = pattern.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
@@ -248,6 +281,15 @@ export async function mapWorkspace(
     throw new ValidationError(
       `Invalid snapshot action "${String(request.snapshot)}". Expected one of: save, diff, clear.`
     );
+  }
+  if (request.categories !== undefined) {
+    for (const cat of request.categories) {
+      if (!VALID_HEALTH_CATEGORIES.has(cat)) {
+        throw new ValidationError(
+          `Invalid health category "${String(cat)}". Expected one of: ${[...VALID_HEALTH_CATEGORIES].join(', ')}.`
+        );
+      }
+    }
   }
 
   const excludeMatcher = buildExcludeMatcher(request.excludeGlob);
@@ -600,50 +642,69 @@ export async function mapWorkspace(
   }
 
   // view === 'health': candidate unused non-page/non-layout components
-  const unusedCompRows = db
-    .query(
-      `SELECT
-         p.package_key,
-         s.symbol_uid,
-         s.name,
-         s.kind,
-         f.path AS file_path,
-         f.rel_path,
-         s.start_line
-       FROM symbols s
-       JOIN files f ON f.id = s.file_id
-       JOIN packages p ON p.id = s.package_id
-       WHERE s.kind = 'component'
-         AND f.is_page = 0
-         AND f.is_layout = 0
-         AND NOT EXISTS (SELECT 1 FROM routes r WHERE r.file_id = f.id)
-         AND (? IS NULL OR p.package_key = ?)
-         AND NOT EXISTS (
-           SELECT 1 FROM symbol_edges e
-           WHERE e.target_file_id = f.id
-             AND e.source_file_id != f.id
-             AND e.edge_kind IN ('imports', 'reexports', 'renders')
-         )
-         AND NOT EXISTS (
-           SELECT 1 FROM symbol_edges e
-           WHERE e.target_name = s.name
-             AND e.source_file_id != f.id
-             AND e.edge_kind IN ('imports', 'reexports', 'renders')
-         )
-       ORDER BY p.package_key ASC, f.rel_path ASC`
-    )
-    .all(effectivePackageKey ?? null, effectivePackageKey ?? null) as Array<{
-    package_key: string;
-    symbol_uid: string;
-    name: string;
-    kind: string;
-    file_path: string;
-    rel_path: string;
-    start_line: number;
-  }>;
+  const selectedCats =
+    request.categories && request.categories.length > 0
+      ? new Set<HealthCategory>(request.categories)
+      : null;
+  const wantsCat = (cat: HealthCategory): boolean => !selectedCats || selectedCats.has(cat);
+
+  const healthPrefix = request.pathPrefix
+    ? request.pathPrefix.replace(/\\/g, '/').replace(/^\/+/, '')
+    : null;
+  const healthExcludeMatcher = healthPrefix
+    ? (relPath: string): boolean => {
+        const norm = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!norm.startsWith(healthPrefix)) return true;
+        return Boolean(excludeMatcher && excludeMatcher(relPath));
+      }
+    : excludeMatcher;
+
+  const unusedCompRows = wantsCat('unusedComponents')
+    ? (db
+        .query(
+          `SELECT
+             p.package_key,
+             s.symbol_uid,
+             s.name,
+             s.kind,
+             f.path AS file_path,
+             f.rel_path,
+             s.start_line
+           FROM symbols s
+           JOIN files f ON f.id = s.file_id
+           JOIN packages p ON p.id = s.package_id
+           WHERE s.kind = 'component'
+             AND f.is_page = 0
+             AND f.is_layout = 0
+             AND NOT EXISTS (SELECT 1 FROM routes r WHERE r.file_id = f.id)
+             AND (? IS NULL OR p.package_key = ?)
+             AND NOT EXISTS (
+               SELECT 1 FROM symbol_edges e
+               WHERE e.target_file_id = f.id
+                 AND e.source_file_id != f.id
+                 AND e.edge_kind IN ('imports', 'reexports', 'renders')
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM symbol_edges e
+               WHERE e.target_name = s.name
+                 AND e.source_file_id != f.id
+                 AND e.edge_kind IN ('imports', 'reexports', 'renders')
+             )
+           ORDER BY p.package_key ASC, f.rel_path ASC`
+        )
+        .all(effectivePackageKey ?? null, effectivePackageKey ?? null) as Array<{
+        package_key: string;
+        symbol_uid: string;
+        name: string;
+        kind: string;
+        file_path: string;
+        rel_path: string;
+        start_line: number;
+      }>)
+    : [];
 
   const unusedComponents: HealthCandidateItem[] = unusedCompRows
-    .filter((r) => !isFrameworkRootEntry(r.rel_path) && !(excludeMatcher && excludeMatcher(r.rel_path)))
+    .filter((r) => !isFrameworkRootEntry(r.rel_path) && !(healthExcludeMatcher && healthExcludeMatcher(r.rel_path)))
     .map((r) => ({
       packageKey: r.package_key,
       symbolId: r.symbol_uid,
@@ -668,24 +729,70 @@ export async function mapWorkspace(
     request.sortBy === 'lines' || request.sortBy === 'templateLines' || request.sortBy === 'fanOut'
       ? request.sortBy
       : 'score';
-  const orphanFiles = computeOrphanFiles(db, effectivePackageKey, { excludeMatcher });
-  const couplingHotspots = computeCouplingHotspots(db, effectivePackageKey, { excludeMatcher });
-  const circularDependencies = computeCircularDependencies(db, effectivePackageKey, {
-    excludeMatcher,
-  });
-  const stateCouplingHotspots = computeStateCouplingHotspots(db, effectivePackageKey, {
-    excludeMatcher,
-  });
-  const extractionCandidates = computeExtractionCandidates(db, effectivePackageKey, {
-    excludeMatcher,
-    sortBy: extractionSortBy,
-  });
-  const duplicateCandidates = computeDuplicateCandidates(db, effectivePackageKey, {
-    excludeMatcher,
-  });
-  const templateClones = computeTemplateCloneClusters(db, effectivePackageKey, {
-    excludeMatcher,
-  });
+  const orphanFiles = wantsCat('orphanFiles')
+    ? computeOrphanFiles(db, effectivePackageKey, { excludeMatcher: healthExcludeMatcher })
+    : [];
+  const couplingHotspots = wantsCat('couplingHotspots')
+    ? computeCouplingHotspots(db, effectivePackageKey, { excludeMatcher: healthExcludeMatcher })
+    : [];
+  const circularDependencies = wantsCat('circularDependencies')
+    ? computeCircularDependencies(db, effectivePackageKey, {
+        excludeMatcher: healthExcludeMatcher,
+      })
+    : [];
+  const stateCouplingHotspots = wantsCat('stateCouplingHotspots')
+    ? computeStateCouplingHotspots(db, effectivePackageKey, {
+        excludeMatcher: healthExcludeMatcher,
+      })
+    : [];
+  const extractionCandidates = wantsCat('extractionCandidates')
+    ? computeExtractionCandidates(db, effectivePackageKey, {
+        excludeMatcher: healthExcludeMatcher,
+        sortBy: extractionSortBy,
+      })
+    : [];
+  const duplicateCandidates = wantsCat('duplicateCandidates')
+    ? computeDuplicateCandidates(db, effectivePackageKey, {
+        excludeMatcher: healthExcludeMatcher,
+      })
+    : [];
+  const templateClones = wantsCat('templateClones')
+    ? computeTemplateCloneClusters(db, effectivePackageKey, {
+        excludeMatcher: healthExcludeMatcher,
+      })
+    : [];
+
+  const pkgSummaryMap = new Map<string, HealthPackageSummaryItem>();
+  const ensurePkgSummary = (pkgKey: string): HealthPackageSummaryItem => {
+    let item = pkgSummaryMap.get(pkgKey);
+    if (!item) {
+      item = {
+        packageKey: pkgKey,
+        unused: 0,
+        orphans: 0,
+        hotspots: 0,
+        cycles: 0,
+        stateCoupling: 0,
+        extraction: 0,
+        duplicates: 0,
+        templateClones: 0,
+      };
+      pkgSummaryMap.set(pkgKey, item);
+    }
+    return item;
+  };
+  for (const u of unusedComponents) ensurePkgSummary(u.packageKey).unused++;
+  for (const o of orphanFiles) ensurePkgSummary(o.packageKey).orphans++;
+  for (const h of couplingHotspots) ensurePkgSummary(h.packageKey).hotspots++;
+  for (const c of circularDependencies) ensurePkgSummary(c.packageKey).cycles++;
+  for (const s of stateCouplingHotspots) ensurePkgSummary(s.packageKey).stateCoupling++;
+  for (const e of extractionCandidates) ensurePkgSummary(e.packageKey).extraction++;
+  for (const d of duplicateCandidates) ensurePkgSummary(d.packageKey).duplicates++;
+  for (const t of templateClones) ensurePkgSummary(t.packageKey).templateClones++;
+  const packageSummary =
+    pkgSummaryMap.size > 1
+      ? [...pkgSummaryMap.values()].sort((a, b) => a.packageKey.localeCompare(b.packageKey))
+      : undefined;
 
   const snapshotLabel = request.snapshotLabel?.trim() || 'baseline';
   let snapshotSaved: { label: string; capturedAt: string } | undefined;
@@ -769,6 +876,7 @@ export async function mapWorkspace(
     data: {
       view,
       health: {
+        ...(packageSummary ? { packageSummary } : {}),
         unusedComponents: pagedUnused,
         unusedExports: [],
         orphanFiles,

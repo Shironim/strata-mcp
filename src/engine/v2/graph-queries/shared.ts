@@ -28,6 +28,38 @@ export const VALID_QUERIES = new Set<GraphQueryKind>([
   'impact',
 ]);
 
+const GENERATED_FRAMEWORK_PATH_RE = /(?:^|[\\/])(?:\.nuxt|\.next|\.output|\.svelte-kit|dist)(?:[\\/]|$)/i;
+
+export function isGeneratedFrameworkPath(filePath: string): boolean {
+  return GENERATED_FRAMEWORK_PATH_RE.test(filePath);
+}
+
+export function filterGeneratedDescriptors(
+  descriptors: RawLocationDescriptor[],
+  excludeGenerated: boolean,
+  diagnostics: Array<{ code: string; message: string }>
+): RawLocationDescriptor[] {
+  if (!excludeGenerated || descriptors.length === 0) {
+    return descriptors;
+  }
+  const filtered: RawLocationDescriptor[] = [];
+  let omitted = 0;
+  for (const d of descriptors) {
+    if (isGeneratedFrameworkPath(d.filePath)) {
+      omitted++;
+    } else {
+      filtered.push(d);
+    }
+  }
+  if (omitted > 0) {
+    diagnostics.push({
+      code: 'GENERATED_REFS_OMITTED',
+      message: `Omitted ${omitted} generated framework hit(s) (.nuxt/.next/.output/.svelte-kit/dist). Pass exclude_generated=false to include them.`,
+    });
+  }
+  return filtered;
+}
+
 export function resolveTarget(
   db: Database,
   absRoot: string,

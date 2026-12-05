@@ -1,11 +1,17 @@
 import type { Database } from 'bun:sqlite';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { safeJsonParse } from '../service-context';
 import { isFrameworkRootEntry } from './shared';
 import type { HealthSignalOptions, OrphanFileItem } from './types';
 
+function normalizeEntryRel(raw: string): string {
+  return raw.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+}
+
 function collectExportTargetPaths(value: unknown, out: Set<string>): void {
   if (typeof value === 'string') {
-    const norm = value.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+    const norm = normalizeEntryRel(value);
     if (norm) out.add(norm);
     return;
   }
@@ -16,6 +22,47 @@ function collectExportTargetPaths(value: unknown, out: Set<string>): void {
   if (value && typeof value === 'object') {
     for (const v of Object.values(value as Record<string, unknown>)) {
       collectExportTargetPaths(v, out);
+    }
+  }
+}
+
+function collectBundlerEntrypointTargets(pkgRootPath: string | null, out: Set<string>): void {
+  if (!pkgRootPath) return;
+
+  for (const cfgName of ['vite.config.ts', 'vite.config.js', 'vite.config.mjs', 'vite.config.mts']) {
+    const cfgPath = join(pkgRootPath, cfgName);
+    if (!existsSync(cfgPath)) continue;
+    try {
+      const raw = readFileSync(cfgPath, 'utf8');
+      // Extract `input: 'a'`, `input: ['a', 'b']`, `input: { app: 'a' }`, and `laravel(['a', ...])`
+      const inputBlockRe = /\b(?:input\s*:|laravel\s*\()\s*(\[[\s\S]*?\]|\{[\s\S]*?\}|['"`][^'"`]+['"`])/g;
+      let match: RegExpExecArray | null;
+      while ((match = inputBlockRe.exec(raw)) !== null) {
+        const block = match[1]!;
+        const strRe = /['"`]([^'"`\r\n]+\.(?:ts|tsx|js|jsx|mts|mjs|cts|cjs|vue|svelte|astro))['"`]/gi;
+        let strMatch: RegExpExecArray | null;
+        while ((strMatch = strRe.exec(block)) !== null) {
+          const norm = normalizeEntryRel(strMatch[1]!);
+          if (norm) out.add(norm);
+        }
+      }
+    } catch {
+      // ignore unreadable vite config
+    }
+  }
+
+  const indexHtmlPath = join(pkgRootPath, 'index.html');
+  if (existsSync(indexHtmlPath)) {
+    try {
+      const html = readFileSync(indexHtmlPath, 'utf8');
+      const scriptRe = /<script\b[^>]*\bsrc\s*=\s*['"]([^'"]+)['"]/gi;
+      let m: RegExpExecArray | null;
+      while ((m = scriptRe.exec(html)) !== null) {
+        const norm = normalizeEntryRel(m[1]!);
+        if (norm && !/^https?:/i.test(norm)) out.add(norm);
+      }
+    } catch {
+      // ignore unreadable index.html
     }
   }
 }
@@ -31,6 +78,10 @@ function isNonOrphanEntryOrConvention(relPath: string, exportTargets: ReadonlySe
     return true;
   }
   if (/^(?:src\/)?(?:main|index|entry(?:-client|-server)?|instrumentation)\.(?:ts|tsx|js|jsx|mts|mjs|cts|cjs)$/.test(lower)) {
+    return true;
+  }
+  // Laravel + Vite / Inertia standard client & SSR entrypoints
+  if (/^resources\/(?:js|ts|scripts)\/(?:app|bootstrap|ssr)\.(?:ts|tsx|js|jsx|mts|mjs)$/.test(lower)) {
     return true;
   }
   if (/(?:^|\/)(?:plugins|middleware|server|layouts|pages|routes|api)\//.test(lower)) {
@@ -53,11 +104,12 @@ export function computeOrphanFiles(
 ): OrphanFileItem[] {
   const pkgRows = db
     .query(
-      `SELECT package_key, exports_json FROM packages
+      `SELECT package_key, root_path, exports_json FROM packages
        WHERE (? IS NULL OR package_key = ?)`
     )
     .all(packageKey ?? null, packageKey ?? null) as Array<{
     package_key: string;
+    root_path: string | null;
     exports_json: string | null;
   }>;
 
@@ -67,6 +119,7 @@ export function computeOrphanFiles(
     if (p.exports_json) {
       collectExportTargetPaths(safeJsonParse<unknown>(p.exports_json, null), targets);
     }
+    collectBundlerEntrypointTargets(p.root_path, targets);
     exportTargetsByPkg.set(p.package_key, targets);
   }
 

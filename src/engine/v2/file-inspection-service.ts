@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import ts from 'typescript';
 import { defaultPluginRegistry } from '../../plugins';
 import type { SfcBlockMetrics } from '../../plugins/types';
@@ -192,6 +192,9 @@ function recordOutboundHttpEdge(params: {
 export async function inspectFile(
   request: InspectFileRequest
 ): Promise<QueryEnvelope<FileInspectionData>> {
+  if (!request.path || !request.path.trim()) {
+    throw new ValidationError('inspect_file requires a non-empty file "path".');
+  }
   const sections: InspectSection[] = request.sections?.length
     ? request.sections
     : ['outline', 'contract', 'boundaries'];
@@ -216,6 +219,9 @@ export async function inspectFile(
   const targetFile = resolveScopedPathWithinWorkspace(absRoot, requestedRoot, request.path);
   if (!existsSync(targetFile)) {
     throw new NotFoundError(`File not found: "${targetFile}"`);
+  }
+  if (!statSync(targetFile).isFile()) {
+    throw new ValidationError(`Target path must be a file, not a directory: "${targetFile}"`);
   }
 
   const fileRow = db

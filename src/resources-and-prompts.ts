@@ -102,14 +102,19 @@ interface ResolvedWorkspaceRoot {
   isUnsafeFallback: boolean;
 }
 
-function resolveWorkspaceRoot(explicitRoot?: string): ResolvedWorkspaceRoot {
+function resolveWorkspaceRoot(
+  explicitRoot?: string,
+  options: { allowGlobalFallback?: boolean } = {}
+): ResolvedWorkspaceRoot {
   const explicit = explicitRoot?.trim();
   if (explicit) {
     return { workspaceRoot: resolve(explicit), isUnsafeFallback: false };
   }
-  const known = getLastKnownProjectRoot();
-  if (known) {
-    return { workspaceRoot: resolve(known), isUnsafeFallback: false };
+  if (options.allowGlobalFallback !== false) {
+    const known = getLastKnownProjectRoot();
+    if (known) {
+      return { workspaceRoot: resolve(known), isUnsafeFallback: false };
+    }
   }
   const cwd = resolve(process.cwd());
   return {
@@ -192,7 +197,11 @@ async function buildAppsGuide(workspaceRoot: string) {
   };
 }
 
-export async function readStrataResource(uri: string, explicitRoot?: string) {
+export async function readStrataResource(
+  uri: string,
+  explicitRoot?: string,
+  options: { allowGlobalFallback?: boolean } = {}
+) {
   const { baseUri, workspaceParam } = parseResourceUri(uri);
 
   if (baseUri === STRATA_EXPLORER_UI_URI) {
@@ -212,7 +221,10 @@ export async function readStrataResource(uri: string, explicitRoot?: string) {
     };
   }
 
-  const { workspaceRoot, isUnsafeFallback } = resolveWorkspaceRoot(workspaceParam ?? explicitRoot);
+  const { workspaceRoot, isUnsafeFallback } = resolveWorkspaceRoot(
+    workspaceParam ?? explicitRoot,
+    options
+  );
 
   if (isUnsafeFallback) {
     return {
@@ -314,11 +326,15 @@ export async function readStrataResource(uri: string, explicitRoot?: string) {
 export async function getStrataPrompt(
   name: string,
   rawArgs?: Record<string, string>,
-  explicitRoot?: string
+  explicitRoot?: string,
+  options: { allowGlobalFallback?: boolean } = {}
 ) {
   const args = rawArgs ?? {};
   const explicitArg = args.workspace_path?.trim() || args.root?.trim();
-  const { workspaceRoot, isUnsafeFallback } = resolveWorkspaceRoot(explicitArg || explicitRoot);
+  const { workspaceRoot, isUnsafeFallback } = resolveWorkspaceRoot(
+    explicitArg || explicitRoot,
+    options
+  );
   const playbook = findWorkflowPlaybook(name);
   if (!playbook) {
     throw new Error(`Unknown prompt: '${name}'`);

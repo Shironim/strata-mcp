@@ -123,10 +123,12 @@ export async function detectRouteFramework(
     }
   }
 
-  // 4. Inertia.js (Laravel + Vue/React in resources/js/Pages)
+  // 4. Inertia.js (Laravel + Vue/React/Svelte in resources/js/Pages or resources/ts/Pages)
   for (const candidate of [
     join(normTarget, 'resources', 'js', 'Pages'),
     join(normTarget, 'resources', 'js', 'pages'),
+    join(normTarget, 'resources', 'ts', 'Pages'),
+    join(normTarget, 'resources', 'ts', 'pages'),
   ]) {
     if (existsSync(candidate)) {
       return { framework: 'inertia', baseDir: candidate };
@@ -296,6 +298,8 @@ export async function scanRoutes(options: ScanRoutesOptions): Promise<RouteManif
       'inertia': [
         join(effectiveScanTarget, 'resources', 'js', 'Pages'),
         join(effectiveScanTarget, 'resources', 'js', 'pages'),
+        join(effectiveScanTarget, 'resources', 'ts', 'Pages'),
+        join(effectiveScanTarget, 'resources', 'ts', 'pages'),
         join(effectiveScanTarget, 'resources', 'scripts', 'Pages'),
         join(effectiveScanTarget, 'src', 'pages'),
       ],

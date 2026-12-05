@@ -69,11 +69,11 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
         },
         package: {
           type: 'string',
-          description: 'Filter to a single monorepo package key (e.g. "apps/web", "packages/ui").',
+          description: 'Filter to a single monorepo package key (e.g. "apps/web", "packages/ui"). Supported across all views including "flows" and "health".',
         },
         path_prefix: {
           type: 'string',
-          description: 'Optional relative directory prefix filter for view="files".',
+          description: 'Optional relative directory prefix filter for view="files", view="flows", or view="health".',
         },
         sort_by: {
           type: 'string',
@@ -87,7 +87,25 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
             { type: 'array', items: { type: 'string' } },
           ],
           description:
-            'Optional glob pattern(s) to exclude relative paths in view="files" or view="health" (e.g. "app/components/ui/**" or ["**/ui/**", "**/*.test.ts"]).',
+            'Optional glob pattern(s) to exclude relative paths in view="files", view="flows", or view="health" (e.g. "app/components/ui/**" or ["**/ui/**", "**/*.test.ts"]).',
+        },
+        categories: {
+          type: 'array',
+          items: {
+            type: 'string',
+            enum: [
+              'unusedComponents',
+              'orphanFiles',
+              'couplingHotspots',
+              'circularDependencies',
+              'stateCouplingHotspots',
+              'extractionCandidates',
+              'duplicateCandidates',
+              'templateClones',
+            ],
+          },
+          description:
+            'Optional category filter for view="health" to compute and return only the specified health sections.',
         },
         force_sync: {
           type: 'boolean',
@@ -240,6 +258,12 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
               description:
                 'For call_hierarchy (direction="down"): when true, excludes external/library calls without a resolved workspace target file.',
             },
+            exclude_paths: {
+              type: 'array',
+              items: { type: 'string' },
+              description:
+                'Optional relative path fragments to exclude during component_tree traversal (e.g. ["Layouts/", "components/ui/"]).',
+            },
           },
         },
         group_by: {
@@ -248,6 +272,12 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
           default: 'none',
           description:
             'Optional aggregation mode for call_hierarchy: "target" merges repeated calls to the same target into one item with callCount and lines[].',
+        },
+        exclude_generated: {
+          type: 'boolean',
+          default: true,
+          description:
+            'For references and impact queries: excludes framework-generated files (.nuxt/, .next/, .output/, .svelte-kit/, dist/) from results and emits a summary diagnostic instead (default: true).',
         },
         limit: {
           type: 'integer',

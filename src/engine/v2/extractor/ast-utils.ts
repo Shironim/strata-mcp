@@ -103,12 +103,17 @@ export function compactSignature(node: ts.Node, sf: ts.SourceFile): string {
 export function isPageOrLayoutPath(relPath: string): { isPage: boolean; isLayout: boolean } {
   const norm = relPath.replace(/\\/g, '/').toLowerCase();
   const base = basename(norm);
+  const segments = norm.split('/').filter(Boolean);
+  const isPartialOrSubcomponent = segments.some(
+    (seg) => seg === 'partials' || seg === 'components' || seg === 'private' || seg.startsWith('_')
+  );
   const isLayout =
     base.startsWith('layout.') ||
     norm.includes('/layouts/') ||
     norm.startsWith('layouts/');
   const isPage =
     !isLayout &&
+    !isPartialOrSubcomponent &&
     (norm.startsWith('pages/') ||
       norm.includes('/pages/') ||
       norm.startsWith('src/pages/') ||
@@ -206,6 +211,15 @@ export function extractUrlText(
   if (!arg) return { url: 'unknown', isDynamic: true };
   if (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) {
     return { url: arg.text, isDynamic: false };
+  }
+  if (
+    ts.isCallExpression(arg) &&
+    ts.isIdentifier(arg.expression) &&
+    arg.expression.text === 'route' &&
+    arg.arguments[0] &&
+    (ts.isStringLiteral(arg.arguments[0]) || ts.isNoSubstitutionTemplateLiteral(arg.arguments[0]))
+  ) {
+    return { url: `route('${arg.arguments[0].text}')`, isDynamic: arg.arguments.length > 1 };
   }
   return { url: arg.getText(sf).slice(0, 120), isDynamic: true };
 }

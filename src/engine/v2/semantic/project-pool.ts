@@ -344,16 +344,149 @@ export class SemanticProjectPool {
       return props;
     };
 
+    const mapVueRuntimeType = (expr: ts.Expression): string => {
+      if (
+        (ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr)) &&
+        ts.isTypeReferenceNode(expr.type) &&
+        ts.isIdentifier(expr.type.typeName) &&
+        expr.type.typeName.text === 'PropType' &&
+        expr.type.typeArguments?.length
+      ) {
+        return formatReadableType(checker.getTypeFromTypeNode(expr.type.typeArguments[0]!));
+      }
+
+      let cur: ts.Expression = expr;
+      while (
+        ts.isAsExpression(cur) ||
+        ts.isSatisfiesExpression(cur) ||
+        ts.isParenthesizedExpression(cur)
+      ) {
+        cur = cur.expression;
+      }
+
+      if (cur.kind === ts.SyntaxKind.NullKeyword) return 'any';
+      if (ts.isIdentifier(cur)) {
+        switch (cur.text) {
+          case 'String':
+            return 'string';
+          case 'Number':
+            return 'number';
+          case 'Boolean':
+            return 'boolean';
+          case 'Array':
+            return 'unknown[]';
+          case 'Object':
+            return 'Record<string, unknown>';
+          case 'Function':
+            return '(...args: any[]) => any';
+          case 'Date':
+            return 'Date';
+          case 'Symbol':
+            return 'symbol';
+          default:
+            return cur.text;
+        }
+      }
+      if (ts.isArrayLiteralExpression(cur)) {
+        const mapped = Array.from(
+          new Set(cur.elements.map((el) => mapVueRuntimeType(el)).filter(Boolean))
+        );
+        return mapped.length > 0 ? mapped.join(' | ') : 'unknown';
+      }
+      return formatReadableType(checker.getTypeAtLocation(cur));
+    };
+
+    const extractVueRuntimeProps = (arg: ts.Expression): SemanticPropInfo[] => {
+      const unwrapped = ts.isParenthesizedExpression(arg) ? arg.expression : arg;
+      if (ts.isArrayLiteralExpression(unwrapped)) {
+        const list: SemanticPropInfo[] = [];
+        for (const el of unwrapped.elements) {
+          if (ts.isStringLiteralLike(el) && el.text.trim()) {
+            list.push({ name: el.text, type: 'any', required: false });
+          }
+        }
+        return list;
+      }
+      if (!ts.isObjectLiteralExpression(unwrapped)) return [];
+
+      const props: SemanticPropInfo[] = [];
+      for (const prop of unwrapped.properties) {
+        if (!ts.isPropertyAssignment(prop)) continue;
+        const propName =
+          ts.isIdentifier(prop.name) || ts.isStringLiteralLike(prop.name)
+            ? prop.name.text
+            : null;
+        if (!propName) continue;
+
+        let init = prop.initializer;
+        while (ts.isParenthesizedExpression(init)) {
+          init = init.expression;
+        }
+
+        if (ts.isObjectLiteralExpression(init)) {
+          let propType = 'any';
+          let required = false;
+          let hasExplicitType = false;
+          let defaultLiteralType: string | null = null;
+
+          for (const opt of init.properties) {
+            if (!ts.isPropertyAssignment(opt)) continue;
+            const optName =
+              ts.isIdentifier(opt.name) || ts.isStringLiteralLike(opt.name)
+                ? opt.name.text
+                : null;
+            if (!optName) continue;
+
+            if (optName === 'type') {
+              propType = mapVueRuntimeType(opt.initializer);
+              hasExplicitType = true;
+            } else if (optName === 'required') {
+              required = opt.initializer.kind === ts.SyntaxKind.TrueKeyword;
+            } else if (optName === 'default') {
+              if (ts.isStringLiteralLike(opt.initializer)) defaultLiteralType = 'string';
+              else if (ts.isNumericLiteral(opt.initializer)) defaultLiteralType = 'number';
+              else if (
+                opt.initializer.kind === ts.SyntaxKind.TrueKeyword ||
+                opt.initializer.kind === ts.SyntaxKind.FalseKeyword
+              ) {
+                defaultLiteralType = 'boolean';
+              }
+            }
+          }
+
+          if (!hasExplicitType && defaultLiteralType) {
+            propType = defaultLiteralType;
+          }
+          props.push({ name: propName, type: propType, required });
+        } else {
+          props.push({
+            name: propName,
+            type: mapVueRuntimeType(init),
+            required: false,
+          });
+        }
+      }
+      return props;
+    };
+
     let propsType: ts.Type | undefined;
+    let runtimeVueProps: SemanticPropInfo[] | null = null;
 
     if (ext === '.vue') {
       const visit = (node: ts.Node) => {
-        if (propsType) return;
+        if (propsType || runtimeVueProps) return;
         if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
           if (node.expression.text === 'defineProps') {
             if (node.typeArguments && node.typeArguments.length > 0) {
               propsType = checker.getTypeFromTypeNode(node.typeArguments[0]);
               return;
+            }
+            if (node.arguments.length > 0) {
+              const parsed = extractVueRuntimeProps(node.arguments[0]!);
+              if (parsed.length > 0) {
+                runtimeVueProps = parsed;
+                return;
+              }
             }
             propsType = checker.getTypeAtLocation(node);
             return;
@@ -449,6 +582,7 @@ export class SemanticProjectPool {
       visit(sf);
     }
 
+    if (runtimeVueProps) return runtimeVueProps;
     if (!propsType) return [];
     return extractPropsFromType(propsType);
   }
