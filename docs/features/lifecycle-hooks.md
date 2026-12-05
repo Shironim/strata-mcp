@@ -10,9 +10,9 @@
 - **OpenAI Codex CLI:** Configures `.codex/hooks.json` (`hooks.PostToolUse` matching `Write|Edit|MultiEdit|apply_patch|...` without `Bash`, `--codex` mode with empty `stdout`), `.codex/hooks/strata-post-write.sh`, and `.codex/config.toml` (`[mcp_servers.strata]`).
 - **OpenCode v2:** Configures `opencode.json` (`mcp.strata`) and `.opencode/plugin/strata-autosync.ts` (`export default { id, setup(ctx) }` with `ctx.tool.hook('execute.after', ...)` and `__health_probe__` guard, auto-migrating legacy `opencode/hooks.json` and v1 plugins).
 
-`strata-post-write.sh` anchors `WORKSPACE_ROOT` to the script location, parses polymorphic payloads (`toolCall.args`, `tool_input`, and `apply_patch` headers), checks indexed extensions, records internal coverage events (`synced`, `coalesced`, `skipped_unsupported_payload`, `skipped_missing_binary`) to `.strata/hook.log` (never `stdout`), and runs detached burst-coalesced `strata sync` using an atomic `.strata/sync.lock` directory and `.strata/sync.pending` marker.
+`strata-post-write.sh` anchors `WORKSPACE_ROOT` to the script location, parses polymorphic payloads (`toolCall.args`, `tool_input`, and `apply_patch` headers), checks indexed source and manifest extensions (`*.ts`, `*.vue`, `package.json`, `tsconfig*.json`, `jsconfig*.json`, `vite.config.*`, `pnpm-workspace.yaml`), records internal coverage events (`synced`, `coalesced`, `skipped_unsupported_payload`, `skipped_missing_binary`) to `.strata/hook.log` (never `stdout`), and runs detached burst-coalesced `strata sync` using an atomic `.strata/sync.lock` directory and `.strata/sync.pending` marker.
 
-Malformed user JSON/TOML configs are preserved untouched, and existing user hooks are retained across re-initialization.
+Strata-managed rules (`strata-frontend.md`, `strata-ts.md`), skills (`use-strata/SKILL.md`, `use-strata-ts/SKILL.md`), and slash commands carry managed markers (plus recognized legacy v1 headers) so `strata init` automatically upgrades them on re-run without requiring `--force`, while preserving custom user-authored markdown files untouched. Malformed user JSON/TOML configs are preserved untouched, and existing user hooks are retained across re-initialization.
 
 Hook invocation depends on the installed client, its configuration and the edit
 mechanism. Generated artifacts and tests do not prove that every client invokes
@@ -48,8 +48,9 @@ returns the catalog and input schemas. The client chooses when to send
 tool queue.
 
 For `tools/call`, Strata normalizes arguments and chooses a workspace hint
-from explicit `root`, the remembered root for the supplied `session_id`, or
-the last known project root, in that order. Handlers resolve their target paths
+from explicit `root` or the remembered root for the supplied `session_id`
+when available, falling back to `lastKnownProjectRoot` only for non-ambiguous single-workspace
+sessions (never cross-contaminating sibling directories without explicit `root`). Handlers resolve their target paths
 using that context. Successful calls can update the remembered root. The
 session ID is a tool argument and the root map lives in that server instance.
 SQLite data persists separately across process restarts.
