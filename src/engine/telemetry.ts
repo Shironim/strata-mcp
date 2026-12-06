@@ -59,6 +59,7 @@ function sanitizeStackFrames(stack: string | undefined, workspaceRoot: string): 
 
 export interface StrataToolCallEvent {
   timestamp?: string;
+  server?: 'strata';
   trace_id?: string;
   session_id?: string;
   event: 'tool_call_completed' | 'tool_call_failed';
@@ -218,6 +219,7 @@ export class StrataTelemetry {
       const stackFrames = event.status === 'error' ? sanitizeStackFrames(event.error?.stack, workspaceRoot) : undefined;
       const payload: StrataToolCallEvent = {
         timestamp: (event.timestamp || new Date().toISOString()).slice(0, 64),
+        server: 'strata',
         event: event.event, tool: event.tool.slice(0, 64), duration_ms: event.duration_ms,
         trace_id: event.trace_id?.slice(0, 64), session_id: event.session_id?.slice(0, 64),
         status: event.status, input, metrics: event.metrics,

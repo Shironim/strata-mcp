@@ -166,3 +166,21 @@ test('preserves allowlisted non-sensitive inputs, stage, and sanitized stack_fra
     'at handler (src/tools/find-code.ts:193:5)',
   ]);
 });
+
+test('computes contextSavingsPercent when source_bytes is recorded', () => {
+  StrataTelemetry.recordToolResponse(
+    {
+      event: 'tool_call_completed',
+      tool: 'read_slice',
+      duration_ms: 5,
+      status: 'success',
+      input: { path: 'src/App.vue' },
+      metrics: { source_bytes: 2000, items_found: 1 },
+    },
+    { content: [{ type: 'text', text: 'x'.repeat(200) }] },
+    root
+  );
+  const summary = StrataTelemetry.getSummary(root);
+  expect(summary.totalSourceBytes).toBe(2000);
+  expect(summary.contextSavingsPercent).toBe(90);
+});
