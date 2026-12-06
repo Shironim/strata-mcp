@@ -4,8 +4,8 @@ import { lineStarts, positionFromLineStarts } from '../../../utils/source-positi
 import { NotFoundError, ValidationError } from '../errors';
 import {
   formatSourceRef,
+  resolveIndexedPathWithinWorkspace,
   resolvePathWithinWorkspace,
-  resolveScopedPathWithinWorkspace,
   shortHash,
   shortHashFromFull,
 } from '../source-ref';
@@ -100,7 +100,7 @@ export function resolveTarget(
   }
 
   if (target.file) {
-    const absFile = resolveScopedPathWithinWorkspace(absRoot, requestedRoot, target.file);
+    const absFile = resolveIndexedPathWithinWorkspace(db, absRoot, requestedRoot, target.file);
     const fileRow = db
       .query(
         `SELECT f.id AS file_id, f.path AS file_path, p.package_key

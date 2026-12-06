@@ -641,8 +641,9 @@ export function computeTemplateCloneClusters(
     if (distinctFiles.size < 2) continue;
 
     const ordered = [...distinctFiles.values()].sort((a, b) => a.relPath.localeCompare(b.relPath));
-    for (let i = 0; i < ordered.length; i++) {
-      for (let j = i + 1; j < ordered.length; j++) {
+    const pairBound = Math.min(ordered.length, 40);
+    for (let i = 0; i < pairBound; i++) {
+      for (let j = i + 1; j < pairBound; j++) {
         exactMatchedFilePairs.add(`${ordered[i]!.filePath}\0${ordered[j]!.filePath}`);
       }
     }

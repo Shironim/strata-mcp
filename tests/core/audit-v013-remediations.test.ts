@@ -6,9 +6,11 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import {
   defaultWarmDbPool,
+  inspectFile,
   mapWorkspace,
   queryGraph,
 } from '../../src/engine/v2';
+import { normalizeHttpUrl } from '../../src/engine/v2/http-boundaries';
 import { createMcpServer } from '../../src/mcp';
 import { fitEnvelopeResponseToBudget, formatWorkspaceMapText } from '../../src/tools/v2/formatter';
 
@@ -531,5 +533,122 @@ const current = theme.value;
     expect(diffEnv.data.health?.diff?.stateCouplingHotspots?.after).toBe(1);
     expect(diffEnv.data.health?.diff?.stateCouplingHotspots?.resolved).toContain('.:theme-mode');
     expect(formatWorkspaceMapText(diffEnv)).toContain('State coupling hotspots: 2 -> 1');
+  });
+
+  test('monorepo workspacePath consistency, package-relative inspect/query fallback, dynamic URL normalization, and UI-primitive duplicate guard', async () => {
+    expect(normalizeHttpUrl('/api/passages/${encodeURIComponent(passageId)}/attempts')).toBe(
+      '/api/passages/:passageId/attempts'
+    );
+    expect(normalizeHttpUrl('/api/items/${String(item.id)}')).toBe('/api/items/:id');
+
+    const root = createTempWorkspace('strata-monorepo-p1-');
+    writeFile(
+      root,
+      'package.json',
+      JSON.stringify({ name: 'mono-root', private: true, workspaces: ['web'] })
+    );
+    writeFile(
+      root,
+      'web/package.json',
+      JSON.stringify({ name: 'web-app', dependencies: { nuxt: '^4.0.0', vue: '^3.5.0' } })
+    );
+    writeFile(root, 'web/nuxt.config.ts', 'export default defineNuxtConfig({});\n');
+    writeFile(
+      root,
+      'web/app/components/ui/Button.vue',
+      '<script setup lang="ts">\nconst props = defineProps<{ label: string }>();\n</script>\n<template><button>{{ props.label }}</button></template>\n'
+    );
+    writeFile(
+      root,
+      'web/app/pages/index.vue',
+      `<script setup lang="ts">
+import { ref } from 'vue';
+const answerInput = ref('');
+const phase = ref<'idle' | 'done'>('idle');
+async function loadHome(passageId: string) {
+  return $fetch(\`/api/passages/\${encodeURIComponent(passageId)}/attempts\`, { method: 'POST' });
+}
+void answerInput; void phase; void loadHome;
+</script>
+<template><Button label="Start" /></template>
+`
+    );
+    writeFile(
+      root,
+      'web/app/pages/login.vue',
+      `<script setup lang="ts">
+import { ref } from 'vue';
+const answerInput = ref(0);
+const phase = ref<'email' | 'otp'>('email');
+function submitLogin(code: string) {
+  return code.trim().toUpperCase();
+}
+void answerInput; void phase; void submitLogin;
+</script>
+<template><Button label="Sign in" /></template>
+`
+    );
+
+    const filesEnv = await mapWorkspace({ workspaceRoot: root, view: 'files' });
+    const indexItem = filesEnv.data.files?.find((f) => f.relPath === 'app/pages/index.vue');
+    expect(indexItem?.workspacePath).toBe('web/app/pages/index.vue');
+    expect(formatWorkspaceMapText(filesEnv)).toContain('[web] web/app/pages/index.vue');
+
+    const routesEnv = await mapWorkspace({ workspaceRoot: root, view: 'routes' });
+    const indexRoute = routesEnv.data.routes?.find((r) => r.relPath === 'app/pages/index.vue');
+    expect(indexRoute?.workspacePath).toBe('web/app/pages/index.vue');
+
+    const flowsEnv = await mapWorkspace({ workspaceRoot: root, view: 'flows' });
+    const attemptFlow = flowsEnv.data.flows?.find((f) => f.url.includes('attempts'));
+    expect(attemptFlow?.workspacePath).toBe('web/app/pages/index.vue');
+    expect(attemptFlow?.url).toBe('/api/passages/:passageId/attempts');
+
+    // Both workspace-relative and unambiguous package-relative paths resolve in inspectFile & queryGraph
+    const viaRoot = await inspectFile({ workspaceRoot: root, path: 'web/app/pages/index.vue' });
+    const viaPkgRel = await inspectFile({ workspaceRoot: root, path: 'app/pages/index.vue' });
+    expect(viaPkgRel.data.filePath).toBe(viaRoot.data.filePath);
+
+    const graphRes = await queryGraph({
+      workspaceRoot: root,
+      query: 'impact',
+      target: { file: 'app/components/ui/Button.vue' },
+      direction: 'up',
+    });
+    expect(graphRes.data.items?.length).toBeGreaterThanOrEqual(1);
+
+    // Pages sharing ref names + shared <Button> render with 0 body similarity must NOT trigger duplicateCandidates
+    const healthEnv = await mapWorkspace({ workspaceRoot: root, view: 'health' });
+    const dups = healthEnv.data.health?.duplicateCandidates ?? [];
+    expect(
+      dups.some(
+        (d) =>
+          d.relPaths.includes('app/pages/index.vue') &&
+          d.relPaths.includes('app/pages/login.vue')
+      )
+    ).toBe(false);
+    const orphanOrExtraction = [
+      ...(healthEnv.data.health?.orphanFiles ?? []),
+      ...(healthEnv.data.health?.unusedComponents ?? []),
+    ];
+    for (const item of orphanOrExtraction) {
+      expect(item.workspacePath?.startsWith('web/')).toBe(true);
+    }
+
+    // Health cache hits on same workspaceRevision and invalidates when a file changes
+    const healthCached = await mapWorkspace({ workspaceRoot: root, view: 'health' });
+    expect(healthCached.workspaceRevision).toBe(healthEnv.workspaceRevision);
+    expect(healthCached.data.health?.unusedComponents.length).toBe(
+      healthEnv.data.health?.unusedComponents.length
+    );
+    writeFile(
+      root,
+      'web/app/components/ui/ExtraUnused.vue',
+      '<template><div>Extra</div></template>\n'
+    );
+    const healthInvalidated = await mapWorkspace({ workspaceRoot: root, view: 'health' });
+    expect(healthInvalidated.workspaceRevision).not.toBe(healthEnv.workspaceRevision);
+    expect(
+      healthInvalidated.data.health?.unusedComponents.some((u) => u.name === 'ExtraUnused')
+    ).toBe(true);
   });
 });

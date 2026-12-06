@@ -1,3 +1,4 @@
+import type { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
@@ -88,4 +89,46 @@ export function resolveScopedPathWithinWorkspace(
     }
   }
   return resolvePathWithinWorkspace(workspaceRoot, requestedPath);
+}
+
+/**
+ * Resolves a requested path within a workspace, falling back to an unambiguous
+ * package-relative match in the SQLite index (e.g. `app/pages/index.vue` -> `web/app/pages/index.vue`).
+ */
+export function resolveIndexedPathWithinWorkspace(
+  db: Database,
+  workspaceRoot: string,
+  requestedRoot: string,
+  requestedPath: string
+): string {
+  const candidate = resolveScopedPathWithinWorkspace(workspaceRoot, requestedRoot, requestedPath);
+  if (existsSync(candidate) || isAbsolute(requestedPath)) {
+    return candidate;
+  }
+
+  const normRel = requestedPath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+  if (!normRel) return candidate;
+
+  const indexedRows = db
+    .query('SELECT path FROM files WHERE rel_path = ?')
+    .all(normRel) as Array<{ path: string }>;
+  const indexedMatches = [...new Set(indexedRows.map((r) => r.path).filter((p) => existsSync(p)))];
+  if (indexedMatches.length === 1) {
+    return resolvePathWithinWorkspace(workspaceRoot, indexedMatches[0]!);
+  }
+
+  const pkgRows = db.query('SELECT root_path FROM packages').all() as Array<{ root_path: string }>;
+  const pkgMatches: string[] = [];
+  for (const pkg of pkgRows) {
+    const pkgCandidate = canonicalizePath(resolve(pkg.root_path, normRel));
+    if (existsSync(pkgCandidate)) {
+      pkgMatches.push(pkgCandidate);
+    }
+  }
+  const uniquePkgMatches = [...new Set(pkgMatches)];
+  if (uniquePkgMatches.length === 1) {
+    return resolvePathWithinWorkspace(workspaceRoot, uniquePkgMatches[0]!);
+  }
+
+  return candidate;
 }

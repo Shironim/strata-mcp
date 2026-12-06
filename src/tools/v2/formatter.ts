@@ -423,7 +423,7 @@ export function formatWorkspaceMapText(env: QueryEnvelope<WorkspaceMapData>): st
     lines.push('ROUTES:');
     for (const r of data.routes) {
       const boundary = r.renderBoundary ? ` [${r.renderBoundary}]` : '';
-      lines.push(`- [${r.packageKey}] ${r.urlPath} -> ${r.relPath} (${r.routeType})${boundary}`);
+      lines.push(`- [${r.packageKey}] ${r.urlPath} -> ${r.workspacePath ?? r.relPath} (${r.routeType})${boundary}`);
     }
   }
 
@@ -439,7 +439,7 @@ export function formatWorkspaceMapText(env: QueryEnvelope<WorkspaceMapData>): st
       if (f.fanOut > 0) metrics.push(`fanOut=${f.fanOut}`);
       const metricsPart = metrics.length > 0 ? ` [${metrics.join(', ')}]` : '';
       lines.push(
-        `- [${f.packageKey}] ${f.relPath} (${f.framework}${flags ? `, ${flags}` : ''})${metricsPart}`
+        `- [${f.packageKey}] ${f.workspacePath ?? f.relPath} (${f.framework}${flags ? `, ${flags}` : ''})${metricsPart}`
       );
     }
   }
@@ -452,7 +452,7 @@ export function formatWorkspaceMapText(env: QueryEnvelope<WorkspaceMapData>): st
         ? ` -> ${fl.backendTargetHint.relPath} (${fl.backendTargetHint.endpoint})`
         : '';
       lines.push(
-        `- [${fl.packageKey}] ${fl.relPath}${symPart}:${fl.line} ${fl.client} ${fl.method} ${fl.url}${hintPart} (${fl.sourceRef})`
+        `- [${fl.packageKey}] ${fl.workspacePath ?? fl.relPath}${symPart}:${fl.line} ${fl.client} ${fl.method} ${fl.url}${hintPart} (${fl.sourceRef})`
       );
     }
   }

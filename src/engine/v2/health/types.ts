@@ -5,6 +5,7 @@ export interface HealthCandidateItem {
   kind: string;
   filePath: string;
   relPath: string;
+  workspacePath?: string;
   line: number;
   reason: string;
   confidence: 'medium' | 'low';
@@ -14,6 +15,7 @@ export interface ExtractionCandidateItem {
   packageKey: string;
   filePath: string;
   relPath: string;
+  workspacePath?: string;
   componentName: string;
   lineCount: number;
   templateLines: number;
@@ -30,6 +32,7 @@ export interface DuplicateCandidateItem {
   packageKey: string;
   files: [string, string];
   relPaths: [string, string];
+  workspacePaths?: [string, string];
   sharedSymbols: string[];
   verifiedSimilarSymbols: string[];
   sharedRenderCount: number;
@@ -41,6 +44,7 @@ export interface OrphanFileItem {
   packageKey: string;
   filePath: string;
   relPath: string;
+  workspacePath?: string;
   framework: string;
   lineCount: number;
   primarySymbol?: string;
@@ -54,6 +58,7 @@ export interface CouplingHotspotItem {
   packageKey: string;
   filePath: string;
   relPath: string;
+  workspacePath?: string;
   framework: string;
   lineCount: number;
   symbolCount: number;

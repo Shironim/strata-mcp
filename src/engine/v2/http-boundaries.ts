@@ -36,8 +36,15 @@ export function normalizeHttpUrl(rawUrl: string): string {
     .trim()
     .replace(/^['"`]|['"`]$/g, '')
     .replace(/\$\{([^}]+)\}/g, (_, expr: string) => {
-      const leaf = expr.trim().split('.').pop() ?? 'param';
-      return `:${leaf.replace(/[^a-zA-Z0-9_]/g, '')}`;
+      let inner = expr.trim();
+      for (let i = 0; i < 4; i++) {
+        const callMatch = /^[A-Za-z_$][A-Za-z0-9_$.]*\(\s*([^,()]+(?:\([^()]*\))?)\s*\)$/.exec(inner);
+        if (!callMatch) break;
+        inner = callMatch[1]!.trim();
+      }
+      const leaf = inner.split('.').pop() ?? 'param';
+      const cleaned = leaf.replace(/[^a-zA-Z0-9_]/g, '');
+      return `:${cleaned || 'param'}`;
     });
 }
 

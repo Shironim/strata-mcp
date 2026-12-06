@@ -228,9 +228,9 @@ export function computeDuplicateCandidates(
         }
       }
 
-      // Guard against false positives on shared interface/adapter method names (e.g. getOverview, inspectFile)
-      // when neither AST/token body similarity nor shared template component renders exist.
-      if (verifiedSimilarSymbols.length === 0 && sharedRenderCount === 0) {
+      // Guard against false positives on shared interface/adapter method names or shared UI primitives
+      // when zero symbols pass body-similarity verification.
+      if (verifiedSimilarSymbols.length === 0) {
         return null;
       }
 

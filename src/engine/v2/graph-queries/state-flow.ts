@@ -1,6 +1,6 @@
 import { paginateItems, type QueryEnvelope } from '../contracts';
 import { ValidationError } from '../errors';
-import { resolveScopedPathWithinWorkspace } from '../source-ref';
+import { resolveIndexedPathWithinWorkspace } from '../source-ref';
 import { summarizeByPackage } from './shared';
 import type { GraphQueryContext, GraphQueryData, RawLocationDescriptor } from './types';
 
@@ -51,8 +51,8 @@ export function executeStateFlowQuery(ctx: GraphQueryContext): QueryEnvelope<Gra
       )
       .get(
         stateName,
-        request.target.file ? resolveScopedPathWithinWorkspace(absRoot, requestedRoot, request.target.file) : null,
-        request.target.file ? resolveScopedPathWithinWorkspace(absRoot, requestedRoot, request.target.file) : null
+        request.target.file ? resolveIndexedPathWithinWorkspace(db, absRoot, requestedRoot, request.target.file) : null,
+        request.target.file ? resolveIndexedPathWithinWorkspace(db, absRoot, requestedRoot, request.target.file) : null
       ) as { state_key: string } | null;
 
     if (aliasRow?.state_key) {

@@ -23,7 +23,7 @@ import { openSyncedWorkspaceDb, safeJsonParse } from './service-context';
 import { defaultSemanticPool, type SemanticPropInfo } from './semantic';
 import {
   formatSourceRef,
-  resolveScopedPathWithinWorkspace,
+  resolveIndexedPathWithinWorkspace,
   shortHashFromFull,
 } from './source-ref';
 import {
@@ -216,7 +216,7 @@ export async function inspectFile(
       expectedRevision: request.expectedRevision,
     }
   );
-  const targetFile = resolveScopedPathWithinWorkspace(absRoot, requestedRoot, request.path);
+  const targetFile = resolveIndexedPathWithinWorkspace(db, absRoot, requestedRoot, request.path);
   if (!existsSync(targetFile)) {
     throw new NotFoundError(`File not found: "${targetFile}"`);
   }

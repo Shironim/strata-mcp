@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { relative } from 'node:path';
 import {
   createQueryEnvelope,
   paginateItems,
@@ -66,6 +67,27 @@ export type HealthCategory =
   | 'duplicateCandidates'
   | 'templateClones';
 
+const MAX_HEALTH_CACHE_ENTRIES = 16;
+const healthViewCache = new Map<string, QueryEnvelope<WorkspaceMapData>>();
+
+function getCachedHealthEnvelope(key: string): QueryEnvelope<WorkspaceMapData> | undefined {
+  const hit = healthViewCache.get(key);
+  if (!hit) return undefined;
+  healthViewCache.delete(key);
+  healthViewCache.set(key, hit);
+  return structuredClone(hit);
+}
+
+function setCachedHealthEnvelope(key: string, value: QueryEnvelope<WorkspaceMapData>): void {
+  if (healthViewCache.has(key)) {
+    healthViewCache.delete(key);
+  } else if (healthViewCache.size >= MAX_HEALTH_CACHE_ENTRIES) {
+    const oldest = healthViewCache.keys().next().value;
+    if (oldest) healthViewCache.delete(oldest);
+  }
+  healthViewCache.set(key, structuredClone(value));
+}
+
 export interface MapWorkspaceRequest extends ServiceRuntimeOptions {
   workspaceRoot: string;
   view?: WorkspaceMapView;
@@ -98,6 +120,7 @@ export interface RouteSummaryItem {
   urlPath: string;
   filePath: string;
   relPath: string;
+  workspacePath: string;
   routeType: string;
   renderBoundary: string | null;
   params: string[];
@@ -108,6 +131,7 @@ export interface FileInventoryItem {
   packageKey: string;
   filePath: string;
   relPath: string;
+  workspacePath: string;
   framework: string;
   isPage: boolean;
   isLayout: boolean;
@@ -121,6 +145,7 @@ export interface WorkspaceFlowItem {
   packageKey: string;
   sourceFile: string;
   relPath: string;
+  workspacePath: string;
   sourceSymbol?: string;
   client: string;
   method: string;
@@ -411,6 +436,7 @@ export async function mapWorkspace(
       urlPath: r.url_path,
       filePath: r.file_path,
       relPath: r.rel_path,
+      workspacePath: relative(absRoot, r.file_path).replace(/\\/g, '/'),
       routeType: r.route_type,
       renderBoundary: r.render_boundary,
       params: r.params_json ? (JSON.parse(r.params_json) as string[]) : [],
@@ -507,6 +533,7 @@ export async function mapWorkspace(
       packageKey: r.package_key,
       filePath: r.file_path,
       relPath: r.rel_path,
+      workspacePath: relative(absRoot, r.file_path).replace(/\\/g, '/'),
       framework: r.framework,
       isPage: r.is_page === 1,
       isLayout: r.is_layout === 1,
@@ -612,6 +639,7 @@ export async function mapWorkspace(
         packageKey: r.package_key,
         sourceFile: r.file_path,
         relPath: r.rel_path,
+        workspacePath: relative(absRoot, r.file_path).replace(/\\/g, '/'),
         ...(r.source_symbol ? { sourceSymbol: r.source_symbol } : {}),
         client: payload.client ?? 'fetch',
         method,
@@ -647,6 +675,34 @@ export async function mapWorkspace(
       ? new Set<HealthCategory>(request.categories)
       : null;
   const wantsCat = (cat: HealthCategory): boolean => !selectedCats || selectedCats.has(cat);
+
+  const extractionSortBy =
+    request.sortBy === 'lines' || request.sortBy === 'templateLines' || request.sortBy === 'fanOut'
+      ? request.sortBy
+      : 'score';
+
+  const canUseHealthCache =
+    !request.db &&
+    !request.snapshot &&
+    Boolean(workspaceRevision) &&
+    extraDiagnostics.length === 0;
+  const healthCacheKey = canUseHealthCache
+    ? [
+        absRoot,
+        workspaceRevision,
+        effectivePackageKey ?? '',
+        selectedCats ? [...selectedCats].sort().join(',') : '*',
+        request.pathPrefix ?? '',
+        Array.isArray(request.excludeGlob) ? request.excludeGlob.join(',') : request.excludeGlob ?? '',
+        extractionSortBy,
+        String(limit),
+        request.cursor ?? '',
+      ].join('\0')
+    : undefined;
+  if (healthCacheKey) {
+    const cached = getCachedHealthEnvelope(healthCacheKey);
+    if (cached) return cached;
+  }
 
   const healthPrefix = request.pathPrefix
     ? request.pathPrefix.replace(/\\/g, '/').replace(/^\/+/, '')
@@ -703,6 +759,8 @@ export async function mapWorkspace(
       }>)
     : [];
 
+  const toWsPath = (filePath: string): string => relative(absRoot, filePath).replace(/\\/g, '/');
+
   const unusedComponents: HealthCandidateItem[] = unusedCompRows
     .filter((r) => !isFrameworkRootEntry(r.rel_path) && !(healthExcludeMatcher && healthExcludeMatcher(r.rel_path)))
     .map((r) => ({
@@ -712,6 +770,7 @@ export async function mapWorkspace(
       kind: r.kind,
       filePath: r.file_path,
       relPath: r.rel_path,
+      workspacePath: toWsPath(r.file_path),
       line: r.start_line,
       reason: 'No static import, re-export, or render edge found across indexed workspace files.',
       confidence: 'medium',
@@ -725,16 +784,14 @@ export async function mapWorkspace(
     extraDiagnostics
   );
 
-  const extractionSortBy =
-    request.sortBy === 'lines' || request.sortBy === 'templateLines' || request.sortBy === 'fanOut'
-      ? request.sortBy
-      : 'score';
-  const orphanFiles = wantsCat('orphanFiles')
+  const orphanFiles = (wantsCat('orphanFiles')
     ? computeOrphanFiles(db, effectivePackageKey, { excludeMatcher: healthExcludeMatcher })
-    : [];
-  const couplingHotspots = wantsCat('couplingHotspots')
+    : []
+  ).map((o) => ({ ...o, workspacePath: toWsPath(o.filePath) }));
+  const couplingHotspots = (wantsCat('couplingHotspots')
     ? computeCouplingHotspots(db, effectivePackageKey, { excludeMatcher: healthExcludeMatcher })
-    : [];
+    : []
+  ).map((c) => ({ ...c, workspacePath: toWsPath(c.filePath) }));
   const circularDependencies = wantsCat('circularDependencies')
     ? computeCircularDependencies(db, effectivePackageKey, {
         excludeMatcher: healthExcludeMatcher,
@@ -745,17 +802,22 @@ export async function mapWorkspace(
         excludeMatcher: healthExcludeMatcher,
       })
     : [];
-  const extractionCandidates = wantsCat('extractionCandidates')
+  const extractionCandidates = (wantsCat('extractionCandidates')
     ? computeExtractionCandidates(db, effectivePackageKey, {
         excludeMatcher: healthExcludeMatcher,
         sortBy: extractionSortBy,
       })
-    : [];
-  const duplicateCandidates = wantsCat('duplicateCandidates')
+    : []
+  ).map((e) => ({ ...e, workspacePath: toWsPath(e.filePath) }));
+  const duplicateCandidates = (wantsCat('duplicateCandidates')
     ? computeDuplicateCandidates(db, effectivePackageKey, {
         excludeMatcher: healthExcludeMatcher,
       })
-    : [];
+    : []
+  ).map((d) => ({
+    ...d,
+    workspacePaths: [toWsPath(d.files[0]), toWsPath(d.files[1])] as [string, string],
+  }));
   const templateClones = wantsCat('templateClones')
     ? computeTemplateCloneClusters(db, effectivePackageKey, {
         excludeMatcher: healthExcludeMatcher,
@@ -869,7 +931,7 @@ export async function mapWorkspace(
     });
   }
 
-  return createQueryEnvelope({
+  const healthResult = createQueryEnvelope({
     scope,
     verification: 'graph',
     ...(workspaceRevision ? { workspaceRevision } : {}),
@@ -895,4 +957,8 @@ export async function mapWorkspace(
     omissions: [],
     diagnostics: healthDiagnostics,
   });
+  if (healthCacheKey) {
+    setCachedHealthEnvelope(healthCacheKey, healthResult);
+  }
+  return healthResult;
 }
