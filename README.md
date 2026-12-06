@@ -30,6 +30,7 @@ Strata exposes **5 MCP tools** over the Model Context Protocol (MCP):
 | **Nuxt.js** | `.vue`, `.ts`, `.js` | File-system routing (`pages/`, `app/pages/`, `layers/**/pages/`), layouts, server routes (`server/api/`), auto-imported components (`Lazy*`) & composables (`use*`, `useState`, `$fetch`, `useFetch`, `useAsyncData`) |
 | **React.js** | `.tsx`, `.jsx`, `.ts`, `.js` | Function & class components, JSX elements, hooks (`useState`, `useReducer`), Context (`createContext`/`useContext`), `useSWR`, `useQuery`, Zustand stores |
 | **Next.js** | `.tsx`, `.jsx`, `.ts`, `.js` | App Router (`app/**`), Pages Router (`pages/**`), Server & Client components (`'use client'`), API routes (`app/api/**`) |
+| **Inertia (Vue / React / Svelte)** | `.vue`, `.tsx`, `.jsx`, `.svelte` | `resources/{js,ts}/Pages` routing, persistent layouts, `router` / `useForm` / `<Link>` / `usePage` state & Ziggy `route()` flows |
 | **Astro** | `.astro`, `.ts`, `.js` | Islands architecture (`client:*` directives), component imports, frontmatter props & slots |
 | **Svelte (4 & 5)** | `.svelte`, `.ts`, `.js` | Svelte 5 Runes (`$state`, `$derived`, `$props`, `$bindable`), Svelte 4 reactive statements (`$:`), SvelteKit routes (`+page.svelte`, `+server.ts`) |
 
@@ -71,14 +72,13 @@ Run `strata init` in your project root to set up `.strata/graph.db`, MCP configs
 strata init
 ```
 
-You can target a specific AI harness directly:
+You can target a specific AI harness directly (only Antigravity, Claude Code, Codex, and OpenCode are supported):
 
 ```bash
-strata init --harness antigravity   # Google Antigravity (.gemini/)
-strata init --harness claude        # Claude Code (.claude/)
-strata init --harness codex         # OpenAI Codex (.codex/)
-strata init --harness opencode      # OpenCode (opencode/)
-strata init --harness agents        # Universal Agent Harness (.agents/)
+strata init --harness antigravity   # Google Antigravity (.agents/skills/, .agents/rules/, .agents/hooks/ + global MCP)
+strata init --harness claude        # Claude Code (.claude/, .mcp.json, CLAUDE.md)
+strata init --harness codex         # OpenAI Codex (.codex/config.toml, .codex/hooks.json, .codex/skills/)
+strata init --harness opencode      # OpenCode (opencode.json, .opencode/skills/, .opencode/plugins/)
 ```
 
 ---
@@ -89,10 +89,12 @@ strata init --harness agents        # Universal Agent Harness (.agents/)
 
 | Command | Description |
 |---|---|
-| `strata serve` | Start the MCP server over stdio for AI coding agents |
+| `strata serve [--no-daemon]` | Start MCP server (auto-attaches/spawns shared user daemon in `$XDG_RUNTIME_DIR/strata-mcp/daemon.sock` or `~/.strata/run/daemon.sock`, or `--no-daemon` / `STRATA_NO_DAEMON=1`) |
+| `strata daemon status \| stop` | Inspect or stop the shared per-user Strata background daemon (idle timeout via `STRATA_DAEMON_IDLE_MS`, log in `~/.strata/daemon.log`) |
 | `strata init [dir]` | Initialize `.strata/graph.db`, MCP configs, and agent skills |
-| `strata sync [dir]` | Incrementally update `.strata/graph.db` with file changes |
+| `strata sync [dir]` | Incrementally update `.strata/graph.db` (Git-delta / mtime / adaptive parallel worker pool) |
 | `strata stats [dir]` | View local MCP telemetry (latency, request counts, errors) |
+| `strata update [version]` | Update `strata` across standalone binary, `bun` global, or `npm` global installs (`--check`, `--json`) |
 
 ### Analysis Commands (1:1 with MCP Tools)
 

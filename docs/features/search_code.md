@@ -18,6 +18,7 @@ In-process code discovery with no external binary dependencies. Returns `symbolI
 | `cursor` | `string` | — | Deterministic pagination cursor (`o_<offset>`) returned by a previous call. |
 | `root` | `string` | session root | Workspace root directory. |
 | `format` | `'text' \| 'json'` | `'text'` | Output representation (`text` or structured `json`). |
+| `expected_revision` | `string` | — | Optional `workspaceRevision` token from a prior call; fails with `STALE_REVISION` if the workspace index changed. |
 | `max_bytes` | `integer` (`>= 512`) | `16384` | Maximum UTF-8 response byte budget. Increase when retrying after `BUDGET_RESPONSE_TOO_LARGE`. |
 
 ## Search Modes

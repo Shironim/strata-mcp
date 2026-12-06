@@ -9,16 +9,17 @@ Orient inside a single-repo frontend app, fullstack JS/TS project, monolith with
 | `root` | `string` | session root | Workspace root directory. Passing a monorepo sub-package directory automatically resolves to the unified monorepo root index with an implied `package` filter. |
 | `view` | `'overview' \| 'packages' \| 'routes' \| 'files' \| 'flows' \| 'health'` | `'overview'` | Orientation view to return. |
 | `package` | `string` | — | Restrict results to one monorepo `package_key` (e.g. `apps/web`, `packages/ui`). |
-| `path_prefix` | `string` | — | Optional relative directory prefix filter (for `view: "files"` and `view: "flows"`). |
+| `path_prefix` | `string` | — | Optional relative directory prefix filter (for `view: "files"`, `view: "flows"`, and `view: "health"`). |
 | `sort_by` | `'path' \| 'lines' \| 'template_lines' \| 'fan_out'` | `'path'` (`'score'` for `health`) | Sort order for `view: "files"` or `extractionCandidates` in `view: "health"`. Use `"lines"` or `"template_lines"` to surface monolithic SFCs immediately. |
-| `categories` | `Array<'unusedComponents' \| 'orphanFiles' \| 'couplingHotspots' \| 'circularDependencies' \| 'stateCouplingHotspots' \| 'extractionCandidates' \| 'duplicateCandidates' \| 'templateClones'>` | all | For `view: "health"`: restrict computed health signal categories. |
-| `exclude_glob` | `string \| string[]` | — | Optional glob pattern(s) to exclude relative paths in `view: "files"` or `view: "health"` (e.g. `"app/components/ui/**"` or `["**/ui/**", "**/*.test.ts"]`). |
+| `categories` | `Array<'unusedComponents' \| 'orphanFiles' \| 'couplingHotspots' \| 'circularDependencies' \| 'stateCouplingHotspots' \| 'extractionCandidates' \| 'duplicateCandidates' \| 'templateClones'>` | all | For `view: "health"`: restrict computed health signal categories. Results are cached in a bounded LRU (`MAX_HEALTH_CACHE_ENTRIES = 16`). |
+| `exclude_glob` | `string \| string[]` | — | Optional glob pattern(s) to exclude relative paths in `view: "files"`, `view: "flows"`, or `view: "health"` (e.g. `"app/components/ui/**"` or `["**/ui/**", "**/*.test.ts"]`). |
 | `force_sync` | `boolean` | `false` | Forces a deterministic full workspace/package re-index before executing the query (emits `SYNC_FORCED` diagnostic). |
 | `snapshot` | `'save' \| 'diff' \| 'clear'` | — | For `view: "health"`: `"save"` stores a baseline snapshot in SQLite `meta`, `"diff"` compares current health against the saved baseline (`resolved`, `improved`, `added`), and `"clear"` deletes it. |
 | `snapshot_label` | `string` | `'baseline'` | Optional snapshot label used with `snapshot: "save" \| "diff" \| "clear"`. |
 | `limit` | `integer` (`1..500`) | `100` | Maximum items returned per page. |
 | `cursor` | `string` | — | Deterministic pagination cursor (`o_<offset>`) returned by a previous call. |
 | `format` | `'text' \| 'json'` | `'text'` | Output representation (`text` or structured `json`). |
+| `expected_revision` | `string` | — | Optional `workspaceRevision` token from a prior call; fails with `STALE_REVISION` if the workspace index changed. |
 | `max_bytes` | `integer` (`>= 512`) | `16384` (`32768` for `health`) | Maximum UTF-8 response byte budget. Oversized pages auto-paginate gracefully with `BUDGET_AUTO_PAGINATED` and a `nextCursor` (falling back to `BUDGET_RESPONSE_TOO_LARGE` only if a single item cannot fit). |
 
 ## Views

@@ -1,6 +1,6 @@
 # SQLite Index Storage (`Schema v3`) & Incremental Sync
 
-Strata MCP stores its persistent structural and symbol graph in `<workspaceRoot>/.strata/graph.db` using SQLite (`WAL` mode, `PRAGMA user_version = 5`).
+Strata MCP stores its persistent structural and symbol graph in `<workspaceRoot>/.strata/graph.db` using SQLite (`WAL` mode, `PRAGMA user_version = 5`, `PRAGMA mmap_size = 67108864`).
 
 ## Single Monorepo Index, Virtual Sub-Scope & Alias Resolution
 
@@ -26,19 +26,20 @@ Full and incremental syncs run as 4 explicit stages with an optional `onProgress
 2. **`parse`**: Extracts Tier-1 symbols and edges using single-pass `lineStarts` (`O(L + E_f log L)`).
    - **Adaptive Parallel CPU Worker Pool** (`src/engine/v2/parse-pool.ts`, `src/engine/v2/parse-worker.ts`, bundled as `dist/engine/v2/parse-worker.js`): Automatically activates when `toExtract.length >= 1000` (configurable via `parallelThreshold`), dispatching balanced chunks across up to `min(cpus - 1, 4)` Bun `Worker` threads with automatic main-thread fallback if workers are unavailable.
 3. **`resolve`**: Scans framework routes per changed package.
-4. **`commit`**: Commits all `files`, `symbols`, `symbol_edges`, and `routes` updates in a single atomic SQLite transaction (`persistSyncBatch` in `src/engine/v2/sync/db-writer.ts`).
+4. **`commit`**: Commits `files`, `symbols`, `symbol_edges`, and `routes` updates in chunked streaming SQLite transactions (`SYNC_CHUNK_SIZE = 500` via `persistSyncBatch` in `src/engine/v2/sync/db-writer.ts`) to keep large-repo write transactions bounded and responsive.
    - **Incremental FTS5 Updates**: On incremental syncs (not `force`, not initial sync, no deleted packages, and ≤ 50% files changed), updates `symbols_fts` incrementally via FTS5 `'delete'` + `INSERT` (`O(S_chg log S)`); uses bulk `VALUES ('rebuild')` only on initial/forced/majority rebuilds.
    - **Scoped Cross-File Graph Linker** (`linkWorkspaceEdges` in `src/engine/v2/graph-linker.ts`): Resolves unlinked `renders` edges (`target_file_id IS NULL`) against workspace component symbols (supporting Nuxt/Vue global auto-imports, directory-prefixed names, layers, and `Lazy*` prefixes), links auto-imported `use*` composable `calls` and store `reads_state`/`writes_state` edges, follows multi-hop barrel `reexports` (both components in Pass 4 and stores/composables in Pass 4b) up to 3 hops, and runs Pass 5 to promote/demote `isStoreMethodCall` edges against `storeSchema.mutatingActions` and verify/prune `importedStateCandidate` edges against `reactiveSingleton`. On partial incremental edits (`!useFullFtsRebuild`, no deleted files, no modified `store`/`reactiveSingleton` definitions, and no newly created file declaring a `component` or exported `use*` composable), `persistSyncBatch` passes `scopedSourceFileIds: upsertedFileIds` (guarded to `<= 400` SQLite bind variables), restricting edge queries to `e.source_file_id` / `e.target_file_id` within the scoped set (`O(|D| · E_d)`).
 
 ## Incremental Fast Paths & MCP Runtime (`WorkspaceSyncCoordinator`)
 
 1. **Level 0 — Clean Git `HEAD` Fast Path**: When `git status --porcelain` is empty and `HEAD` + package manifests match the last sync, sync returns in `<15ms` without walking the filesystem.
-2. **Level 1 — Scoped Package Sync + `(mtime, size)` Skip**: Syncs can target a single `package_key`, skipping file reads/hashing whenever `(mtime, size)` are unchanged.
-3. **MCP Runtime Coordinator** (`src/engine/v2/sync-coordinator.ts`):
+2. **Level 1 — Git-Delta $O(\Delta F)$ Sync (`git-delta`)**: Between known Git commits/working-tree baselines (`last_synced_git_sha` + `last_synced_dirty_paths`), `resolveGitDelta` computes changed/reverted/deleted paths from `git diff` / `git status` and updates only those `ΔF` files (falling back to full scan if config/manifests changed, history is absent, or `ΔF > 2000`).
+3. **Level 2 — Scoped Package Sync + `(mtime, size)` Skip**: Syncs can target a single `package_key`, skipping file reads/hashing whenever `(mtime, size)` are unchanged.
+4. **MCP Runtime Coordinator** (`src/engine/v2/sync-coordinator.ts`):
    - **Single-Flight Sync Coalescing**: Concurrent tool calls or startup warmup targeting the same workspace/scope share one in-flight sync promise, avoiding duplicate work and SQLite lock contention.
    - **Recursive `fs.watch` Dirty-File Queue**: When the MCP server is running on an initialized workspace, file edits are queued into `dirtyFiles` (ignoring `IGNORED_DIRS`).
      - **`watcher-clean` (`O(1)`)**: If no dirty files were recorded, sync returns immediately (`0ms`) without walking the filesystem or spawning `git`.
      - **`watcher-dirty` (`O(|dirtyFiles| · L + S_chg log S)`)**: Processes only queued files via `syncDirtyFilesV3` using a cached `fileIdByPath`/`knownFiles` map and incremental FTS5 updates.
      - **Automatic Full-Sync Fallback**: Config/ignore edits (`package.json`, `tsconfig.json`, `pnpm-workspace.yaml`, `.gitignore`, etc.), bursts exceeding 100 dirty files, or OS watcher errors (e.g. `ENOSPC`) fall back safely to `syncWorkspaceV3`.
-   - **Startup Background Warmup**: `startMcpServer()` calls `warmupInBackground(process.cwd())` when `.strata/graph.db` already exists, starting the watcher and coalescing an initial non-blocking sync.
-4. **Warm Connection Pool & Shutdown**: `WarmDatabasePool` keeps SQLite connections warm across MCP tool calls; `AnalysisSupervisor.close()` closes all watchers (`defaultSyncCoordinator.closeAll()`), disposes semantic pools, and closes DB handles cleanly.
+   - **Startup Background Warmup**: Triggered inside `server.oninitialized` using client-reported `roots` or the session client `cwd` (skipping broad/home directories) when `.strata/graph.db` already exists, starting the watcher and coalescing an initial non-blocking sync.
+5. **Warm Connection Pool & Bounded Caches**: `WarmDatabasePool` keeps SQLite connections warm across MCP tool calls; `healthViewCache` caches recent health analyses in a bounded LRU (`MAX_HEALTH_CACHE_ENTRIES = 16`); `AnalysisSupervisor.close()` closes all watchers (`defaultSyncCoordinator.closeAll()`), disposes semantic pools, and closes DB handles cleanly.

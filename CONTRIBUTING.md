@@ -16,26 +16,26 @@ Thank you for your interest in contributing to `strata-mcp`!
 
 ## Development Architecture
 
-- `src/engine/`: Core AST intelligence engines:
-  - **Search & Slicing**: AST-grep wrapper (`astgrep.ts`), search coordinator (`search.ts`), symbol slicer (`slicer.ts`), SFC splitter (`splitter.ts`), offset remapper (`remapper.ts`), and template matcher (`template.ts`).
-  - **Component & Contract Intelligence**: Public interface contract extractor (`contract.ts`), layout & Tailwind token extractor (`layout-extractor.ts`), reactivity smell & event handler auditor (`reactivity.ts`), and prescriptive refactoring planner (`patch-plan.ts`).
-  - **Graph & Hierarchy (`src/engine/graph/`)**: Downward/upward component hierarchy tree (`tree.ts`, `downward-traversal.ts`, `upward-traversal.ts`), props drilling detector (`props-drilling.ts`), context/provide-inject analyzer (`context-analyzer.ts`), and barrel/alias import resolution (`path-helpers.ts`, `resolution.ts`).
-  - **Topology, State & API Boundaries**: File-based route scanner (`routes.ts`), outbound API contract & transport analyzer (`api-contract.ts`, `transport-analyzer.ts`), and persistent SQLite state/composable graph (`database.ts`, `watcher.ts`).
-  - **Architectural Health Audits**: Dead component detector (`audit.ts`), structural template similarity (`template-similarity.ts`), design token & a11y auditor (`style-audit.ts`), bundle & hydration health (`bundle-audit.ts`), page archetype drift detector (`archetype.ts`), and dynamic import resolver (`dynamic-imports.ts`).
-  - **Infrastructure**: Smart workspace path resolver & input normalizers (`path-resolver.ts`), bounded concurrency pool (`pool.ts`), and latency/error telemetry (`telemetry.ts`).
-- `src/adapters/`: Document Adapter pattern (`VueAdapter`, `AstroAdapter`, `ScriptAdapter`, and `AdapterFactory`).
-- `src/tools/`: Unified **8 Core MCP Tools** (`find_code`, `inspect_component`, `get_component_tree`, `trace_state`, `audit_frontend`, `generate_patch_plan`, `get_routes`, `get_api_contracts`).
-- `src/mcp.ts`: Model Context Protocol stdio server, fuzzy tool/argument coercion (`coerceToolArguments`), and request dispatcher with telemetry recording.
-- `src/cli.ts` & `src/cli/`: Standalone CLI companion (`strata`, `strata-mcp`) and workspace initializer (`strata init` for `.agents/` rules, skills, and hooks).
-- `src/types.ts`: Centralized TypeScript data models and interfaces.
-- `tests/`: Automated unit, integration, CLI-MCP parity, and multi-framework fixture test suites.
+- `src/engine/v2/`: Core Schema v3 SQLite graph & semantic query services:
+  - **Workspace & Sync (`src/engine/v2/sync/`, `fast-sync.ts`, `sync-coordinator.ts`, `parse-pool.ts`, `parse-worker.ts`)**: Monorepo package discovery (`workspace-packages.ts`), SQLite Schema v3 DDL & warm connection pool (`schema-v3.ts`), Tier-1 symbol/edge extraction (`symbol-extractor.ts`, `extractor/`), cross-file graph linker (`graph-linker.ts`), `O(ΔF)` Git-delta sync (`sync/git-delta.ts`), and `fs.watch` dirty-file queue.
+  - **Scoped Semantic Engine (`src/engine/v2/semantic/`)**: Per-`tsconfig.json` `ts.LanguageService` pool (`SemanticProjectPool`) with Virtual TSX interception for `.vue`, `.svelte`, and `.astro`, plus `O(1)`/`O(log L)` line-starts caching.
+  - **Query & Health Services**: `workspace-map-service.ts`, `file-inspection-service.ts`, `graph-query-service.ts` (`graph-queries/*`), `source-slice-service.ts`, `code-search-service.ts`, `health-signals.ts` (`health/*`), `health-snapshot.ts`, `template-clones.ts`, `template-outline.ts`, and `http-boundaries.ts`.
+  - **Programmatic Facade & Contracts**: `engine.ts` (`createStrataEngine`), `contracts.ts` (`QueryEnvelope`), `errors.ts`, `source-ref.ts`.
+- `src/engine/`: Shared route scanners (`routes.ts`, `routing/`), file collector (`collector.ts`), path resolver & `AsyncLocalStorage` root isolation (`path-resolver.ts`), response budget guard (`context-budget.ts`), and JSONL telemetry (`telemetry.ts`).
+- `src/plugins/`: `FrameworkPlugin` implementations (`vue.ts`, `react.ts`, `svelte.ts`, `astro.ts`) with bidirectional Virtual TSX offset mapping (`virtual-doc.ts`).
+- `src/tools/v2/`: Unified **5 Cognitive MCP Tools** (`map_workspace`, `inspect_file`, `query_graph`, `read_slice`, `search_code`) defined in `catalog.ts`, dispatched in `handlers.ts`, and formatted with auto-pagination/budget trimming in `formatter.ts`.
+- `src/mcp.ts` & `src/analysis-supervisor.ts`: Model Context Protocol server, fast read-only concurrency lane (`maxConcurrentFast: 4`) + exclusive semantic lane, resources/prompts (`src/resources-and-prompts.ts`, `src/workflow-playbooks.ts`), and telemetry recording.
+- `src/daemon/`: Shared per-user background MCP daemon (`daemon-server.ts`, `daemon-proxy.ts`, `paths.ts`, `socket-transport.ts`).
+- `src/cli.ts` & `src/cli/`: Standalone CLI (`strata`: `serve`, `daemon`, `init`, `sync`, `stats`, `update`, `map`, `inspect`, `graph`, `read`, `search`) and multi-harness artifact scaffolding (`antigravity`, `claude`, `codex`, `opencode`).
+- `src/ui/`: Interactive Strata Explorer MCP App (`explorer-client.ts`, bundled into `dist/ui/explorer.html` by `scripts/build-explorer.ts`).
+- `tests/`: Automated unit, CLI, daemon, multi-harness hook, and MCP protocol integration test suites.
 
 ## Pull Request Guidelines
 
 - Ensure the test suite passes with zero failures (`bun test`).
 - Ensure TypeScript typecheck and bundle build succeed (`bun run typecheck` and `bun run build`).
-- **CLI & MCP Parity**: Any new capability, filter (`scope_path`, `exclude_dirs`), or input coercion added to an MCP tool in `src/tools/` must maintain behavioral parity with `src/cli.ts` and shared helpers in `src/engine/path-resolver.ts`.
-- Verify line/column mappings and source hashes for supported syntax across `.vue`, `.astro`, `.tsx`, and `.jsx` files; report unsupported or unresolved cases explicitly.
+- **CLI & MCP Parity**: Any new capability or flag added to an MCP tool in `src/tools/v2/` should maintain behavioral parity with `src/cli.ts`, `src/cli/help.ts`, and shared helpers in `src/engine/path-resolver.ts`.
+- Verify line/column mappings and source hashes for supported syntax across `.vue`, `.svelte`, `.astro`, `.tsx`, `.jsx`, `.ts`, and `.js` files; report unsupported or unresolved cases explicitly.
 - Keep default text output focused on the requested analysis. Bound source/AST output and provide explicit source retrieval or continuation where supported.
 
 ## Markdown documentation
