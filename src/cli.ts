@@ -36,6 +36,12 @@ function printToolResponse(res: { isError?: boolean; content: Array<{ text?: str
 export async function main(argv: string[] = process.argv.slice(2)) {
   const { flags, positional } = parseArgs(argv);
 
+  if (flags['daemon-worker'] || flags.daemonWorker) {
+    const { runStrataDaemonServer } = await import('./daemon/daemon-server');
+    await runStrataDaemonServer();
+    return;
+  }
+
   if (flags.version || flags.v) {
     console.log(STRATA_VERSION);
     return;
@@ -55,7 +61,24 @@ export async function main(argv: string[] = process.argv.slice(2)) {
 
   if (command === 'serve') {
     const { startMcpServer } = await import('./mcp');
-    await startMcpServer();
+    await startMcpServer({
+      noDaemon: Boolean(flags['no-daemon'] || flags.noDaemon),
+      daemonWorker: Boolean(flags['daemon-worker'] || flags.daemonWorker),
+    });
+    return;
+  }
+
+  if (command === 'daemon') {
+    const sub = positional[1] ?? 'status';
+    const { getStrataDaemonStatus, stopStrataDaemon } = await import('./daemon/daemon-proxy');
+    if (sub === 'status') {
+      console.log(JSON.stringify(getStrataDaemonStatus(), null, 2));
+    } else if (sub === 'stop') {
+      console.log(JSON.stringify(stopStrataDaemon(), null, 2));
+    } else {
+      console.error(`Unknown daemon subcommand: "${sub}". Use "status" or "stop".`);
+      process.exit(1);
+    }
     return;
   }
 
@@ -86,15 +109,26 @@ export async function main(argv: string[] = process.argv.slice(2)) {
       case 'map': {
         const root = resolve(parseStringFlag(flags.path ?? flags.p) ?? positional[1] ?? process.cwd());
         const categories = parseStringList(flags.categories);
+        const excludeGlob = parseStringList(flags['exclude-glob']);
+        const expectedRevision = parseStringFlag(flags['expected-revision']);
+        const maxBytes = parseSafePositiveInt(flags['max-bytes']);
+        const snapshot = parseStringFlag(flags.snapshot);
+        const snapshotLabel = parseStringFlag(flags['snapshot-label']);
         const res = await mapWorkspaceTool.handler({
           root,
           view: parseStringFlag(flags.view) ?? 'overview',
           package: parseStringFlag(flags.package),
           path_prefix: parseStringFlag(flags.prefix),
           sort_by: parseStringFlag(flags['sort-by']),
+          ...(excludeGlob?.length ? { exclude_glob: excludeGlob } : {}),
           ...(categories?.length ? { categories } : {}),
+          ...(flags['force-sync'] || flags.forceSync ? { force_sync: true } : {}),
+          ...(snapshot ? { snapshot } : {}),
+          ...(snapshotLabel ? { snapshot_label: snapshotLabel } : {}),
           limit: parseSafePositiveInt(flags.limit),
           cursor: parseStringFlag(flags.cursor),
+          ...(expectedRevision ? { expected_revision: expectedRevision } : {}),
+          ...(maxBytes !== undefined ? { max_bytes: maxBytes } : {}),
           format: isJson ? 'json' : 'text',
         });
         printToolResponse(res);
@@ -109,11 +143,15 @@ export async function main(argv: string[] = process.argv.slice(2)) {
         }
         const root = resolve(parseStringFlag(flags.path ?? flags.p) ?? process.cwd());
         const sections = parseStringList(flags.sections);
+        const expectedRevision = parseStringFlag(flags['expected-revision']);
+        const maxBytes = parseSafePositiveInt(flags['max-bytes']);
         const res = await inspectFileTool.handler({
           root,
           path: filePath,
           ...(sections?.length ? { sections } : {}),
           resolve_types: flags['types'] !== false && !flags['no-types'],
+          ...(expectedRevision ? { expected_revision: expectedRevision } : {}),
+          ...(maxBytes !== undefined ? { max_bytes: maxBytes } : {}),
           format: isJson ? 'json' : 'text',
         });
         printToolResponse(res);
@@ -131,8 +169,16 @@ export async function main(argv: string[] = process.argv.slice(2)) {
         const root = resolve(parseStringFlag(flags.path ?? flags.p) ?? process.cwd());
         const file = parseStringFlag(flags.file) ?? positional[2];
         const packages = parseStringList(flags.package);
+        const excludePaths = parseStringList(flags['exclude-paths']);
         const maxDepth = parseSafePositiveInt(flags.depth ?? flags['max-depth']);
+        const line = parseSafePositiveInt(flags.line);
+        const column = parseSafePositiveInt(flags.column);
+        const internalOnly = Boolean(flags['internal-only'] || flags.internalOnly);
+        const groupBy = parseStringFlag(flags['group-by']);
         const excludeGenerated = flags['exclude-generated'] === false ? false : undefined;
+        const expectedRevision = parseStringFlag(flags['expected-revision']);
+        const maxBytes = parseSafePositiveInt(flags['max-bytes']);
+        const hasScope = Boolean(packages?.length || maxDepth || internalOnly || excludePaths?.length);
         const res = await queryGraphTool.handler({
           root,
           query,
@@ -141,19 +187,26 @@ export async function main(argv: string[] = process.argv.slice(2)) {
             ...(parseStringFlag(flags.symbol) ? { symbol: parseStringFlag(flags.symbol) } : {}),
             ...(parseStringFlag(flags['symbol-id']) ? { symbol_id: parseStringFlag(flags['symbol-id']) } : {}),
             ...(parseStringFlag(flags.member) ? { member: parseStringFlag(flags.member) } : {}),
+            ...(line !== undefined ? { line } : {}),
+            ...(column !== undefined ? { column } : {}),
           },
           direction: parseStringFlag(flags.direction),
+          ...(groupBy ? { group_by: groupBy } : {}),
           ...(excludeGenerated !== undefined ? { exclude_generated: excludeGenerated } : {}),
-          ...(packages?.length || maxDepth
+          ...(hasScope
             ? {
                 scope: {
                   ...(packages?.length ? { packages } : {}),
                   ...(maxDepth ? { max_depth: maxDepth } : {}),
+                  ...(internalOnly ? { internal_only: true } : {}),
+                  ...(excludePaths?.length ? { exclude_paths: excludePaths } : {}),
                 },
               }
             : {}),
           limit: parseSafePositiveInt(flags.limit),
           cursor: parseStringFlag(flags.cursor),
+          ...(expectedRevision ? { expected_revision: expectedRevision } : {}),
+          ...(maxBytes !== undefined ? { max_bytes: maxBytes } : {}),
           format: isJson ? 'json' : 'text',
         });
         printToolResponse(res);
@@ -170,6 +223,14 @@ export async function main(argv: string[] = process.argv.slice(2)) {
             lines = [parts[0], parts[1]];
           }
         }
+        const rawContextLines = parseStringFlag(flags['context-lines']);
+        const parsedContextLines = rawContextLines !== undefined ? Number.parseInt(rawContextLines, 10) : undefined;
+        const contextLines =
+          parsedContextLines !== undefined && Number.isInteger(parsedContextLines) && parsedContextLines >= 0
+            ? parsedContextLines
+            : undefined;
+        const expectedRevision = parseStringFlag(flags['expected-revision']);
+        const maxBytes = parseSafePositiveInt(flags['max-bytes']);
         const res = await readSliceTool.handler({
           root,
           source_ref: parseStringFlag(flags.ref ?? flags['source-ref']),
@@ -178,7 +239,10 @@ export async function main(argv: string[] = process.argv.slice(2)) {
           symbol: parseStringFlag(flags.symbol),
           block: parseStringFlag(flags.block),
           ...(lines ? { lines } : {}),
+          ...(contextLines !== undefined ? { context_lines: contextLines } : {}),
           max_lines: parseSafePositiveInt(flags['max-lines']),
+          ...(expectedRevision ? { expected_revision: expectedRevision } : {}),
+          ...(maxBytes !== undefined ? { max_bytes: maxBytes } : {}),
           format: isJson ? 'json' : 'text',
         });
         printToolResponse(res);
@@ -192,14 +256,23 @@ export async function main(argv: string[] = process.argv.slice(2)) {
           process.exit(1);
         }
         const root = resolve(parseStringFlag(flags.path ?? flags.p) ?? process.cwd());
+        const symbolKinds = parseStringList(flags['symbol-kinds']);
+        const expectedRevision = parseStringFlag(flags['expected-revision']);
+        const maxBytes = parseSafePositiveInt(flags['max-bytes']);
         const res = await searchCodeTool.handler({
           root,
           query,
           kind: parseStringFlag(flags.kind) ?? 'symbol',
+          ...(symbolKinds?.length ? { symbol_kinds: symbolKinds } : {}),
           package: parseStringFlag(flags.package),
           path_prefix: parseStringFlag(flags.prefix),
+          ...(flags['case-sensitive'] || flags.caseSensitive ? { case_sensitive: true } : {}),
+          ...(flags.regex ? { regex: true } : {}),
+          ...(flags['aggregate-only'] || flags.aggregateOnly ? { aggregate_only: true } : {}),
           limit: parseSafePositiveInt(flags.limit),
           cursor: parseStringFlag(flags.cursor),
+          ...(expectedRevision ? { expected_revision: expectedRevision } : {}),
+          ...(maxBytes !== undefined ? { max_bytes: maxBytes } : {}),
           format: isJson ? 'json' : 'text',
         });
         printToolResponse(res);
@@ -215,6 +288,21 @@ export async function main(argv: string[] = process.argv.slice(2)) {
           console.log(JSON.stringify(summary, null, 2));
         } else {
           console.log(formatSummaryAsText(summary));
+        }
+        break;
+      }
+
+      case 'update': {
+        const { handleStrataUpdate } = await import('./cli/commands/update');
+        const result = await handleStrataUpdate({
+          check: Boolean(flags.check),
+          version: positional[1],
+          json: isJson,
+        });
+        if (isJson) {
+          console.log(JSON.stringify(result, null, 2));
+        } else {
+          console.log(result.message);
         }
         break;
       }

@@ -17,9 +17,22 @@ describe('CLI 0.11.0 commands', () => {
     const hProc = Bun.spawn(['bun', 'run', cliEntry, '--help'], { stdout: 'pipe', stderr: 'pipe' });
     const hOut = await new Response(hProc.stdout).text();
     expect(await hProc.exited).toBe(0);
-    for (const cmd of ['map', 'inspect', 'graph', 'read', 'search', 'sync', 'init', 'serve']) {
+    for (const cmd of ['map', 'inspect', 'graph', 'read', 'search', 'sync', 'init', 'serve', 'daemon', 'update', 'stats']) {
       expect(hOut).toContain(cmd);
     }
+
+    const inspectHelpProc = Bun.spawn(['bun', 'run', cliEntry, 'inspect', '--help'], { stdout: 'pipe', stderr: 'pipe' });
+    const inspectHelpOut = await new Response(inspectHelpProc.stdout).text();
+    expect(await inspectHelpProc.exited).toBe(0);
+    expect(inspectHelpOut).toContain('template_outline');
+    expect(inspectHelpOut).toContain('--expected-revision');
+
+    const mapHelpProc = Bun.spawn(['bun', 'run', cliEntry, 'map', '--help'], { stdout: 'pipe', stderr: 'pipe' });
+    const mapHelpOut = await new Response(mapHelpProc.stdout).text();
+    expect(await mapHelpProc.exited).toBe(0);
+    expect(mapHelpOut).toContain('--exclude-glob');
+    expect(mapHelpOut).toContain('--snapshot');
+    expect(mapHelpOut).toContain('--force-sync');
   });
 
   test('runs sync, map, inspect, graph, search, and read end-to-end on monorepo fixture', async () => {
@@ -105,6 +118,36 @@ describe('CLI 0.11.0 commands', () => {
       };
       expect(flowsParsed.data?.view).toBe('flows');
       expect(Array.isArray(flowsParsed.data?.flows)).toBe(true);
+
+      const searchAggRes = await runCli([
+        'search',
+        'formatOrderTotal',
+        '--path',
+        workDir,
+        '--aggregate-only',
+        '--case-sensitive',
+        '--json',
+      ]);
+      expect(searchAggRes.code).toBe(0);
+      const searchAggParsed = JSON.parse(searchAggRes.stdout) as {
+        data?: { summary?: { totalHits?: number; totalFiles?: number } };
+      };
+      expect((searchAggParsed.data?.summary?.totalHits ?? 0) >= 1).toBe(true);
+
+      const inspectTemplateRes = await runCli([
+        'inspect',
+        'packages/ui/src/OrderSummaryCard.vue',
+        '--sections',
+        'outline,template_outline',
+        '--path',
+        workDir,
+        '--json',
+      ]);
+      expect(inspectTemplateRes.code).toBe(0);
+      const inspectTemplateParsed = JSON.parse(inspectTemplateRes.stdout) as {
+        data?: { templateOutline?: unknown[] };
+      };
+      expect(Array.isArray(inspectTemplateParsed.data?.templateOutline)).toBe(true);
     } finally {
       await rm(workDir, { recursive: true, force: true });
     }
