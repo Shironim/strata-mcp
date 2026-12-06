@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -69,8 +69,49 @@ export function extractItemsFound(
   return undefined;
 }
 
-export function createMcpServer(): Server {
-  const runner = new AnalysisSupervisor();
+export function extractSourceBytes(
+  toolName: string,
+  args: Record<string, unknown>,
+  response: any,
+  workspaceRoot: string
+): number | undefined {
+  if (response?.isError) return undefined;
+  if (toolName !== 'read_slice' && toolName !== 'inspect_file') return undefined;
+  try {
+    const data = response?.structuredContent?.data;
+    const candidatePath: unknown =
+      data?.file?.path ??
+      data?.filePath ??
+      data?.path ??
+      args.path ??
+      args.file_path ??
+      (typeof args.source_ref === 'string' && args.source_ref.trim()
+        ? (() => {
+            try { return parseSourceRef(args.source_ref).filePath; } catch { return undefined; }
+          })()
+        : undefined);
+    if (typeof candidatePath !== 'string' || !candidatePath.trim()) return undefined;
+    const absPath = isAbsolute(candidatePath) ? candidatePath : resolve(workspaceRoot, candidatePath);
+    const stat = statSync(absPath);
+    return stat.isFile() && stat.size > 0 ? stat.size : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface StrataMcpSessionOptions {
+  supervisor?: AnalysisSupervisor;
+  daemonSession?: boolean;
+  sessionId?: string;
+  clientCwd?: string;
+  allowedRoot?: string;
+}
+
+export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
+  const runner = options.supervisor ?? new AnalysisSupervisor();
+  const isDaemonSession = Boolean(options.daemonSession);
+  const sessionClientCwd = options.clientCwd ?? process.cwd();
+  const sessionAllowedRoot = options.allowedRoot;
   const server = new Server(
     {
       name: 'strata',
@@ -168,8 +209,8 @@ export function createMcpServer(): Server {
   server.oninitialized = () => {
     if (server.getClientCapabilities()?.roots) {
       void refreshClientRoots(true);
-    } else if (!isBroadOrHomeDirectory(process.cwd())) {
-      defaultSyncCoordinator.warmupInBackground(process.cwd());
+    } else if (!isBroadOrHomeDirectory(sessionClientCwd)) {
+      defaultSyncCoordinator.warmupInBackground(sessionClientCwd);
     }
   };
   server.setNotificationHandler(RootsListChangedNotificationSchema, async () => {
@@ -183,7 +224,10 @@ export function createMcpServer(): Server {
   );
   server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
     const roots = await ensureClientRoots();
-    const rootHint = roots.length === 1 ? roots[0] : (roots.length === 0 ? connectionRoot : undefined);
+    const rootHint = roots.length === 1 ? roots[0] : (roots.length === 0 ? (connectionRoot ?? sessionAllowedRoot) : undefined);
+    if (sessionAllowedRoot && rootHint && !isPathInsideRoot(rootHint, sessionAllowedRoot)) {
+      throw new Error(`PATH_TRAVERSAL_DENIED: Workspace '${rootHint}' escapes configured root '${sessionAllowedRoot}'.`);
+    }
     return await runWithRequestProjectRoot(rootHint, () =>
       readStrataResource(request.params.uri, rootHint, { allowGlobalFallback: false })
     );
@@ -191,7 +235,10 @@ export function createMcpServer(): Server {
   server.setRequestHandler(ListPromptsRequestSchema, async () => listStrataPrompts());
   server.setRequestHandler(GetPromptRequestSchema, async (request) => {
     const roots = await ensureClientRoots();
-    const rootHint = roots.length === 1 ? roots[0] : (roots.length === 0 ? connectionRoot : undefined);
+    const rootHint = roots.length === 1 ? roots[0] : (roots.length === 0 ? (connectionRoot ?? sessionAllowedRoot) : undefined);
+    if (sessionAllowedRoot && rootHint && !isPathInsideRoot(rootHint, sessionAllowedRoot)) {
+      throw new Error(`PATH_TRAVERSAL_DENIED: Workspace '${rootHint}' escapes configured root '${sessionAllowedRoot}'.`);
+    }
     return await runWithRequestProjectRoot(rootHint, () =>
       getStrataPrompt(request.params.name, request.params.arguments, rootHint, { allowGlobalFallback: false })
     );
@@ -282,6 +329,18 @@ export function createMcpServer(): Server {
       }
     }
 
+    if (!requestRootHint && sessionAllowedRoot) {
+      requestRootHint = sessionAllowedRoot;
+    }
+
+    if (sessionAllowedRoot && requestRootHint && !isPathInsideRoot(requestRootHint, sessionAllowedRoot)) {
+      const deniedMsg = `PATH_TRAVERSAL_DENIED: Workspace '${requestRootHint}' escapes configured root '${sessionAllowedRoot}'.`;
+      return enforceResponseLimit(
+        { isError: true, content: [{ type: 'text', text: deniedMsg }] },
+        resolveEffectiveToolMaxBytes(name, args)
+      );
+    }
+
     if (ambiguousMultiRootError) {
       const errorResp = formatToolError(ambiguousMultiRootError);
       return enforceResponseLimit(errorResp, resolveEffectiveToolMaxBytes(name, args));
@@ -289,7 +348,7 @@ export function createMcpServer(): Server {
 
     if (!tool) {
       const errorMsg = `Unknown tool name: ${name}. Available tools: ${TOOLS.map((t) => t.name).join(', ')}.`;
-      const fallbackRoot = explicitRoot ?? requestRootHint ?? process.cwd();
+      const fallbackRoot = explicitRoot ?? requestRootHint ?? sessionClientCwd;
       const publicResponse = enforceResponseLimit(
         { isError: true, content: [{ type: 'text', text: errorMsg }] },
         args.max_bytes as number | undefined
@@ -362,9 +421,10 @@ export function createMcpServer(): Server {
         }
 
         const effectiveRoot =
-          response?.projectRoot ?? explicitRoot ?? requestRootHint ?? process.cwd();
+          response?.projectRoot ?? explicitRoot ?? requestRootHint ?? sessionClientCwd;
         const { projectRoot: _workerRoot, ...cleanResponse } = response;
         const itemsFound = extractItemsFound(name, args, cleanResponse);
+        const sourceBytes = extractSourceBytes(name, args, cleanResponse, effectiveRoot);
         const isHandlerError = Boolean(cleanResponse?.isError);
 
         const transportResponse = (() => {
@@ -392,6 +452,10 @@ export function createMcpServer(): Server {
           ? finalResponse.content.find((c: any) => typeof c.text === 'string')?.text
           : undefined;
 
+        const telemetryMetrics = {
+          ...(itemsFound !== undefined ? { items_found: itemsFound } : {}),
+          ...(sourceBytes !== undefined ? { source_bytes: sourceBytes } : {}),
+        };
         StrataTelemetry.recordToolResponse(
           {
             event: isFinalError ? 'tool_call_failed' : 'tool_call_completed',
@@ -401,7 +465,7 @@ export function createMcpServer(): Server {
             duration_ms: durationMs,
             input: args,
             status: isFinalError ? 'error' : 'success',
-            ...(itemsFound !== undefined ? { metrics: { items_found: itemsFound } } : {}),
+            ...(Object.keys(telemetryMetrics).length > 0 ? { metrics: telemetryMetrics } : {}),
             ...(isFinalError
               ? {
                   error: {
@@ -418,7 +482,7 @@ export function createMcpServer(): Server {
         return finalResponse;
       } catch (err: unknown) {
         const errorMsg = err instanceof Error ? err.message : String(err);
-        const fallbackRoot = explicitRoot ?? requestRootHint ?? process.cwd();
+        const fallbackRoot = explicitRoot ?? requestRootHint ?? sessionClientCwd;
         const errorResponse = enforceResponseLimit(
           { isError: true, content: [{ type: 'text', text: `[INTERNAL_ERROR] ${errorMsg}` }] },
           args.max_bytes as number | undefined
@@ -444,14 +508,16 @@ export function createMcpServer(): Server {
 
   const originalClose = server.close.bind(server);
   server.close = async () => {
-    await runner.close();
+    if (!isDaemonSession) {
+      await runner.close();
+    }
     await originalClose();
   };
 
   return server;
 }
 
-export async function startMcpServer(): Promise<void> {
+export async function runLocalStdioMcpServer(): Promise<void> {
   const server = createMcpServer();
   const transport = new StdioServerTransport();
   const shutdown = async () => {
@@ -461,6 +527,29 @@ export async function startMcpServer(): Promise<void> {
   process.on('SIGINT', () => void shutdown());
   process.on('SIGTERM', () => void shutdown());
   await server.connect(transport);
+}
+
+export async function startMcpServer(options: { noDaemon?: boolean; daemonWorker?: boolean } = {}): Promise<void> {
+  if (options.daemonWorker || process.argv.includes('--daemon-worker')) {
+    const { runStrataDaemonServer } = await import('./daemon/daemon-server');
+    await runStrataDaemonServer();
+    return;
+  }
+
+  const disableDaemon =
+    Boolean(options.noDaemon) ||
+    process.argv.includes('--no-daemon') ||
+    process.env.STRATA_NO_DAEMON === '1';
+
+  if (disableDaemon) {
+    await runLocalStdioMcpServer();
+    return;
+  }
+
+  const { runStrataDaemonProxy } = await import('./daemon/daemon-proxy');
+  await runStrataDaemonProxy({
+    fallbackServe: () => runLocalStdioMcpServer(),
+  });
 }
 
 if (import.meta.main) {

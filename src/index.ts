@@ -11,4 +11,5 @@ export * from './engine/routes';
 export * from './engine/path-resolver';
 export * from './engine/telemetry';
 export * from './tools';
+export * from './analysis-supervisor';
 export * from './mcp';

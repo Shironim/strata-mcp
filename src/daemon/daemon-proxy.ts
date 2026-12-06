@@ -1,0 +1,482 @@
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { closeSync, constants, existsSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createConnection, type Socket } from 'node:net';
+import { resolve } from 'node:path';
+import { STRATA_VERSION } from '../version';
+import type { StrataHelloMessage, StrataHelloResponse } from './daemon-server';
+import {
+  appendStrataDaemonLog,
+  computeStrataBuildHash,
+  ensureStrataDaemonDir,
+  getStrataDaemonPaths,
+  type StrataDaemonPaths,
+} from './paths';
+
+const LOCK_STALE_MS = 10_000;
+const CONNECT_TIMEOUT_MS = 4000;
+
+interface ConnectedDaemonSocket {
+  socket: Socket;
+  leftover: string;
+  ack: StrataHelloResponse;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err: any) {
+    return err?.code !== 'ESRCH';
+  }
+}
+
+function tryAcquireDaemonLock(lockPath: string): boolean {
+  try {
+    const fd = openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+    try {
+      writeFileSync(fd, JSON.stringify({ pid: process.pid, startedAt: Date.now() }));
+    } finally {
+      closeSync(fd);
+    }
+    return true;
+  } catch (err: any) {
+    if (err?.code !== 'EEXIST') return false;
+    try {
+      const raw = readFileSync(lockPath, 'utf8');
+      const parsed = JSON.parse(raw) as { pid?: number; startedAt?: number };
+      const staleByPid = typeof parsed.pid === 'number' && !isPidAlive(parsed.pid);
+      const staleByAge = typeof parsed.startedAt === 'number' && Date.now() - parsed.startedAt > LOCK_STALE_MS;
+      if (staleByPid || staleByAge) {
+        unlinkSync(lockPath);
+        return tryAcquireDaemonLock(lockPath);
+      }
+    } catch {
+      // Lock might be mid-write or already released.
+    }
+    return false;
+  }
+}
+
+function releaseLock(lockPath: string): void {
+  try {
+    unlinkSync(lockPath);
+  } catch {
+    // ignore
+  }
+}
+
+function spawnDetachedDaemonWorker(paths: StrataDaemonPaths): void {
+  const arg1 = process.argv[1];
+  const isCompiledSelf = !arg1 || arg1.startsWith('/$bunfs/') || arg1 === process.execPath;
+  const args = isCompiledSelf ? ['--daemon-worker'] : [arg1, '--daemon-worker'];
+  const child = spawn(process.execPath, args, {
+    detached: true,
+    stdio: 'ignore',
+    env: {
+      ...process.env,
+      STRATA_DAEMON_DIR: paths.dir,
+    },
+  });
+  child.unref();
+}
+
+async function connectAndHandshake(
+  paths: StrataDaemonPaths,
+  hello: StrataHelloMessage
+): Promise<
+  | { ok: true; conn: ConnectedDaemonSocket }
+  | { ok: false; mismatch: boolean; reason: string }
+> {
+  return await new Promise((resolvePromise) => {
+    const socket = createConnection(paths.sockPath);
+    let buffer = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      finish({ ok: false, mismatch: false, reason: 'handshake_timeout' });
+      socket.destroy();
+    }, 3000);
+
+    const finish = (res: { ok: true; conn: ConnectedDaemonSocket } | { ok: false; mismatch: boolean; reason: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.off('data', onData);
+      socket.off('error', onError);
+      socket.off('close', onClose);
+      resolvePromise(res);
+    };
+
+    const onError = (err: any) => {
+      finish({ ok: false, mismatch: false, reason: err?.code || err?.message || 'connect_error' });
+    };
+    const onClose = () => {
+      finish({ ok: false, mismatch: false, reason: 'closed_before_ack' });
+    };
+    const onData = (chunk: Buffer | string) => {
+      buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      const nl = buffer.indexOf('\n');
+      if (nl === -1) return;
+      const line = buffer.slice(0, nl).replace(/\r$/, '');
+      const leftover = buffer.slice(nl + 1);
+      try {
+        const resp = JSON.parse(line) as StrataHelloResponse;
+        if (resp.type === 'hello_mismatch') {
+          socket.destroy();
+          finish({ ok: false, mismatch: true, reason: 'version_mismatch' });
+          return;
+        }
+        if (resp.type === 'hello_ack') {
+          finish({ ok: true, conn: { socket, leftover, ack: resp } });
+          return;
+        }
+      } catch {
+        // invalid response
+      }
+      socket.destroy();
+      finish({ ok: false, mismatch: false, reason: 'invalid_hello_response' });
+    };
+
+    socket.once('connect', () => {
+      socket.write(`${JSON.stringify(hello)}\n`);
+    });
+    socket.on('data', onData);
+    socket.on('error', onError);
+    socket.on('close', onClose);
+  });
+}
+
+async function acquireConnectedDaemon(
+  paths: StrataDaemonPaths,
+  hello: StrataHelloMessage
+): Promise<ConnectedDaemonSocket> {
+  ensureStrataDaemonDir(paths);
+
+  for (let mismatchAttempt = 0; mismatchAttempt < 3; mismatchAttempt++) {
+    if (existsSync(paths.sockPath)) {
+      const attempt = await connectAndHandshake(paths, hello);
+      if (attempt.ok) return attempt.conn;
+      if (attempt.mismatch) {
+        await sleepMs(120 + Math.floor(Math.random() * 80));
+        continue;
+      }
+    }
+
+    const acquired = tryAcquireDaemonLock(paths.lockPath);
+    if (acquired) {
+      try {
+        if (existsSync(paths.sockPath)) {
+          const check = await connectAndHandshake(paths, hello);
+          if (check.ok) return check.conn;
+          if (!check.mismatch) {
+            try { unlinkSync(paths.sockPath); } catch {}
+          }
+        }
+        spawnDetachedDaemonWorker(paths);
+        const deadline = Date.now() + CONNECT_TIMEOUT_MS;
+        let backoff = 25;
+        while (Date.now() < deadline) {
+          if (existsSync(paths.sockPath)) {
+            const conn = await connectAndHandshake(paths, hello);
+            if (conn.ok) return conn.conn;
+            if (conn.mismatch) break;
+          }
+          await sleepMs(backoff);
+          backoff = Math.min(200, backoff * 2);
+        }
+      } finally {
+        releaseLock(paths.lockPath);
+      }
+    } else {
+      const deadline = Date.now() + CONNECT_TIMEOUT_MS;
+      let backoff = 25;
+      while (Date.now() < deadline) {
+        if (existsSync(paths.sockPath)) {
+          const conn = await connectAndHandshake(paths, hello);
+          if (conn.ok) return conn.conn;
+          if (conn.mismatch) break;
+        }
+        await sleepMs(backoff + Math.floor(Math.random() * 25));
+        backoff = Math.min(200, backoff * 2);
+      }
+    }
+  }
+
+  throw new Error('Unable to connect or spawn Strata shared daemon.');
+}
+
+function isIdempotentMethodOrTool(msg: Record<string, unknown>): boolean {
+  const method = msg.method;
+  if (
+    method === 'tools/list' ||
+    method === 'resources/list' ||
+    method === 'resources/read' ||
+    method === 'prompts/list' ||
+    method === 'prompts/get' ||
+    method === 'ping'
+  ) {
+    return true;
+  }
+  if (method === 'tools/call') {
+    const params = msg.params as Record<string, unknown> | undefined;
+    const toolName = params?.name;
+    return (
+      toolName === 'map_workspace' ||
+      toolName === 'inspect_file' ||
+      toolName === 'query_graph' ||
+      toolName === 'read_slice' ||
+      toolName === 'search_code'
+    );
+  }
+  return false;
+}
+
+export async function runStrataDaemonProxy(options: {
+  fallbackServe: () => Promise<void>;
+  paths?: StrataDaemonPaths;
+}): Promise<void> {
+  const paths = options.paths ?? getStrataDaemonPaths();
+  const buildHash = computeStrataBuildHash();
+  const sessionId = randomBytes(8).toString('hex');
+  const clientCwd = process.cwd();
+  const rawAllowed = process.env.STRATA_ALLOWED_ROOT?.trim();
+  const allowedRoot = rawAllowed ? resolve(clientCwd, rawAllowed) : undefined;
+
+  const hello: StrataHelloMessage = {
+    type: 'hello',
+    protocol: 1,
+    version: STRATA_VERSION,
+    buildHash,
+    clientPid: process.pid,
+    clientCwd,
+    ...(allowedRoot ? { allowedRoot } : {}),
+    sessionId,
+  };
+
+  let conn: ConnectedDaemonSocket;
+  try {
+    conn = await acquireConnectedDaemon(paths, hello);
+  } catch (err) {
+    appendStrataDaemonLog(paths, 'proxy_fallback_stdio', {
+      sessionId,
+      reason: err instanceof Error ? err.message : String(err),
+    });
+    await options.fallbackServe();
+    return;
+  }
+
+  let activeSocket = conn.socket;
+  let socketBuffer = conn.leftover;
+  let stdinBuffer = '';
+  let stdinEnded = false;
+  let stopping = false;
+  let reconnecting = false;
+  let cachedInitLine: string | undefined;
+  let cachedInitializedLine: string | undefined;
+  let replayInitId: string | number | null | undefined = undefined;
+
+  const inFlight = new Map<string | number, { rawLine: string; idempotent: boolean; retried: boolean }>();
+
+  const shutdown = (code = 0) => {
+    if (stopping) return;
+    stopping = true;
+    process.stdin.off('data', onStdinData);
+    process.stdin.off('end', onStdinEnd);
+    process.stdin.off('close', onStdinEnd);
+    if (!activeSocket.destroyed) activeSocket.destroy();
+    process.exit(code);
+  };
+
+  const onSig = () => shutdown(0);
+  process.once('SIGINT', onSig);
+  process.once('SIGTERM', onSig);
+
+  const attachSocketHandlers = (sock: Socket, initialLeftover: string) => {
+    socketBuffer = initialLeftover;
+
+    const drainSocket = () => {
+      while (!stopping) {
+        const idx = socketBuffer.indexOf('\n');
+        if (idx === -1) break;
+        const line = socketBuffer.slice(0, idx).replace(/\r$/, '');
+        socketBuffer = socketBuffer.slice(idx + 1);
+        if (!line.trim()) continue;
+        try {
+          const parsed = JSON.parse(line) as { id?: string | number | null };
+          if (parsed.id !== undefined && parsed.id !== null) {
+            if (replayInitId !== undefined && parsed.id === replayInitId) {
+              replayInitId = undefined;
+              continue;
+            }
+            inFlight.delete(parsed.id);
+          }
+        } catch {
+          // Forward verbatim
+        }
+        process.stdout.write(`${line}\n`);
+      }
+    };
+
+    sock.on('data', (chunk: Buffer | string) => {
+      socketBuffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      drainSocket();
+    });
+
+    const onDisconnect = () => {
+      if (stopping || stdinEnded) {
+        shutdown(0);
+        return;
+      }
+      if (reconnecting) return;
+      reconnecting = true;
+      void (async () => {
+        try {
+          appendStrataDaemonLog(paths, 'proxy_auto_respawn', {
+            sessionId,
+            inFlightCount: inFlight.size,
+          });
+          const nextConn = await acquireConnectedDaemon(paths, hello);
+          activeSocket = nextConn.socket;
+          attachSocketHandlers(activeSocket, nextConn.leftover);
+          reconnecting = false;
+
+          if (cachedInitLine) {
+            try {
+              const initObj = JSON.parse(cachedInitLine) as { id?: string | number };
+              if (initObj.id !== undefined) replayInitId = initObj.id;
+            } catch {
+              replayInitId = undefined;
+            }
+            activeSocket.write(`${cachedInitLine}\n`);
+            if (cachedInitializedLine) {
+              activeSocket.write(`${cachedInitializedLine}\n`);
+            }
+          }
+
+          for (const [reqId, entry] of [...inFlight.entries()]) {
+            if (entry.idempotent && !entry.retried) {
+              entry.retried = true;
+              activeSocket.write(`${entry.rawLine}\n`);
+            } else {
+              inFlight.delete(reqId);
+              process.stdout.write(
+                `${JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: reqId,
+                  error: { code: -32000, message: 'Strata daemon restarted mid-request; retry non-idempotent call.' },
+                })}\n`
+              );
+            }
+          }
+        } catch {
+          for (const reqId of inFlight.keys()) {
+            process.stdout.write(
+              `${JSON.stringify({
+                jsonrpc: '2.0',
+                id: reqId,
+                error: { code: -32000, message: 'Strata daemon connection lost and respawn failed.' },
+              })}\n`
+            );
+          }
+          shutdown(1);
+        }
+      })();
+    };
+
+    sock.once('close', onDisconnect);
+    sock.on('error', () => {});
+
+    if (socketBuffer.length > 0) {
+      queueMicrotask(drainSocket);
+    }
+  };
+
+  attachSocketHandlers(activeSocket, conn.leftover);
+
+  const onStdinData = (chunk: Buffer | string) => {
+    stdinBuffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    while (!stopping) {
+      const idx = stdinBuffer.indexOf('\n');
+      if (idx === -1) break;
+      const line = stdinBuffer.slice(0, idx).replace(/\r$/, '');
+      stdinBuffer = stdinBuffer.slice(idx + 1);
+      if (!line.trim()) continue;
+      try {
+        const parsed = JSON.parse(line) as Record<string, unknown>;
+        if (parsed.method === 'initialize') cachedInitLine = line;
+        else if (parsed.method === 'notifications/initialized') cachedInitializedLine = line;
+        if (parsed.id !== undefined && parsed.id !== null && typeof parsed.method === 'string') {
+          inFlight.set(parsed.id as string | number, {
+            rawLine: line,
+            idempotent: isIdempotentMethodOrTool(parsed),
+            retried: false,
+          });
+        }
+      } catch {
+        // Forward verbatim
+      }
+      if (!activeSocket.destroyed) {
+        activeSocket.write(`${line}\n`);
+      }
+    }
+  };
+
+  const onStdinEnd = () => {
+    stdinEnded = true;
+    shutdown(0);
+  };
+
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', onStdinData);
+  process.stdin.once('end', onStdinEnd);
+  process.stdin.once('close', onStdinEnd);
+  process.stdin.resume();
+
+  await new Promise<void>(() => {});
+}
+
+export function stopStrataDaemon(paths: StrataDaemonPaths = getStrataDaemonPaths()): { stopped: boolean; pid?: number } {
+  try {
+    if (!existsSync(paths.pidPath)) return { stopped: false };
+    const meta = JSON.parse(readFileSync(paths.pidPath, 'utf8')) as { pid?: number };
+    if (typeof meta.pid !== 'number' || !isPidAlive(meta.pid)) {
+      try { unlinkSync(paths.pidPath); } catch {}
+      try { if (existsSync(paths.sockPath)) unlinkSync(paths.sockPath); } catch {}
+      return { stopped: false };
+    }
+    process.kill(meta.pid, 'SIGTERM');
+    return { stopped: true, pid: meta.pid };
+  } catch {
+    return { stopped: false };
+  }
+}
+
+export function getStrataDaemonStatus(paths: StrataDaemonPaths = getStrataDaemonPaths()): {
+  running: boolean;
+  pid?: number;
+  version?: string;
+  buildHash?: string;
+  sockPath: string;
+} {
+  try {
+    if (!existsSync(paths.pidPath)) return { running: false, sockPath: paths.sockPath };
+    const meta = JSON.parse(readFileSync(paths.pidPath, 'utf8')) as {
+      pid?: number;
+      version?: string;
+      buildHash?: string;
+    };
+    const alive = typeof meta.pid === 'number' && isPidAlive(meta.pid);
+    return {
+      running: alive,
+      ...(alive ? { pid: meta.pid, version: meta.version, buildHash: meta.buildHash } : {}),
+      sockPath: paths.sockPath,
+    };
+  } catch {
+    return { running: false, sockPath: paths.sockPath };
+  }
+}
