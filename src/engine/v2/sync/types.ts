@@ -29,7 +29,7 @@ export interface FastSyncOptions extends WarmDbOptions {
 }
 
 export interface FastSyncStats {
-  mode: 'git-fast-path' | 'watcher-clean' | 'watcher-dirty' | 'incremental' | 'full';
+  mode: 'git-fast-path' | 'git-delta' | 'watcher-clean' | 'watcher-dirty' | 'incremental' | 'full';
   packagesSynced: number;
   added: number;
   modified: number;

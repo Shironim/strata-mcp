@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
-import { extname } from 'node:path';
+import { extname, resolve } from 'node:path';
 import { ANALYSIS_FINGERPRINT } from '../../version';
 import { defaultPluginRegistry } from '../../plugins';
 import { canonicalizePath } from '../path-resolver';
@@ -13,8 +13,10 @@ import {
 } from './workspace-packages';
 import { extractTier1File } from './symbol-extractor';
 import { DEFAULT_PARALLEL_PARSE_THRESHOLD, parseFilesInWorkerPool } from './parse-pool';
+import { linkWorkspaceEdges } from './graph-linker';
 import { persistSyncBatch } from './sync/db-writer';
 import { executeDirtySyncV3 } from './sync/dirty-sync';
+import { captureGitSyncBaseline, resolveGitDelta } from './sync/git-delta';
 import {
   computeGitStateFingerprint,
   getMeta,
@@ -94,6 +96,49 @@ export async function syncWorkspaceV3(
         durationMs: Math.round((performance.now() - start) * 100) / 100,
         workspaceRevision: existingRevision,
       };
+    }
+
+    // Level 1: O(ΔF) Git-delta fast path when repository baseline exists and config/packages are unchanged
+    if (
+      existingRevision &&
+      getMeta(db, 'packages_fingerprint') === pkgFingerprint
+    ) {
+      let prevDirty: string[] = [];
+      try {
+        const rawDirty = getMeta(db, 'last_synced_dirty_paths');
+        if (rawDirty) {
+          const parsed = JSON.parse(rawDirty);
+          if (Array.isArray(parsed)) prevDirty = parsed.filter((p): p is string => typeof p === 'string');
+        }
+      } catch {
+        prevDirty = [];
+      }
+
+      const delta = resolveGitDelta(absRoot, getMeta(db, 'last_synced_git_sha'), prevDirty);
+      if (delta.ok) {
+        const dirtyAbsPaths = [...delta.changedRelPaths, ...delta.deletedRelPaths].map((rel) =>
+          resolve(absRoot, rel)
+        );
+        const dirtyStats = await executeDirtySyncV3(absRoot, dirtyAbsPaths, { ...options, db });
+        const baseline = captureGitSyncBaseline(absRoot);
+        db.transaction(() => {
+          if (baseline) {
+            setMeta(db, 'last_synced_git_sha', baseline.headSha);
+            setMeta(db, 'last_synced_dirty_paths', JSON.stringify(baseline.dirtyRelPaths));
+            if (baseline.dirtyRelPaths.length === 0) {
+              setMeta(db, 'git_clean_head', `clean:${baseline.headSha}`);
+            } else {
+              db.run("DELETE FROM meta WHERE key = 'git_clean_head'");
+            }
+          }
+        }).immediate();
+
+        return {
+          ...dirtyStats,
+          mode: 'git-delta',
+          durationMs: Math.round((performance.now() - start) * 100) / 100,
+        };
+      }
     }
   }
 
@@ -284,9 +329,18 @@ export async function syncWorkspaceV3(
     durationMs: Math.round(performance.now() - scanStart),
   });
 
-  // Stage 2: Parse & extract symbols/edges for added / modified files in memory
+  // Stage 2: Parse & extract symbols/edges (chunked streaming when > 500 files to bound peak RAM)
+  const SYNC_CHUNK_SIZE = 500;
   const parseStart = performance.now();
   emitProgress?.({ stage: 'parse', status: 'start', completed: 0, total: toExtract.length });
+
+  const useChunkedStreaming = toExtract.length > SYNC_CHUNK_SIZE;
+  const useFullFtsRebuild =
+    effectiveForce ||
+    existingFiles.size === 0 ||
+    deletedPkgCount > 0 ||
+    toExtract.length > existingFiles.size / 2;
+  const streamedFileIdByPath = new Map<string, number>();
 
   const extractedBatch: ExtractedBatchItem[] = [];
   let added = 0;
@@ -295,119 +349,151 @@ export async function syncWorkspaceV3(
   let totalExtractedEdges = 0;
   let workersUsed = 1;
 
-  const parallelThreshold = options.parallelThreshold ?? DEFAULT_PARALLEL_PARSE_THRESHOLD;
-  const parallelResult =
-    toExtract.length >= parallelThreshold
-      ? await parseFilesInWorkerPool({
-          items: toExtract.map((item) => {
-            const prev = existingFiles.get(item.filePath);
-            return {
-              filePath: item.filePath,
-              pkgKey: item.pkg.packageKey,
-              mtime: item.mtime,
-              size: item.size,
-              isNew: item.isNew,
-              prevId: prev?.id,
-              prevContentHash: prev?.contentHash,
-            };
-          }),
-          allPackages,
-          knownFiles,
-          force: effectiveForce,
-          maxWorkers: options.maxWorkers,
-          onProgress: (completed, total) => {
-            emitProgress?.({ stage: 'parse', status: 'progress', completed, total });
-          },
-        })
-      : null;
+  const parseChunk = async (
+    chunkItems: typeof toExtract,
+    chunkIndex: number
+  ): Promise<void> => {
+    const chunkBatch: ExtractedBatchItem[] = [];
+    const chunkMtimeUpdates: Array<{ id: number; mtime: number; size: number }> = [];
+    const parallelThreshold = options.parallelThreshold ?? DEFAULT_PARALLEL_PARSE_THRESHOLD;
+    const baseCompleted = parsedCount;
 
-  if (parallelResult) {
-    workersUsed = parallelResult.workersUsed;
-    parsedCount = parallelResult.parsedCount;
+    const parallelResult =
+      chunkItems.length >= parallelThreshold
+        ? await parseFilesInWorkerPool({
+            items: chunkItems.map((item) => {
+              const prev = existingFiles.get(item.filePath);
+              return {
+                filePath: item.filePath,
+                pkgKey: item.pkg.packageKey,
+                mtime: item.mtime,
+                size: item.size,
+                isNew: item.isNew,
+                prevId: prev?.id,
+                prevContentHash: prev?.contentHash,
+              };
+            }),
+            allPackages,
+            knownFiles,
+            force: effectiveForce,
+            maxWorkers: options.maxWorkers,
+            onProgress: (completed) => {
+              emitProgress?.({
+                stage: 'parse',
+                status: 'progress',
+                completed: baseCompleted + completed,
+                total: toExtract.length,
+              });
+            },
+          })
+        : null;
 
-    if (parallelResult.mtimeOnlyUpdates.length > 0) {
-      db.transaction(() => {
-        const updStmt = db.prepare('UPDATE files SET mtime = ?, size = ? WHERE id = ?');
-        for (const upd of parallelResult.mtimeOnlyUpdates) {
-          updStmt.run(upd.mtime, upd.size, upd.id);
-        }
-      }).immediate();
+    if (parallelResult) {
+      workersUsed = Math.max(workersUsed, parallelResult.workersUsed);
+      parsedCount += parallelResult.parsedCount;
+      chunkMtimeUpdates.push(...parallelResult.mtimeOnlyUpdates);
       unchanged += parallelResult.mtimeOnlyUpdates.length;
-    }
 
-    for (const item of parallelResult.extracted) {
-      if (item.isNew) added++;
-      else modified++;
-      totalExtractedEdges += item.result.edges.length;
-      extractedBatch.push({
-        result: item.result,
-        pkgId: pkgIdByKey.get(item.pkgKey)!,
-        mtime: item.mtime,
-        size: item.size,
-        isNew: item.isNew,
-      });
-    }
-  } else {
-    const importCache = new Map<string, string | undefined>();
-    const mtimeOnlyUpdates: Array<{ id: number; mtime: number; size: number }> = [];
-
-    for (let i = 0; i < toExtract.length; i += IO_BATCH_SIZE) {
-      const batch = toExtract.slice(i, i + IO_BATCH_SIZE);
-      const contents = await Promise.all(batch.map((item) => fs.readFile(item.filePath, 'utf8')));
-      for (let j = 0; j < batch.length; j++) {
-        const item = batch[j]!;
-        const content = contents[j]!;
-        const contentHash = createHash('sha256').update(content).digest('hex');
-        const prev = existingFiles.get(item.filePath);
-
-        // Content hash identical despite mtime touch -> batch mtime update, skip re-extract
-        if (!effectiveForce && prev && prev.contentHash === contentHash) {
-          mtimeOnlyUpdates.push({ id: prev.id, mtime: item.mtime, size: item.size });
-          unchanged++;
-          parsedCount++;
-          continue;
-        }
-
-        const extracted = extractTier1File(
-          item.filePath,
-          content,
-          item.pkg,
-          allPackages,
-          contentHash,
-          importCache,
-          knownFiles
-        );
-        parsedCount++;
-        if (!extracted) continue;
-
+      for (const item of parallelResult.extracted) {
         if (item.isNew) added++;
         else modified++;
-        totalExtractedEdges += extracted.edges.length;
-
-        extractedBatch.push({
-          result: extracted,
-          pkgId: pkgIdByKey.get(item.pkg.packageKey)!,
+        totalExtractedEdges += item.result.edges.length;
+        chunkBatch.push({
+          result: item.result,
+          pkgId: pkgIdByKey.get(item.pkgKey)!,
           mtime: item.mtime,
           size: item.size,
           isNew: item.isNew,
         });
       }
-      emitProgress?.({
-        stage: 'parse',
-        status: 'progress',
-        completed: parsedCount,
-        total: toExtract.length,
-      });
+    } else {
+      const importCache = new Map<string, string | undefined>();
+      for (let i = 0; i < chunkItems.length; i += IO_BATCH_SIZE) {
+        const batch = chunkItems.slice(i, i + IO_BATCH_SIZE);
+        const contents = await Promise.all(batch.map((item) => fs.readFile(item.filePath, 'utf8')));
+        for (let j = 0; j < batch.length; j++) {
+          const item = batch[j]!;
+          const content = contents[j]!;
+          const contentHash = createHash('sha256').update(content).digest('hex');
+          const prev = existingFiles.get(item.filePath);
+
+          if (!effectiveForce && prev && prev.contentHash === contentHash) {
+            chunkMtimeUpdates.push({ id: prev.id, mtime: item.mtime, size: item.size });
+            unchanged++;
+            parsedCount++;
+            continue;
+          }
+
+          const extracted = extractTier1File(
+            item.filePath,
+            content,
+            item.pkg,
+            allPackages,
+            contentHash,
+            importCache,
+            knownFiles
+          );
+          parsedCount++;
+          if (!extracted) continue;
+
+          if (item.isNew) added++;
+          else modified++;
+          totalExtractedEdges += extracted.edges.length;
+
+          chunkBatch.push({
+            result: extracted,
+            pkgId: pkgIdByKey.get(item.pkg.packageKey)!,
+            mtime: item.mtime,
+            size: item.size,
+            isNew: item.isNew,
+          });
+        }
+        emitProgress?.({
+          stage: 'parse',
+          status: 'progress',
+          completed: parsedCount,
+          total: toExtract.length,
+        });
+      }
     }
 
-    if (mtimeOnlyUpdates.length > 0) {
-      const updateMtimeStmt = db.prepare('UPDATE files SET mtime = ?, size = ? WHERE id = ?');
+    if (useChunkedStreaming) {
       db.transaction(() => {
-        for (const u of mtimeOnlyUpdates) {
-          updateMtimeStmt.run(u.mtime, u.size, u.id);
+        if (chunkMtimeUpdates.length > 0) {
+          const updStmt = db.prepare('UPDATE files SET mtime = ?, size = ? WHERE id = ?');
+          for (const upd of chunkMtimeUpdates) {
+            updStmt.run(upd.mtime, upd.size, upd.id);
+          }
         }
+        persistSyncBatch(db, {
+          deletedFileIds: chunkIndex === 0 ? deletedFileIds : [],
+          extractedBatch: chunkBatch,
+          fileIdByPath: streamedFileIdByPath,
+          useFullFtsRebuild,
+          loadAllFilesForEdges: false,
+          skipEdgeLinking: true,
+        });
       }).immediate();
+    } else {
+      if (chunkMtimeUpdates.length > 0) {
+        const updateMtimeStmt = db.prepare('UPDATE files SET mtime = ?, size = ? WHERE id = ?');
+        db.transaction(() => {
+          for (const u of chunkMtimeUpdates) {
+            updateMtimeStmt.run(u.mtime, u.size, u.id);
+          }
+        }).immediate();
+      }
+      extractedBatch.push(...chunkBatch);
     }
+  };
+
+  if (useChunkedStreaming) {
+    let chunkIndex = 0;
+    for (let i = 0; i < toExtract.length; i += SYNC_CHUNK_SIZE) {
+      await parseChunk(toExtract.slice(i, i + SYNC_CHUNK_SIZE), chunkIndex++);
+    }
+  } else if (toExtract.length > 0) {
+    await parseChunk(toExtract, 0);
   }
 
   emitProgress?.({
@@ -446,30 +532,32 @@ export async function syncWorkspaceV3(
     durationMs: Math.round(performance.now() - resolveStart),
   });
 
-  // Stage 4: Commit everything atomically in a single SQLite transaction
+  // Stage 4: Commit remaining changes / edge-linking atomically
   const commitStart = performance.now();
   emitProgress?.({ stage: 'commit', status: 'start' });
-
-  const useFullFtsRebuild =
-    effectiveForce ||
-    existingFiles.size === 0 ||
-    deletedPkgCount > 0 ||
-    extractedBatch.length > existingFiles.size / 2;
 
   const prevPkgFingerprint = getMeta(db, 'packages_fingerprint');
   let workspaceRevision = getWorkspaceRevision(db);
   // Compute git state outside the SQLite write lock to avoid blocking concurrent readers/writers
   const gitState = !effectivePackageKey ? computeGitStateFingerprint(absRoot) : null;
+  const gitBaseline = !effectivePackageKey ? captureGitSyncBaseline(absRoot) : null;
+  const totalChanges = added + modified;
 
   db.transaction(() => {
-    const fileIdByPath = new Map<string, number>();
-    persistSyncBatch(db, {
-      deletedFileIds,
-      extractedBatch,
-      fileIdByPath,
-      useFullFtsRebuild,
-      loadAllFilesForEdges: true,
-    });
+    const fileIdByPath = useChunkedStreaming ? streamedFileIdByPath : new Map<string, number>();
+    if (useChunkedStreaming) {
+      const allFileRows = db.query('SELECT id, path FROM files').all() as Array<{ id: number; path: string }>;
+      for (const row of allFileRows) fileIdByPath.set(row.path, row.id);
+      linkWorkspaceEdges(db);
+    } else {
+      persistSyncBatch(db, {
+        deletedFileIds,
+        extractedBatch,
+        fileIdByPath,
+        useFullFtsRebuild,
+        loadAllFilesForEdges: true,
+      });
+    }
 
     // Update routes per package
     const clearPkgRoutesStmt = db.prepare('DELETE FROM routes WHERE package_id = ?');
@@ -496,7 +584,7 @@ export async function syncWorkspaceV3(
     }
 
     // Full FTS5 rebuild only on bulk/initial sync or package deletion; incremental updates already applied above
-    if (useFullFtsRebuild && (extractedBatch.length > 0 || deletedFileIds.length > 0 || deletedPkgCount > 0)) {
+    if (useFullFtsRebuild && (totalChanges > 0 || deletedFileIds.length > 0 || deletedPkgCount > 0)) {
       db.run("INSERT INTO symbols_fts(symbols_fts) VALUES ('rebuild')");
     }
 
@@ -505,11 +593,17 @@ export async function syncWorkspaceV3(
     if (!effectivePackageKey) {
       if (gitState) setMeta(db, 'git_clean_head', gitState);
       else db.run("DELETE FROM meta WHERE key = 'git_clean_head'");
+      if (gitBaseline) {
+        setMeta(db, 'last_synced_git_sha', gitBaseline.headSha);
+        setMeta(db, 'last_synced_dirty_paths', JSON.stringify(gitBaseline.dirtyRelPaths));
+      } else {
+        db.run("DELETE FROM meta WHERE key IN ('last_synced_git_sha', 'last_synced_dirty_paths')");
+      }
     }
 
     if (
       !workspaceRevision ||
-      extractedBatch.length > 0 ||
+      totalChanges > 0 ||
       deletedFileIds.length > 0 ||
       deletedPkgCount > 0 ||
       engineChanged ||

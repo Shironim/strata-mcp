@@ -242,6 +242,7 @@ export class WarmDatabasePool {
       db.run('PRAGMA synchronous = NORMAL;');
       db.run('PRAGMA foreign_keys = ON;');
       db.run('PRAGMA cache_size = -16384;');
+      db.run('PRAGMA mmap_size = 67108864;');
       initSchemaV3(db);
     } catch (err) {
       db.close();

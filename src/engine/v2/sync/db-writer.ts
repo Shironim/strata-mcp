@@ -14,9 +14,10 @@ export function persistSyncBatch(
     fileIdByPath: Map<string, number>;
     useFullFtsRebuild: boolean;
     loadAllFilesForEdges: boolean;
+    skipEdgeLinking?: boolean;
   }
 ): void {
-  const { deletedFileIds, extractedBatch, fileIdByPath, useFullFtsRebuild, loadAllFilesForEdges } = params;
+  const { deletedFileIds, extractedBatch, fileIdByPath, useFullFtsRebuild, loadAllFilesForEdges, skipEdgeLinking } = params;
   const selectFileSymbolsStmt = db.prepare(
     'SELECT id, name, signature FROM symbols WHERE file_id = ?'
   );
@@ -177,6 +178,10 @@ export function persistSyncBatch(
         edge.payload ? JSON.stringify(edge.payload) : null
       );
     }
+  }
+
+  if (skipEdgeLinking) {
+    return;
   }
 
   const isPartialIncrementalEdit =
