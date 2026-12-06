@@ -1,4 +1,4 @@
-# Strata Standalone Binary Installer for Windows PowerShell
+﻿# Strata Standalone Binary Installer for Windows PowerShell
 # Usage:
 #   irm https://raw.githubusercontent.com/Shironim/strata-mcp/master/scripts/install.ps1 | iex
 #
@@ -137,7 +137,7 @@ try {
     # 9. Done Banner
     Write-Host ""
     Write-Host "✨ Strata MCP installed successfully!" -ForegroundColor Green
-    Write-Host "You can now run 'strata --help' or configure it in your MCP client:" -ForegroundColor White
+    Write-Host "You can now run 'strata --help' or 'strata init' inside your project (antigravity | claude | codex | opencode):" -ForegroundColor White
     Write-Host ""
     Write-Host "  Command: $TargetExe" -ForegroundColor Cyan
     Write-Host '  Args: ["serve"]' -ForegroundColor Cyan

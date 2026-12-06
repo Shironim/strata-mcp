@@ -163,7 +163,7 @@ esac
 
 # 10. Final Success Banner
 printf "\n${GREEN}${BOLD}✨ Strata MCP installed successfully!${RESET}\n"
-printf "Run '${CYAN}strata --help${RESET}' to get started or configure it in your MCP client:\n\n"
+printf "Run '${CYAN}strata --help${RESET}' or '${CYAN}strata init${RESET}' inside your project (antigravity | claude | codex | opencode):\n\n"
 printf "  ${BOLD}Command:${RESET} %s/strata\n" "${INSTALL_DIR}"
 printf "  ${BOLD}Args:${RESET} [\"serve\"]\n\n"
 

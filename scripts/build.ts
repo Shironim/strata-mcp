@@ -34,9 +34,9 @@ console.log(uiOutPath);
 // Emit TypeScript declarations into <outdir>/types and expose <outdir>/index.d.ts
 const typesOutDir = resolve(outdir, 'types');
 rmSync(typesOutDir, { recursive: true, force: true });
-const tscBin = resolve(root, 'node_modules', '.bin', process.platform === 'win32' ? 'tsc.exe' : 'tsc');
+const tscEntry = resolve(root, 'node_modules', 'typescript', 'bin', 'tsc');
 const tscProc = Bun.spawnSync(
-  [tscBin, '-p', resolve(root, 'tsconfig.build.json'), '--outDir', typesOutDir],
+  [process.execPath, tscEntry, '-p', resolve(root, 'tsconfig.build.json'), '--outDir', typesOutDir],
   { cwd: root, stdout: 'inherit', stderr: 'inherit' }
 );
 if (tscProc.exitCode !== 0) {

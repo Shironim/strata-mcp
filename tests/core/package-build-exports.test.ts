@@ -123,8 +123,8 @@ void main();
     );
 
     // 1. Consumer typecheck against published dist/index.d.ts must pass
-    const tscBin = join(repoRoot, 'node_modules', '.bin', process.platform === 'win32' ? 'tsc.exe' : 'tsc');
-    const tscRes = Bun.spawnSync([tscBin, '-p', join(consumerDir, 'tsconfig.json')], {
+    const tscEntry = join(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc');
+    const tscRes = Bun.spawnSync([process.execPath, tscEntry, '-p', join(consumerDir, 'tsconfig.json')], {
       cwd: consumerDir,
     });
     if (tscRes.exitCode !== 0) {
