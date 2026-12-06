@@ -25,7 +25,8 @@ const READ_ONLY_ANNOTATIONS = {
 const MAX_BYTES_PROPERTY = {
   type: 'integer',
   minimum: 512,
-  description: 'Optional maximum UTF-8 response byte budget (defaults to 16384). Increase when retrying after BUDGET_RESPONSE_TOO_LARGE.',
+  description:
+    'Optional maximum UTF-8 response byte budget (defaults to 16384; 32768 for map_workspace view="health"). Increase when retrying after BUDGET_RESPONSE_TOO_LARGE.',
 } as const;
 
 const EXPECTED_REVISION_PROPERTY = {
@@ -34,11 +35,26 @@ const EXPECTED_REVISION_PROPERTY = {
     'Optional workspaceRevision snapshot token from a prior call; rejects with STALE_REVISION if the workspace index changed.',
 } as const;
 
+const SHARED_RUNTIME_PROPERTIES = {
+  session_id: {
+    type: 'string',
+    description: 'Optional logical session ID to remember and reuse the resolved workspace root.',
+  },
+  trace_id: {
+    type: 'string',
+    description: 'Optional correlation trace ID recorded in local telemetry logs.',
+  },
+  include_structured: {
+    type: 'boolean',
+    description: 'When true, also attaches structuredContent alongside compact text output.',
+  },
+} as const;
+
 export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
   {
     name: 'map_workspace',
     description:
-      'Start here to orient in a frontend workspace or monorepo without reading file bodies. Returns package topology, frameworks, routes, file inventory, or unused component candidates (and opens the Strata Explorer UI when supported).',
+      'Start here to orient in a frontend workspace or monorepo without reading file bodies. Supports 6 views: overview, packages, routes, files, flows (outbound HTTP/Inertia), and health (8 architectural signals + snapshots), and opens Strata Explorer UI when supported.',
     annotations: READ_ONLY_ANNOTATIONS,
     _meta: {
       ui: {
@@ -143,6 +159,7 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
         },
         expected_revision: EXPECTED_REVISION_PROPERTY,
         max_bytes: MAX_BYTES_PROPERTY,
+        ...SHARED_RUNTIME_PROPERTIES,
       },
     },
   },
@@ -189,6 +206,7 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
         },
         expected_revision: EXPECTED_REVISION_PROPERTY,
         max_bytes: MAX_BYTES_PROPERTY,
+        ...SHARED_RUNTIME_PROPERTIES,
       },
     },
   },
@@ -277,7 +295,7 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
           type: 'boolean',
           default: true,
           description:
-            'For references and impact queries: excludes framework-generated files (.nuxt/, .next/, .output/, .svelte-kit/, dist/) from results and emits a summary diagnostic instead (default: true).',
+            'For references, impact, and component_tree queries: excludes framework-generated files (.nuxt/, .next/, .output/, .svelte-kit/, dist/) from results and emits a summary diagnostic instead (default: true).',
         },
         limit: {
           type: 'integer',
@@ -302,6 +320,7 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
         },
         expected_revision: EXPECTED_REVISION_PROPERTY,
         max_bytes: MAX_BYTES_PROPERTY,
+        ...SHARED_RUNTIME_PROPERTIES,
       },
     },
   },
@@ -371,6 +390,7 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
         },
         expected_revision: EXPECTED_REVISION_PROPERTY,
         max_bytes: MAX_BYTES_PROPERTY,
+        ...SHARED_RUNTIME_PROPERTIES,
       },
     },
   },
@@ -451,6 +471,7 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
         },
         expected_revision: EXPECTED_REVISION_PROPERTY,
         max_bytes: MAX_BYTES_PROPERTY,
+        ...SHARED_RUNTIME_PROPERTIES,
       },
     },
   },
