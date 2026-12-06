@@ -143,7 +143,7 @@ export async function detectProjectProfile(projectRoot: string): Promise<Detecte
  */
 export function detectExistingHarnesses(projectRoot: string): Exclude<AgentHarness, 'all' | 'skip'>[] {
   const detected: Exclude<AgentHarness, 'all' | 'skip'>[] = [];
-  if (existsSync(join(projectRoot, '.gemini')) || existsSync(join(projectRoot, 'GEMINI.md'))) {
+  if (existsSync(join(projectRoot, '.agents')) || existsSync(join(projectRoot, '.gemini')) || existsSync(join(projectRoot, 'GEMINI.md'))) {
     detected.push('antigravity');
   }
   if (
@@ -162,9 +162,6 @@ export function detectExistingHarnesses(projectRoot: string): Exclude<AgentHarne
     existsSync(join(projectRoot, '.opencode'))
   ) {
     detected.push('opencode');
-  }
-  if (existsSync(join(projectRoot, '.agents'))) {
-    detected.push('agents');
   }
   return detected;
 }
@@ -205,23 +202,17 @@ export function parseHarnessArg(arg?: string): AgentHarness[] {
         mapped = 'opencode';
         break;
       case '5':
-      case 'agents':
-      case '.agents':
-      case 'general':
-        mapped = 'agents';
-        break;
-      case '6':
       case 'all':
         mapped = 'all';
         break;
-      case '7':
+      case '6':
       case 'skip':
       case 'none':
         mapped = 'skip';
         break;
       default:
         throw new Error(
-          `Unknown agent harness: '${token}'. Valid options: antigravity, claude, codex, opencode, agents, all, skip (or 1-7)`
+          `Unknown agent harness: '${token}'. Valid options: antigravity, claude, codex, opencode, all, skip (or 1-6)`
         );
     }
     if (!parsed.includes(mapped)) {
@@ -241,22 +232,20 @@ async function promptHarnessChoice(detected: Exclude<AgentHarness, 'all' | 'skip
     claude: '2',
     codex: '3',
     opencode: '4',
-    agents: '5',
   };
-  const defaultChoice = detected.length === 1 ? singleDefaultMap[detected[0]!] : '6';
+  const defaultChoice = detected.length === 1 ? singleDefaultMap[detected[0]!] : '5';
 
   console.log(`?  Select AI Agent Harness to configure for this project:`);
-  console.log(`   [1] Google Antigravity (.agents/skills/, .agents/rules/, .agents/hooks/, .agents/mcp.json + global MCP notice)${mark('antigravity')}`);
+  console.log(`   [1] Google Antigravity (.agents/skills/, .agents/rules/, .agents/hooks/ + global MCP notice)${mark('antigravity')}`);
   console.log(`   [2] Claude Code        (.mcp.json, .claude/settings.json, CLAUDE.md, .claude/skills/, .claude/hooks/)${mark('claude')}`);
   console.log(`   [3] OpenAI Codex       (.codex/config.toml, AGENTS.md, .codex/skills/, .codex/hooks/)${mark('codex')}`);
-  console.log(`   [4] OpenCode           (opencode.json, AGENTS.md, opencode/skills/, .opencode/plugin/)${mark('opencode')}`);
-  console.log(`   [5] .agents (General)  (.agents/mcp.json, AGENTS.md, .agents/skills/, .agents/hooks/)${mark('agents')}`);
-  console.log(`   [6] All (Multi-Harness)`);
-  console.log(`   [7] Skip MCP Config    (Guidance & SQLite index only)\n`);
+  console.log(`   [4] OpenCode           (opencode.json, AGENTS.md, .opencode/skills/, .opencode/plugins/)${mark('opencode')}`);
+  console.log(`   [5] All (Multi-Harness)`);
+  console.log(`   [6] Skip MCP Config    (Guidance & SQLite index only)\n`);
 
   const rl = readline.createInterface({ input, output });
   try {
-    const answer = await rl.question(`Enter choice [1-7] (default: ${defaultChoice}): `);
+    const answer = await rl.question(`Enter choice [1-6] (default: ${defaultChoice}): `);
     const choice = answer.trim() || defaultChoice;
     return parseHarnessArg(choice);
   } finally {
@@ -415,9 +404,10 @@ export async function handleStrataInit(options: StrataInitOptions = {}): Promise
   console.log(`${cyan}└${reset}  ${bold}${green}Initialization complete!${reset} Your project is equipped with Strata AST intelligence. 🚀`);
 
   if (selectedHarnesses.includes('antigravity') || selectedHarnesses.includes('all')) {
-    console.log(`\n   \x1b[33m!\x1b[0m  ${bold}Antigravity Global MCP Notice:${reset}`);
-    console.log(`      Antigravity IDE & CLI only load MCP servers from global config (not workspace .agents/mcp.json).`);
-    console.log(`      If not already registered, add ${bold}strata${reset} manually to:`);
+    console.log(`\n   \x1b[33m!\x1b[0m  ${bold}Antigravity Global Scope Notice (IDE & CLI):${reset}`);
+    console.log(`      • Skills (${cyan}.agents/skills/${reset}) and rules (${cyan}.agents/rules/${reset}) work per project.`);
+    console.log(`      • Hooks do NOT run per project: copy ${cyan}.agents/hooks/${reset} & ${cyan}.agents/hooks.json${reset} entries to your global Antigravity hooks config (${cyan}~/.gemini/antigravity/${reset} or ${cyan}~/.gemini/antigravity-cli/${reset}).`);
+    console.log(`      • MCP servers do NOT run per project for Antigravity. Register ${bold}strata${reset} globally in:`);
     console.log(`        • IDE: ${cyan}~/.gemini/antigravity/mcp_config.json${reset}`);
     console.log(`        • CLI: ${cyan}~/.gemini/antigravity-cli/mcp_config.json${reset}`);
     console.log(`      ${dim}{ "mcpServers": { "strata": { "command": "strata", "args": ["serve"] } } }${reset}`);

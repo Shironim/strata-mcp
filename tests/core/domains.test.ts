@@ -240,24 +240,23 @@ describe('Domain Code Detection & Multi-Nested Folder Traversal', () => {
     expect(heroClass.layer).toBe('component');
   });
 
-  it('detects and classifies AI agent harness configurations (.gemini, .agents, .claude, .codex, opencode)', async () => {
+  it('detects and classifies AI agent harness configurations (.agents, .claude, .codex, .opencode)', async () => {
     tempDir = join(tmpdir(), `strata-ai-harness-test-${Date.now()}`);
     await fs.mkdir(tempDir, { recursive: true });
 
-    // Google Antigravity config
-    const geminiDir = join(tempDir, '.gemini', 'skills', 'strata');
-    await fs.mkdir(geminiDir, { recursive: true });
-    await fs.writeFile(join(geminiDir, 'SKILL.md'), '# Antigravity Skill', 'utf8');
-    await fs.writeFile(join(tempDir, 'GEMINI.md'), '# Gemini Rules', 'utf8');
-
-    // .agents (general) config
+    // Google Antigravity (.agents/) config + legacy GEMINI.md
     const agentsDir = join(tempDir, '.agents', 'rules');
     await fs.mkdir(agentsDir, { recursive: true });
-    await fs.writeFile(join(agentsDir, 'rules.md'), '# General Agent Rules', 'utf8');
+    await fs.writeFile(join(agentsDir, 'rules.md'), '# Antigravity Rules', 'utf8');
     await fs.writeFile(join(tempDir, 'AGENTS.md'), '# Agents Instructions', 'utf8');
 
-    // Opencode folder config
-    const opencodeDir = join(tempDir, 'opencode', 'skills', 'use-strata');
+    // Claude Code config
+    const claudeDir = join(tempDir, '.claude', 'skills', 'use-strata');
+    await fs.mkdir(claudeDir, { recursive: true });
+    await fs.writeFile(join(claudeDir, 'SKILL.md'), '# Claude Skill', 'utf8');
+
+    // OpenCode folder config (.opencode/)
+    const opencodeDir = join(tempDir, '.opencode', 'skills', 'use-strata');
     await fs.mkdir(opencodeDir, { recursive: true });
     await fs.writeFile(join(opencodeDir, 'SKILL.md'), '# OpenCode Skill', 'utf8');
 
@@ -271,25 +270,24 @@ describe('Domain Code Detection & Multi-Nested Folder Traversal', () => {
 
     const harnessNames = resolution.agentHarnesses.map((h) => h.harness);
     expect(harnessNames).toContain('Google Antigravity');
-    expect(harnessNames).toContain('.agents (general)');
+    expect(harnessNames).toContain('Claude Code');
     expect(harnessNames).toContain('OpenCode');
 
-    const geminiHarness = resolution.agentHarnesses.find((h) => h.harness === 'Google Antigravity');
-    expect(geminiHarness?.hasRules).toBe(true);
-    expect(geminiHarness?.hasSkills).toBe(true);
+    const antigravityHarness = resolution.agentHarnesses.find((h) => h.harness === 'Google Antigravity');
+    expect(antigravityHarness?.hasRules).toBe(true);
 
     // Classify file domain for harness files
-    const geminiSkillFile = join(geminiDir, 'SKILL.md');
-    const geminiClass = classifyFileDomain(geminiSkillFile, tempDir);
-    expect(geminiClass.isDomainCode).toBe(false);
-    expect(geminiClass.isHarnessConfig).toBe(true);
-    expect(geminiClass.harnessType).toBe('Google Antigravity');
+    const claudeSkillFile = join(claudeDir, 'SKILL.md');
+    const claudeClass = classifyFileDomain(claudeSkillFile, tempDir);
+    expect(claudeClass.isDomainCode).toBe(false);
+    expect(claudeClass.isHarnessConfig).toBe(true);
+    expect(claudeClass.harnessType).toBe('Claude Code');
 
     const agentsRuleFile = join(agentsDir, 'rules.md');
     const agentsClass = classifyFileDomain(agentsRuleFile, tempDir);
     expect(agentsClass.isDomainCode).toBe(false);
     expect(agentsClass.isHarnessConfig).toBe(true);
-    expect(agentsClass.harnessType).toBe('.agents (general)');
+    expect(agentsClass.harnessType).toBe('Google Antigravity');
 
     const opencodeSkillFile = join(opencodeDir, 'SKILL.md');
     const opencodeClass = classifyFileDomain(opencodeSkillFile, tempDir);
@@ -297,10 +295,10 @@ describe('Domain Code Detection & Multi-Nested Folder Traversal', () => {
     expect(opencodeClass.isHarnessConfig).toBe(true);
     expect(opencodeClass.harnessType).toBe('OpenCode');
 
-    // Ensure collectFiles ignores .gemini, .agents, and opencode folder by default
+    // Ensure collectFiles ignores .claude, .agents, and .opencode folder by default
     const collected = await collectFiles(tempDir);
     expect(collected).toContain(join(srcDir, 'App.vue'));
-    expect(collected).not.toContain(geminiSkillFile);
+    expect(collected).not.toContain(claudeSkillFile);
     expect(collected).not.toContain(agentsRuleFile);
     expect(collected).not.toContain(opencodeSkillFile);
   });

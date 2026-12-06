@@ -4,8 +4,9 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setupHarnessArtifacts, setupHarnessConfigs } from '../../src/cli/mcp-configs';
-import { parseHarnessArg } from '../../src/cli/commands/init';
+import { detectExistingHarnesses, parseHarnessArg } from '../../src/cli/commands/init';
 import { STRATA_POST_WRITE_HOOK } from '../../src/cli/templates';
+import { V2_TOOL_CATALOG } from '../../src/tools/v2/catalog';
 
 async function makeTempWorkspace(): Promise<string> {
   return mkdtemp(join(tmpdir(), 'strata-hooks-test-'));
@@ -20,12 +21,14 @@ describe('multi-harness hooks scaffolding and migration', () => {
 
       expect(results.some((r) => r.action === 'failed')).toBe(false);
 
-      // Antigravity / .agents: uses .agents/ (no .gemini/ directory created)
+      // Antigravity: uses .agents/ (no .gemini/ directory or dead .agents/mcp.json created)
       expect(existsSync(join(root, '.gemini'))).toBe(false);
-      expect(existsSync(join(root, '.agents', 'mcp.json'))).toBe(true);
+      expect(existsSync(join(root, 'GEMINI.md'))).toBe(false);
+      expect(existsSync(join(root, '.agents', 'mcp.json'))).toBe(false);
       expect(existsSync(join(root, '.agents', 'rules', 'strata-frontend.md'))).toBe(true);
       expect(existsSync(join(root, '.agents', 'skills', 'use-strata', 'SKILL.md'))).toBe(true);
       expect(existsSync(join(root, '.agents', 'hooks', 'strata-post-write.sh'))).toBe(true);
+      expect(detectExistingHarnesses(root)).toEqual(['antigravity', 'claude', 'codex', 'opencode']);
 
       const agentsHooks = JSON.parse(await readFile(join(root, '.agents', 'hooks.json'), 'utf8'));
       expect(agentsHooks['strata-autosync']?.enabled).toBe(true);
@@ -47,13 +50,15 @@ describe('multi-harness hooks scaffolding and migration', () => {
       expect(codexHooks.hooks?.PostToolUse?.[0]?.matcher).not.toContain('Bash');
       expect(codexHooks.hooks?.PostToolUse?.[0]?.hooks?.[0]?.command).toContain('--codex');
 
-      // OpenCode v2: opencode.json uses mcp.strata only (no mcp.servers) + .opencode/plugin/strata-autosync.ts
+      // OpenCode v2: opencode.json uses mcp.strata only (no mcp.servers), .opencode/skills/, & .opencode/plugins/strata-autosync.ts
       const opencodeJson = JSON.parse(await readFile(join(root, 'opencode.json'), 'utf8'));
       expect(opencodeJson.mcp?.strata?.type).toBe('local');
       expect(opencodeJson.mcp?.servers).toBeUndefined();
       expect(existsSync(join(root, 'opencode', 'hooks.json'))).toBe(false);
       expect(existsSync(join(root, 'opencode', 'hooks', 'strata-post-write.sh'))).toBe(false);
-      const opencodePlugin = await readFile(join(root, '.opencode', 'plugin', 'strata-autosync.ts'), 'utf8');
+      expect(existsSync(join(root, 'opencode', 'skills', 'use-strata', 'SKILL.md'))).toBe(false);
+      expect(existsSync(join(root, '.opencode', 'skills', 'use-strata', 'SKILL.md'))).toBe(true);
+      const opencodePlugin = await readFile(join(root, '.opencode', 'plugins', 'strata-autosync.ts'), 'utf8');
       expect(opencodePlugin).toContain('managed-marker: opencode-v2 strata-autosync');
       expect(opencodePlugin).toContain("ctx?.tool?.hook?.('execute.after'");
       expect(opencodePlugin).toContain('__health_probe__');
@@ -309,7 +314,7 @@ describe('multi-harness post-write hook runtime contracts', () => {
     const root = await makeTempWorkspace();
     try {
       await setupHarnessConfigs(root, ['opencode'], false);
-      const pluginMod = await import(join(root, '.opencode', 'plugin', 'strata-autosync.ts'));
+      const pluginMod = await import(join(root, '.opencode', 'plugins', 'strata-autosync.ts'));
       const def = pluginMod.default;
       expect(def.id).toBe('strata-autosync');
       expect(typeof def.setup).toBe('function');
@@ -335,13 +340,14 @@ describe('multi-harness post-write hook runtime contracts', () => {
     }
   });
 
-  test('parseHarnessArg supports comma-separated harnesses and rejects unknown tokens', () => {
+  test('parseHarnessArg supports comma-separated 4 harnesses and rejects legacy/unknown tokens', () => {
     expect(parseHarnessArg('claude,codex')).toEqual(['claude', 'codex']);
     expect(parseHarnessArg('antigravity, claude, antigravity')).toEqual(['antigravity', 'claude']);
+    expect(() => parseHarnessArg('agents')).toThrow(/Unknown agent harness/);
     expect(() => parseHarnessArg('claude,unknown')).toThrow(/Unknown agent harness/);
   });
 
-  test('auto-upgrades legacy OpenCode v1 plugin without --force', async () => {
+  test('auto-upgrades legacy OpenCode v1 plugin & singular folder into .opencode/plugins/', async () => {
     const root = await makeTempWorkspace();
     try {
       await mkdir(join(root, '.opencode', 'plugin'), { recursive: true });
@@ -350,12 +356,24 @@ describe('multi-harness post-write hook runtime contracts', () => {
         'export const StrataPlugin = async () => ({ "tool.execute.before": async () => {} }); // strata-autosync\n'
       );
       const results = await setupHarnessConfigs(root, ['opencode'], false);
-      const pluginRes = results.find((r) => r.file === '.opencode/plugin/strata-autosync.ts');
-      expect(pluginRes?.action).toBe('updated');
-      const updated = await readFile(join(root, '.opencode', 'plugin', 'strata-autosync.ts'), 'utf8');
+      const pluginRes = results.find((r) => r.file === '.opencode/plugins/strata-autosync.ts');
+      expect(pluginRes?.action).toBe('created');
+      expect(existsSync(join(root, '.opencode', 'plugin', 'strata-autosync.ts'))).toBe(false);
+      const updated = await readFile(join(root, '.opencode', 'plugins', 'strata-autosync.ts'), 'utf8');
       expect(updated).toContain('managed-marker: opencode-v2 strata-autosync');
     } finally {
       await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test('hook script checks @dimassetoid/strata-mcp & vite.config.*, and catalog declares runtime fields', () => {
+    expect(STRATA_POST_WRITE_HOOK).toContain('node_modules/@dimassetoid/strata-mcp');
+    expect(STRATA_POST_WRITE_HOOK).toContain('vite.config.*');
+    for (const tool of V2_TOOL_CATALOG) {
+      const props = tool.inputSchema.properties as Record<string, unknown>;
+      expect(props.session_id).toBeDefined();
+      expect(props.trace_id).toBeDefined();
+      expect(props.include_structured).toBeDefined();
     }
   });
 

@@ -377,7 +377,8 @@ export async function detectCodeDomains(targetDir: string): Promise<CodeDomainRe
 /**
  * Detects AI agent harnesses configured in the workspace.
  * Focused exclusively on: Antigravity (.gemini), Claude Code (.claude), Codex (.codex),
- * Opencode (opencode/), and .agents (general).
+ * Focused exclusively on: Antigravity (.agents/), Claude Code (.claude/), Codex (.codex/),
+ * and OpenCode (.opencode/).
  */
 export async function detectAgentHarnesses(projectRoot: string): Promise<AgentHarnessConfig[]> {
   const harnesses: AgentHarnessConfig[] = [];
@@ -386,8 +387,9 @@ export async function detectAgentHarnesses(projectRoot: string): Promise<AgentHa
   const configs: Array<{ name: string; dir: string; altDir?: string; markers: string[]; mcpFiles: string[] }> = [
     {
       name: 'Google Antigravity',
-      dir: '.gemini',
-      markers: ['GEMINI.md', 'rules', 'skills', 'hooks'],
+      dir: '.agents',
+      altDir: '.gemini',
+      markers: ['AGENTS.md', 'GEMINI.md', 'rules', 'skills', 'hooks'],
       mcpFiles: ['mcp_config.json', 'hooks.json'],
     },
     {
@@ -404,16 +406,10 @@ export async function detectAgentHarnesses(projectRoot: string): Promise<AgentHa
     },
     {
       name: 'OpenCode',
-      dir: 'opencode',
-      altDir: '.opencode',
-      markers: ['opencode.json', 'rules', 'skills', 'hooks'],
+      dir: '.opencode',
+      altDir: 'opencode',
+      markers: ['opencode.json', 'rules', 'skills', 'plugins', 'hooks'],
       mcpFiles: ['opencode.json', 'mcp.json', 'hooks.json'],
-    },
-    {
-      name: '.agents (general)',
-      dir: '.agents',
-      markers: ['AGENTS.md', 'rules', 'skills', 'hooks'],
-      mcpFiles: ['mcp.json', 'hooks.json'],
     },
   ];
 
@@ -447,11 +443,11 @@ export async function detectAgentHarnesses(projectRoot: string): Promise<AgentHa
     if (foundFiles.length > 0) {
       const hasRules =
         existsSync(join(dirPath, 'rules')) ||
-        (cfg.dir === '.gemini' && existsSync(join(root, 'GEMINI.md'))) ||
+        (cfg.dir === '.agents' && (existsSync(join(root, 'AGENTS.md')) || existsSync(join(root, 'GEMINI.md')))) ||
         (cfg.dir === '.claude' && existsSync(join(root, 'CLAUDE.md'))) ||
-        (['.codex', 'opencode', '.agents'].includes(cfg.dir) && existsSync(join(root, 'AGENTS.md')));
+        (['.codex', '.opencode'].includes(cfg.dir) && existsSync(join(root, 'AGENTS.md')));
       const hasSkills = existsSync(join(dirPath, 'skills'));
-      const hasHooks = existsSync(join(dirPath, 'hooks'));
+      const hasHooks = existsSync(join(dirPath, 'hooks')) || existsSync(join(dirPath, 'plugins'));
       const hasMcpConfig = cfg.mcpFiles.some(f => existsSync(join(dirPath, f)) || existsSync(join(root, f)));
 
       harnesses.push({
@@ -494,7 +490,7 @@ export function classifyFileDomain(filePath: string, rootDir: string): Classifie
     };
   }
 
-  // 2. AI agent harness configuration detection (.gemini, .agents, .cursor, .claude, etc.)
+  // 2. AI agent harness configuration detection (.agents, .claude, .codex, .opencode)
   const harnessMatch = detectFileHarness(segments, fileName);
   if (harnessMatch) {
     return {
@@ -683,15 +679,14 @@ async function inspectDomainLayers(domainDir: string): Promise<DomainLayer[]> {
 
 /**
  * Identifies which AI agent harness a path belongs to.
- * Focused exclusively on: Antigravity (.gemini), Claude Code (.claude), Codex (.codex),
- * Opencode (opencode/), and .agents (general).
+ * Focused exclusively on: Antigravity (.agents/), Claude Code (.claude/), Codex (.codex/),
+ * and OpenCode (.opencode/).
  */
 function detectFileHarness(segments: string[], fileName: string): string | undefined {
   const allParts = [...segments, fileName].map(p => p.toLowerCase());
-  if (allParts.some(p => p === '.gemini' || p === 'gemini.md')) return 'Google Antigravity';
+  if (allParts.some(p => p === '.agents' || p === 'agents.md' || p === '.gemini' || p === 'gemini.md')) return 'Google Antigravity';
   if (allParts.some(p => p === '.claude' || p === 'claude.md')) return 'Claude Code';
   if (allParts.some(p => p === '.codex' || p === '.codex-evidence')) return 'Codex';
   if (allParts.some(p => p === 'opencode' || p === '.opencode' || p === 'opencode.json')) return 'OpenCode';
-  if (allParts.some(p => p === '.agents' || p === 'agents.md')) return '.agents (general)';
   return undefined;
 }

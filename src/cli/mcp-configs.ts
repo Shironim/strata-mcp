@@ -9,9 +9,7 @@ import {
   STRATA_TS_RULE,
   STRATA_TS_SKILL,
   STRATA_TS_CLAUDE_COMMAND,
-  STRATA_GEMINI_MD_POINTER,
   STRATA_RULE_REFERENCE_FROM_AGENTS,
-  STRATA_RULE_REFERENCE_FROM_GEMINI,
 } from './templates';
 
 export type AgentHarness =
@@ -19,7 +17,6 @@ export type AgentHarness =
   | 'claude'
   | 'codex'
   | 'opencode'
-  | 'agents'
   | 'all'
   | 'skip';
 
@@ -453,8 +450,8 @@ async function configureCodexHooks(
 }
 
 /**
- * Configures OpenCode v2 lifecycle plugin in .opencode/plugin/strata-autosync.ts.
- * Auto-migrates legacy opencode/hooks.json managed entries if present.
+ * Configures OpenCode v2 lifecycle plugin in .opencode/plugins/strata-autosync.ts.
+ * Auto-migrates legacy opencode/hooks.json and singular .opencode/plugin/strata-autosync.ts if present.
  */
 async function configureOpenCodeHooks(
   projectRoot: string,
@@ -479,17 +476,17 @@ async function configureOpenCodeHooks(
     }
   }
 
-  const legacyPluginAltPath = join(projectRoot, '.opencode', 'plugins', 'strata-autosync.ts');
-  if (existsSync(legacyPluginAltPath)) {
+  const legacySingularPluginPath = join(projectRoot, '.opencode', 'plugin', 'strata-autosync.ts');
+  if (existsSync(legacySingularPluginPath)) {
     try {
-      const legacyAlt = await fs.readFile(legacyPluginAltPath, 'utf8');
-      if (legacyAlt.includes('strata-autosync') || legacyAlt.includes('strata sync')) {
-        await fs.rm(legacyPluginAltPath, { force: true });
+      const legacySingular = await fs.readFile(legacySingularPluginPath, 'utf8');
+      if (legacySingular.includes('strata-autosync') || legacySingular.includes('strata sync')) {
+        await fs.rm(legacySingularPluginPath, { force: true });
       }
     } catch {}
   }
 
-  const pluginDir = join(projectRoot, '.opencode', 'plugin');
+  const pluginDir = join(projectRoot, '.opencode', 'plugins');
   if (!existsSync(pluginDir)) {
     await fs.mkdir(pluginDir, { recursive: true });
   }
@@ -502,23 +499,23 @@ async function configureOpenCodeHooks(
       (existing.includes('strata-autosync') || existing.includes('strata sync')) &&
       (existing.includes('tool.execute.before') || existing.includes('tool.execute.after') || existing.includes('@opencode-ai/plugin'));
     if (!isManagedV2 && !isLegacyManagedV1 && !force) {
-      return { harness: 'OpenCode', file: '.opencode/plugin/strata-autosync.ts', action: 'skipped' };
+      return { harness: 'OpenCode', file: '.opencode/plugins/strata-autosync.ts', action: 'skipped' };
     }
     if (existing === STRATA_OPENCODE_PLUGIN) {
-      return { harness: 'OpenCode', file: '.opencode/plugin/strata-autosync.ts', action: 'skipped' };
+      return { harness: 'OpenCode', file: '.opencode/plugins/strata-autosync.ts', action: 'skipped' };
     }
     await fs.writeFile(pluginPath, STRATA_OPENCODE_PLUGIN, 'utf8');
-    return { harness: 'OpenCode', file: '.opencode/plugin/strata-autosync.ts', action: 'updated' };
+    return { harness: 'OpenCode', file: '.opencode/plugins/strata-autosync.ts', action: 'updated' };
   }
 
   await fs.writeFile(pluginPath, STRATA_OPENCODE_PLUGIN, 'utf8');
-  return { harness: 'OpenCode', file: '.opencode/plugin/strata-autosync.ts', action: 'created' };
+  return { harness: 'OpenCode', file: '.opencode/plugins/strata-autosync.ts', action: 'created' };
 }
 
 /**
  * Configures local project MCP settings for selected agent harnesses.
- * Exclusively supports: Antigravity (.agents), Claude Code (.claude), Codex (.codex),
- * Opencode (opencode/), and .agents (general).
+ * Exclusively supports: Antigravity (.agents/), Claude Code (.claude/), Codex (.codex/),
+ * and OpenCode (.opencode/).
  */
 export async function setupHarnessConfigs(
   projectRoot: string,
@@ -534,31 +531,10 @@ export async function setupHarnessConfigs(
     return results;
   }
 
-  let agentsMcpHandledThisRun = false;
-  let agentsHooksHandledThisRun = false;
-
-  const ensureAgentsMcpAndHooks = async (harnessLabel: string) => {
-    if (!agentsMcpHandledThisRun) {
-      agentsMcpHandledThisRun = true;
-      const file = join(projectRoot, '.agents', 'mcp.json');
-      const res = await writeStandardMcpConfig(file, 'mcpServers', force);
-      if (res.action === 'failed') {
-        results.push({ harness: harnessLabel, file: '.agents/mcp.json', action: 'failed', error: res.error });
-      } else {
-        results.push({ harness: harnessLabel, file: '.agents/mcp.json', action: res.action });
-      }
-    }
-
-    if (!agentsHooksHandledThisRun) {
-      agentsHooksHandledThisRun = true;
-      const hookRes = await configureAntigravityAgentsHooks(projectRoot, harnessLabel, force);
-      results.push(hookRes);
-    }
-  };
-
-  // 1. Google Antigravity (.agents/mcp.json & .agents/hooks.json; global MCP notice printed by init)
+  // 1. Google Antigravity (.agents/hooks.json; Antigravity loads MCP globally, so no dead .agents/mcp.json is written)
   if (shouldApply('antigravity')) {
-    await ensureAgentsMcpAndHooks('Google Antigravity');
+    const hookRes = await configureAntigravityAgentsHooks(projectRoot, 'Google Antigravity', force);
+    results.push(hookRes);
   }
 
   // 2. Claude Code (.mcp.json & .claude/settings.json)
@@ -590,7 +566,7 @@ export async function setupHarnessConfigs(
     results.push(hookRes);
   }
 
-  // 4. OpenCode (opencode.json & .opencode/plugin/strata-autosync.ts)
+  // 4. OpenCode (opencode.json & .opencode/plugins/strata-autosync.ts)
   if (shouldApply('opencode')) {
     const file = join(projectRoot, 'opencode.json');
     const res = await writeOpenCodeConfig(file, force);
@@ -602,11 +578,6 @@ export async function setupHarnessConfigs(
 
     const hookRes = await configureOpenCodeHooks(projectRoot, force);
     results.push(hookRes);
-  }
-
-  // 5. .agents (general) (.agents/mcp.json & .agents/hooks.json)
-  if (shouldApply('agents')) {
-    await ensureAgentsMcpAndHooks('.agents (general)');
   }
 
   return results;
@@ -752,8 +723,8 @@ async function fileContainsStrataGuidance(filePath: string): Promise<boolean> {
 
 /**
  * Generates per-harness rules, skills, and lifecycle hook scripts.
- * Exclusively supports: Antigravity (.gemini), Claude Code (.claude), Codex (.codex),
- * Opencode (opencode/), and .agents (general).
+ * Exclusively supports: Antigravity (.agents/), Claude Code (.claude/), Codex (.codex/),
+ * and OpenCode (.opencode/).
  */
 export async function setupHarnessArtifacts(
   projectRoot: string,
@@ -767,18 +738,17 @@ export async function setupHarnessArtifacts(
 
   const isUiProject = options.isUiProject ?? true;
   const ruleTemplate = isUiProject ? STRATA_FRONTEND_RULE : STRATA_TS_RULE;
+  const ruleFilename = isUiProject ? 'strata-frontend.md' : 'strata-ts.md';
   const skillTemplate = isUiProject ? STRATA_INSPECT_SKILL : STRATA_TS_SKILL;
   const claudeCommandTemplate = isUiProject ? STRATA_CLAUDE_COMMAND : STRATA_TS_CLAUDE_COMMAND;
 
   const agentsDocPath = join(projectRoot, 'AGENTS.md');
-  const geminiDocPath = join(projectRoot, 'GEMINI.md');
   const sharedSkillPath = join(projectRoot, '.agents', 'skills', 'use-strata', 'SKILL.md');
 
   const agentsHarnessRequested =
-    shouldApply('codex') || shouldApply('opencode') || shouldApply('agents') || selectedSet.has('skip');
+    shouldApply('codex') || shouldApply('opencode') || selectedSet.has('skip');
   const agentsAlreadyHasStrata = await fileContainsStrataGuidance(agentsDocPath);
   const agentsWillHoldRule = agentsHarnessRequested || agentsAlreadyHasStrata;
-  const geminiAlreadyHasStrata = await fileContainsStrataGuidance(geminiDocPath);
 
   const record = (harness: string, file: string, action: ConfigAction) => {
     results.push({ harness, file, action });
@@ -815,28 +785,19 @@ export async function setupHarnessArtifacts(
     record(harnessLabel, '.agents/skills/use-strata/SKILL.md', sAction);
   };
 
-  // 1. Google Antigravity (.agents/rules/, .agents/skills/, .agents/hooks/ — no .gemini/ directory)
+  // 1. Google Antigravity (.agents/rules/, .agents/skills/, .agents/hooks/ — no .gemini/ or GEMINI.md)
   if (shouldApply('antigravity')) {
-    const agentsRuleContent = agentsWillHoldRule
-      ? STRATA_RULE_REFERENCE_FROM_AGENTS
-      : geminiAlreadyHasStrata
-        ? STRATA_RULE_REFERENCE_FROM_GEMINI
-        : ruleTemplate;
+    const agentsRuleContent = agentsWillHoldRule ? STRATA_RULE_REFERENCE_FROM_AGENTS : ruleTemplate;
+    const staleOtherRuleName = isUiProject ? 'strata-ts.md' : 'strata-frontend.md';
+    await cleanupLegacyManagedFile(join(projectRoot, '.agents', 'rules', staleOtherRuleName), 'managed-marker: strata-rule-');
 
     const rAction = await writeManagedMarkdownArtifact(
-      join(projectRoot, '.agents', 'rules', 'strata-frontend.md'),
+      join(projectRoot, '.agents', 'rules', ruleFilename),
       agentsRuleContent,
       LEGACY_MANAGED_RULE_MARKERS,
       force
     );
-    record('Google Antigravity', '.agents/rules/strata-frontend.md', rAction);
-
-    // Avoid duplicating rules into GEMINI.md when AGENTS.md + .agents/rules/ already cover workspace guidance;
-    // when Antigravity is configured standalone, write a compact pointer in GEMINI.md instead of copying all rule lines.
-    if (!agentsHarnessRequested) {
-      const gmAction = await writeMarkdownGuidance(geminiDocPath, STRATA_GEMINI_MD_POINTER, force);
-      record('Google Antigravity', 'GEMINI.md', gmAction);
-    }
+    record('Google Antigravity', `.agents/rules/${ruleFilename}`, rAction);
 
     // Clean up legacy .gemini/ strata-managed files (Antigravity does not index workspace .gemini/)
     await cleanupLegacy(join(projectRoot, '.gemini', 'skills', 'strata-inspect'));
@@ -875,7 +836,7 @@ export async function setupHarnessArtifacts(
     record('Claude Code', '.claude/hooks/strata-post-write.sh', hAction);
   }
 
-  // 3-5. Shared AGENTS.md writer (executed once per init pass across Codex, OpenCode, .agents, and skip)
+  // 3-4. Shared AGENTS.md writer (executed once per init pass across Codex, OpenCode, and skip)
   let agentsDocHandledThisRun = false;
   const ensureAgentsGuidance = async (harnessLabel: string) => {
     if (agentsDocHandledThisRun) return;
@@ -901,27 +862,21 @@ export async function setupHarnessArtifacts(
     record('Codex', '.codex/hooks/strata-post-write.sh', hAction);
   }
 
-  // 4. OpenCode (opencode/ skills & .opencode/plugin/)
+  // 4. OpenCode (.opencode/skills/ & .opencode/plugins/)
   if (shouldApply('opencode')) {
     await ensureAgentsGuidance('OpenCode');
 
     await cleanupLegacy(join(projectRoot, 'opencode', 'skills', 'strata-inspect'));
+    await cleanupLegacy(join(projectRoot, 'opencode', 'skills', 'use-strata'));
     const sAction = await writeManagedMarkdownArtifact(
-      join(projectRoot, 'opencode', 'skills', 'use-strata', 'SKILL.md'),
+      join(projectRoot, '.opencode', 'skills', 'use-strata', 'SKILL.md'),
       skillTemplate,
       LEGACY_MANAGED_SKILL_MARKERS,
       force
     );
-    record('OpenCode', 'opencode/skills/use-strata/SKILL.md', sAction);
+    record('OpenCode', '.opencode/skills/use-strata/SKILL.md', sAction);
 
     await cleanupLegacyManagedFile(join(projectRoot, 'opencode', 'hooks', 'strata-post-write.sh'), 'Strata-MCP Post-Write');
-  }
-
-  // 5. .agents (general)
-  if (shouldApply('agents')) {
-    await ensureAgentsGuidance('.agents (general)');
-    await ensureAgentsSkill('.agents (general)');
-    await ensureAgentsHookScript('.agents (general)');
   }
 
   // Fallback if skipping MCP config
