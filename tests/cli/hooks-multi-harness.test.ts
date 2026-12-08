@@ -16,8 +16,8 @@ describe('multi-harness hooks scaffolding and migration', () => {
   test('scaffolds valid hook configs and scripts for all harnesses', async () => {
     const root = await makeTempWorkspace();
     try {
-      await setupHarnessArtifacts(root, ['all'], false, { isUiProject: true });
-      const results = await setupHarnessConfigs(root, ['all'], false);
+      await setupHarnessArtifacts(root, ['all'], { isUiProject: true });
+      const results = await setupHarnessConfigs(root, ['all']);
 
       expect(results.some((r) => r.action === 'failed')).toBe(false);
 
@@ -140,8 +140,8 @@ describe('multi-harness hooks scaffolding and migration', () => {
       );
       await writeFile(join(root, 'opencode', 'hooks', 'strata-post-write.sh'), '# Strata-MCP Post-Write\n');
 
-      await setupHarnessArtifacts(root, ['all'], false, { isUiProject: true });
-      await setupHarnessConfigs(root, ['all'], false);
+      await setupHarnessArtifacts(root, ['all'], { isUiProject: true });
+      await setupHarnessConfigs(root, ['all']);
 
       // Verify .agents/hooks.json preserved septum-boundary-guard & user hook, migrated strata-autosync
       const agentsHooks = JSON.parse(await readFile(join(root, '.agents', 'hooks.json'), 'utf8'));
@@ -184,7 +184,7 @@ describe('multi-harness hooks scaffolding and migration', () => {
       const rawBroken = '{ "hooks": [ broken json ';
       await writeFile(join(root, '.claude', 'settings.json'), rawBroken);
 
-      const results = await setupHarnessConfigs(root, ['claude'], false);
+      const results = await setupHarnessConfigs(root, ['claude']);
       const hookResult = results.find((r) => r.file === '.claude/settings.json');
       expect(hookResult?.action).toBe('failed');
       expect(await readFile(join(root, '.claude', 'settings.json'), 'utf8')).toBe(rawBroken);
@@ -313,7 +313,7 @@ describe('multi-harness post-write hook runtime contracts', () => {
   test('OpenCode v2 plugin exports id/setup and registers execute.after cleanly', async () => {
     const root = await makeTempWorkspace();
     try {
-      await setupHarnessConfigs(root, ['opencode'], false);
+      await setupHarnessConfigs(root, ['opencode']);
       const pluginMod = await import(join(root, '.opencode', 'plugins', 'strata-autosync.ts'));
       const def = pluginMod.default;
       expect(def.id).toBe('strata-autosync');
@@ -355,7 +355,7 @@ describe('multi-harness post-write hook runtime contracts', () => {
         join(root, '.opencode', 'plugin', 'strata-autosync.ts'),
         'export const StrataPlugin = async () => ({ "tool.execute.before": async () => {} }); // strata-autosync\n'
       );
-      const results = await setupHarnessConfigs(root, ['opencode'], false);
+      const results = await setupHarnessConfigs(root, ['opencode']);
       const pluginRes = results.find((r) => r.file === '.opencode/plugins/strata-autosync.ts');
       expect(pluginRes?.action).toBe('created');
       expect(existsSync(join(root, '.opencode', 'plugin', 'strata-autosync.ts'))).toBe(false);
@@ -382,7 +382,7 @@ describe('multi-harness post-write hook runtime contracts', () => {
     try {
       const claudeDir = join(root, '.claude');
       await mkdir(claudeDir, { recursive: true });
-      await setupHarnessConfigs(root, ['claude'], false);
+      await setupHarnessConfigs(root, ['claude']);
       const settings = JSON.parse(await readFile(join(claudeDir, 'settings.json'), 'utf8'));
       const wrapperCmd = settings.hooks.PostToolUse[0].hooks[0].command;
 

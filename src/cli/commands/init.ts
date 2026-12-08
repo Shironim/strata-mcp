@@ -16,7 +16,6 @@ import {
 
 export interface StrataInitOptions {
   cwd?: string;
-  force?: boolean;
   harness?: string;
   yes?: boolean;
 }
@@ -237,9 +236,9 @@ async function promptHarnessChoice(detected: Exclude<AgentHarness, 'all' | 'skip
 
   console.log(`?  Select AI Agent Harness to configure for this project:`);
   console.log(`   [1] Google Antigravity (.agents/skills/, .agents/rules/, .agents/hooks/ + global MCP notice)${mark('antigravity')}`);
-  console.log(`   [2] Claude Code        (.mcp.json, .claude/settings.json, CLAUDE.md, .claude/skills/, .claude/hooks/)${mark('claude')}`);
-  console.log(`   [3] OpenAI Codex       (.codex/config.toml, AGENTS.md, .codex/skills/, .codex/hooks/)${mark('codex')}`);
-  console.log(`   [4] OpenCode           (opencode.json, AGENTS.md, .opencode/skills/, .opencode/plugins/)${mark('opencode')}`);
+  console.log(`   [2] Claude Code        (.mcp.json, .claude/settings.json, .claude/skills/, .claude/hooks/)${mark('claude')}`);
+  console.log(`   [3] OpenAI Codex       (.codex/config.toml, .codex/skills/, .codex/hooks/)${mark('codex')}`);
+  console.log(`   [4] OpenCode           (opencode.json, .opencode/skills/, .opencode/plugins/)${mark('opencode')}`);
   console.log(`   [5] All (Multi-Harness)`);
   console.log(`   [6] Skip MCP Config    (Guidance & SQLite index only)\n`);
 
@@ -262,7 +261,6 @@ export async function handleStrataInit(options: StrataInitOptions = {}): Promise
     throw new Error('Target workspace path cannot be empty.');
   }
   const cwd = resolve(process.cwd(), rawTarget);
-  const force = Boolean(options.force);
   const profile = await detectProjectProfile(cwd);
   const framework = profile.label;
 
@@ -300,13 +298,13 @@ export async function handleStrataInit(options: StrataInitOptions = {}): Promise
 
   console.log(`${cyan}│${reset}  ${green}✔${reset} .strata/                   ${dim}(Isolated SQLite graph cache)${reset}`);
 
-  // 2. Write agent harness rules, skills, and hooks (respecting selected harness, project type & --force)
-  const artifactResults = await setupHarnessArtifacts(cwd, selectedHarnesses, force, {
+  // 2. Write agent harness rules, skills, and hooks (respecting selected harness & project type)
+  const artifactResults = await setupHarnessArtifacts(cwd, selectedHarnesses, {
     isUiProject: profile.isUiProject,
   });
   for (const art of artifactResults) {
     if (art.action === 'skipped') {
-      console.log(`${cyan}│${reset}  ${dim}• Skipped existing: ${art.file} (use --force to overwrite)${reset}`);
+      console.log(`${cyan}│${reset}  ${dim}• Up to date: ${art.file}${reset}`);
     } else {
       const actionText = art.action === 'updated' ? 'merged/updated' : 'configured';
       console.log(`${cyan}│${reset}  ${green}✔${reset} ${art.file.padEnd(35)} ${dim}(${art.harness} ${actionText})${reset}`);
@@ -332,7 +330,7 @@ export async function handleStrataInit(options: StrataInitOptions = {}): Promise
   }
 
   // 4. Generate local project MCP configurations (INIT-02, INIT-06, INIT-08)
-  const configResults = await setupHarnessConfigs(cwd, selectedHarnesses, force);
+  const configResults = await setupHarnessConfigs(cwd, selectedHarnesses);
   if (configResults.length > 0) {
     console.log(`${cyan}│${reset}`);
     console.log(`${cyan}◇${reset}  Configuring local Agent Harness & MCP settings:`);

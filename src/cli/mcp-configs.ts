@@ -9,7 +9,6 @@ import {
   STRATA_TS_RULE,
   STRATA_TS_SKILL,
   STRATA_TS_CLAUDE_COMMAND,
-  STRATA_RULE_REFERENCE_FROM_AGENTS,
 } from './templates';
 
 export type AgentHarness =
@@ -108,20 +107,20 @@ export async function readJsonSafe<T = Record<string, any>>(filePath: string): P
 /**
  * Writes or merges standard MCP server config (mcpServers: { strata: { command, args } }).
  * Defensively skips writes if existing config is malformed to prevent data loss.
- * Preserves existing Strata configuration unless force is true (INIT-02).
+ * Updates the `strata` entry to the canonical command when it differs, skipping if already canonical.
  */
 async function writeStandardMcpConfig(
   filePath: string,
-  key: 'mcpServers' | 'servers' = 'mcpServers',
-  force: boolean = false
+  key: 'mcpServers' | 'servers' = 'mcpServers'
 ): Promise<{ action: ConfigAction; error?: string }> {
   return updateJsonConfigFile(filePath, filePath, (existing) => {
     const base = existing ? { ...existing } : {};
     const servers = (base[key] && typeof base[key] === 'object' && !Array.isArray(base[key])) ? { ...base[key] } : {};
-    if (servers.strata && !force) {
+    const canonical = { command: 'strata', args: ['serve'] };
+    if (servers.strata && JSON.stringify(servers.strata) === JSON.stringify(canonical)) {
       return null;
     }
-    servers.strata = { command: 'strata', args: ['serve'] };
+    servers.strata = canonical;
     base[key] = servers;
     return base;
   });
@@ -130,11 +129,10 @@ async function writeStandardMcpConfig(
 /**
  * Writes or merges OpenCode local MCP config in opencode.json (`mcp.strata`).
  * Defensively skips writes if existing config is malformed to prevent data loss.
- * Preserves existing Strata configuration unless force is true (INIT-02).
+ * Updates `mcp.strata` to the canonical config (and removes legacy `mcp.servers.strata`) when it differs, skipping if already canonical.
  */
 async function writeOpenCodeConfig(
-  filePath: string,
-  force: boolean = false
+  filePath: string
 ): Promise<{ action: ConfigAction; error?: string }> {
   return updateJsonConfigFile(filePath, filePath, (existing) => {
     const base: Record<string, any> = existing
@@ -142,17 +140,17 @@ async function writeOpenCodeConfig(
       : { $schema: 'https://opencode.ai/config.json' };
     const mcp = (base.mcp && typeof base.mcp === 'object' && !Array.isArray(base.mcp)) ? { ...base.mcp } : {};
     const legacyServers = (mcp.servers && typeof mcp.servers === 'object' && !Array.isArray(mcp.servers)) ? mcp.servers : null;
-    const strataExists = Boolean(mcp.strata || legacyServers?.strata);
-
-    if (strataExists && !force && !legacyServers?.strata) {
-      return null;
-    }
-
-    mcp.strata = {
+    const canonical = {
       type: 'local',
       command: ['strata', 'serve'],
       enabled: true,
     };
+
+    if (mcp.strata && JSON.stringify(mcp.strata) === JSON.stringify(canonical) && !legacyServers?.strata) {
+      return null;
+    }
+
+    mcp.strata = canonical;
 
     if (legacyServers?.strata) {
       const cleanedServers = { ...legacyServers };
@@ -187,14 +185,13 @@ export function parseTomlSafe(content: string): { valid: boolean; data?: any; er
 /**
  * Appends or updates an MCP server entry in TOML format (used by OpenAI Codex CLI).
  * Handles bare and quoted keys ([mcp_servers."strata"], [mcp_servers.'strata'], etc.) (INIT-03).
- * Respects force flag and returns accurate operation status (INIT-06).
+ * Returns accurate operation status (INIT-06).
  */
 export function appendTomlMcpServer(
   tomlPath: string,
   serverName: string,
   command: string,
-  args: string[],
-  force: boolean = false
+  args: string[]
 ): { action: ConfigAction; error?: string } {
   let existingContent = '';
   const exists = existsSync(tomlPath);
@@ -220,33 +217,34 @@ export function appendTomlMcpServer(
   const hasActiveTable = activeTableHeaderRegex.test(existingContent);
 
   if (hasActiveTable) {
-    if (force) {
-      const lines = existingContent.split('\n');
-      const startIdx = lines.findIndex(l => activeTableHeaderRegex.test(l));
-      if (startIdx !== -1) {
-        let endIdx = lines.length;
-        for (let i = startIdx + 1; i < lines.length; i++) {
-          const trimmed = lines[i].trim();
-          if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
-            endIdx = i;
-            break;
-          }
+    const lines = existingContent.split('\n');
+    const startIdx = lines.findIndex(l => activeTableHeaderRegex.test(l));
+    if (startIdx !== -1) {
+      let endIdx = lines.length;
+      for (let i = startIdx + 1; i < lines.length; i++) {
+        const trimmed = lines[i].trim();
+        if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+          endIdx = i;
+          break;
         }
-        const replacementLines = [
-          tableHeader,
-          `command = "${command}"`,
-          `args = ${formattedArgs}`,
-        ];
-        lines.splice(startIdx, endIdx - startIdx, ...replacementLines);
-        const updated = lines.join('\n');
-        const parsed = parseTomlSafe(updated);
-        if (!parsed.valid) {
-          console.error(`  ✕ Error: Updating TOML in '${tomlPath}' would produce invalid TOML: ${parsed.error}. Preserving existing file.`);
-          return { action: 'failed', error: parsed.error };
-        }
-        writeFileSync(tomlPath, updated, 'utf8');
-        return { action: 'updated' };
       }
+      const replacementLines = [
+        tableHeader,
+        `command = "${command}"`,
+        `args = ${formattedArgs}`,
+      ];
+      lines.splice(startIdx, endIdx - startIdx, ...replacementLines);
+      const updated = lines.join('\n');
+      if (updated.trim() === existingContent.trim()) {
+        return { action: 'skipped' };
+      }
+      const parsed = parseTomlSafe(updated);
+      if (!parsed.valid) {
+        console.error(`  ✕ Error: Updating TOML in '${tomlPath}' would produce invalid TOML: ${parsed.error}. Preserving existing file.`);
+        return { action: 'failed', error: parsed.error };
+      }
+      writeFileSync(tomlPath, updated, 'utf8');
+      return { action: 'updated' };
     }
     return { action: 'skipped' };
   }
@@ -274,8 +272,7 @@ function isStrataManagedHookEntry(entry: unknown): boolean {
  * Configures Claude Code PostToolUse lifecycle hook to auto-sync Strata graph.
  */
 async function configureClaudeHooks(
-  projectRoot: string,
-  force: boolean = false
+  projectRoot: string
 ): Promise<HarnessConfigResult> {
   const settingsPath = join(projectRoot, '.claude', 'settings.json');
   const canonicalHook = {
@@ -300,7 +297,6 @@ async function configureClaudeHooks(
     const managedEntries = postToolHooks.filter(isStrataManagedHookEntry);
     const needsUpdate =
       managedEntries.length !== 1 ||
-      force ||
       JSON.stringify(managedEntries[0]) !== JSON.stringify(canonicalHook);
 
     if (!needsUpdate) return null;
@@ -340,8 +336,7 @@ async function cleanupLegacyGeminiHooks(projectRoot: string): Promise<void> {
  */
 async function configureAntigravityAgentsHooks(
   projectRoot: string,
-  harnessLabel: string,
-  force: boolean = false
+  harnessLabel: string
 ): Promise<HarnessConfigResult> {
   const agentsDir = join(projectRoot, '.agents');
   if (!existsSync(agentsDir)) {
@@ -391,7 +386,6 @@ async function configureAntigravityAgentsHooks(
   const existingNamespace = config['strata-autosync'];
   const needsUpdate =
     staleMigrated ||
-    force ||
     !existingNamespace ||
     JSON.stringify(existingNamespace) !== JSON.stringify(canonicalNamespace);
 
@@ -408,8 +402,7 @@ async function configureAntigravityAgentsHooks(
  * Configures Codex PostToolUse lifecycle hook in .codex/hooks.json.
  */
 async function configureCodexHooks(
-  projectRoot: string,
-  force: boolean = false
+  projectRoot: string
 ): Promise<HarnessConfigResult> {
   const hooksPath = join(projectRoot, '.codex', 'hooks.json');
   const canonicalHook = {
@@ -434,7 +427,6 @@ async function configureCodexHooks(
     const managedEntries = postToolHooks.filter(isStrataManagedHookEntry);
     const needsUpdate =
       managedEntries.length !== 1 ||
-      force ||
       JSON.stringify(managedEntries[0]) !== JSON.stringify(canonicalHook);
 
     if (!needsUpdate) return null;
@@ -454,8 +446,7 @@ async function configureCodexHooks(
  * Auto-migrates legacy opencode/hooks.json and singular .opencode/plugin/strata-autosync.ts if present.
  */
 async function configureOpenCodeHooks(
-  projectRoot: string,
-  force: boolean = false
+  projectRoot: string
 ): Promise<HarnessConfigResult> {
   const legacyHooksPath = join(projectRoot, 'opencode', 'hooks.json');
   const legacyResult = await readJsonConfigFile<Record<string, any>>(legacyHooksPath);
@@ -494,13 +485,6 @@ async function configureOpenCodeHooks(
   const exists = existsSync(pluginPath);
   if (exists) {
     const existing = await fs.readFile(pluginPath, 'utf8');
-    const isManagedV2 = existing.includes('// managed-marker: opencode-v2 strata-autosync');
-    const isLegacyManagedV1 =
-      (existing.includes('strata-autosync') || existing.includes('strata sync')) &&
-      (existing.includes('tool.execute.before') || existing.includes('tool.execute.after') || existing.includes('@opencode-ai/plugin'));
-    if (!isManagedV2 && !isLegacyManagedV1 && !force) {
-      return { harness: 'OpenCode', file: '.opencode/plugins/strata-autosync.ts', action: 'skipped' };
-    }
     if (existing === STRATA_OPENCODE_PLUGIN) {
       return { harness: 'OpenCode', file: '.opencode/plugins/strata-autosync.ts', action: 'skipped' };
     }
@@ -519,8 +503,7 @@ async function configureOpenCodeHooks(
  */
 export async function setupHarnessConfigs(
   projectRoot: string,
-  harnesses: AgentHarness[],
-  force: boolean = false
+  harnesses: AgentHarness[]
 ): Promise<HarnessConfigResult[]> {
   const results: HarnessConfigResult[] = [];
   const selectedSet = new Set(harnesses.map(h => h.toLowerCase()));
@@ -533,21 +516,21 @@ export async function setupHarnessConfigs(
 
   // 1. Google Antigravity (.agents/hooks.json; Antigravity loads MCP globally, so no dead .agents/mcp.json is written)
   if (shouldApply('antigravity')) {
-    const hookRes = await configureAntigravityAgentsHooks(projectRoot, 'Google Antigravity', force);
+    const hookRes = await configureAntigravityAgentsHooks(projectRoot, 'Google Antigravity');
     results.push(hookRes);
   }
 
   // 2. Claude Code (.mcp.json & .claude/settings.json)
   if (shouldApply('claude')) {
     const file = join(projectRoot, '.mcp.json');
-    const res = await writeStandardMcpConfig(file, 'mcpServers', force);
+    const res = await writeStandardMcpConfig(file, 'mcpServers');
     if (res.action === 'failed') {
       results.push({ harness: 'Claude Code', file: '.mcp.json', action: 'failed', error: res.error });
     } else {
       results.push({ harness: 'Claude Code', file: '.mcp.json', action: res.action });
     }
 
-    const hookRes = await configureClaudeHooks(projectRoot, force);
+    const hookRes = await configureClaudeHooks(projectRoot);
     results.push(hookRes);
   }
 
@@ -555,28 +538,28 @@ export async function setupHarnessConfigs(
   if (shouldApply('codex')) {
     const codexDir = join(projectRoot, '.codex');
     const tomlPath = join(codexDir, 'config.toml');
-    const res = appendTomlMcpServer(tomlPath, 'strata', 'strata', ['serve'], force);
+    const res = appendTomlMcpServer(tomlPath, 'strata', 'strata', ['serve']);
     if (res.action === 'failed') {
       results.push({ harness: 'Codex', file: '.codex/config.toml', action: 'failed', error: res.error });
     } else {
       results.push({ harness: 'Codex', file: '.codex/config.toml', action: res.action });
     }
 
-    const hookRes = await configureCodexHooks(projectRoot, force);
+    const hookRes = await configureCodexHooks(projectRoot);
     results.push(hookRes);
   }
 
   // 4. OpenCode (opencode.json & .opencode/plugins/strata-autosync.ts)
   if (shouldApply('opencode')) {
     const file = join(projectRoot, 'opencode.json');
-    const res = await writeOpenCodeConfig(file, force);
+    const res = await writeOpenCodeConfig(file);
     if (res.action === 'failed') {
       results.push({ harness: 'OpenCode', file: 'opencode.json', action: 'failed', error: res.error });
     } else {
       results.push({ harness: 'OpenCode', file: 'opencode.json', action: res.action });
     }
 
-    const hookRes = await configureOpenCodeHooks(projectRoot, force);
+    const hookRes = await configureOpenCodeHooks(projectRoot);
     results.push(hookRes);
   }
 
@@ -584,39 +567,10 @@ export async function setupHarnessConfigs(
 }
 
 /**
- * Safely writes or non-destructively appends markdown guidance without duplicating content.
- */
-async function writeMarkdownGuidance(
-  filePath: string,
-  content: string,
-  force: boolean = false
-): Promise<ConfigAction> {
-  const dir = dirname(filePath);
-  if (!existsSync(dir)) {
-    await fs.mkdir(dir, { recursive: true });
-  }
-
-  if (existsSync(filePath)) {
-    const existing = await fs.readFile(filePath, 'utf8');
-    if (existing.includes('strata-mcp') || existing.includes('Strata-MCP')) {
-      return 'skipped';
-    }
-    const updated = existing.trimEnd() + '\n\n' + content;
-    await fs.writeFile(filePath, updated, 'utf8');
-    return 'updated';
-  }
-
-  await fs.writeFile(filePath, content, 'utf8');
-  return 'created';
-}
-
-/**
- * Writes or auto-migrates a Strata-managed hook script (mode 0o755).
- * Preserves user-authored scripts that lack the Strata marker unless force is true.
+ * Writes or overwrites a Strata-managed hook script (mode 0o755).
  */
 async function writeManagedHookScript(
-  filePath: string,
-  force: boolean = false
+  filePath: string
 ): Promise<ConfigAction> {
   const dir = dirname(filePath);
   if (!existsSync(dir)) {
@@ -625,12 +579,6 @@ async function writeManagedHookScript(
 
   if (existsSync(filePath)) {
     const existing = await fs.readFile(filePath, 'utf8');
-    const isManaged =
-      existing.includes('Strata-MCP Post-Write') ||
-      existing.includes('managed-marker: strata-post-write');
-    if (!isManaged && !force) {
-      return 'skipped';
-    }
     if (existing === STRATA_POST_WRITE_HOOK) {
       await fs.chmod(filePath, 0o755);
       return 'skipped';
@@ -655,35 +603,12 @@ async function cleanupLegacyManagedFile(filePath: string, marker: string): Promi
   } catch {}
 }
 
-const LEGACY_MANAGED_RULE_MARKERS = [
-  'managed-marker: strata-rule-',
-  '# RULE: Strata-MCP Frontend Structural Intelligence Engine',
-  '# RULE: Strata-MCP TypeScript / JavaScript Structural Intelligence Engine',
-  '# RULE: strata-mcp Workspace Reference',
-];
-
-const LEGACY_MANAGED_SKILL_MARKERS = [
-  'managed-marker: strata-skill-',
-  '# use-strata — Static and Semantic Code Analysis',
-  '# use-strata — TypeScript / JavaScript AST Navigation',
-];
-
-const LEGACY_MANAGED_COMMAND_MARKERS = [
-  'managed-marker: strata-command-',
-  'Use `strata-mcp` v2 tools for structural frontend intelligence',
-  'Use `strata-mcp` tools (`map_workspace`, `inspect_file`,',
-];
-
 /**
- * Writes or auto-upgrades a Strata-managed markdown artifact (rules, skills, commands).
- * Auto-migrates existing Strata-managed files (via managed-marker or known v1 headers) without
- * requiring --force, while preserving custom user-authored files untouched unless --force is set.
+ * Writes or overwrites a Strata-managed markdown artifact (rules, skills, commands).
  */
 async function writeManagedMarkdownArtifact(
   filePath: string,
-  content: string,
-  legacyMarkers: readonly string[],
-  force: boolean = false
+  content: string
 ): Promise<ConfigAction> {
   const dir = dirname(filePath);
   if (!existsSync(dir)) {
@@ -693,10 +618,6 @@ async function writeManagedMarkdownArtifact(
   if (existsSync(filePath)) {
     const existing = await fs.readFile(filePath, 'utf8');
     if (existing === content) {
-      return 'skipped';
-    }
-    const isManaged = legacyMarkers.some((marker) => existing.includes(marker));
-    if (!isManaged && !force) {
       return 'skipped';
     }
     await fs.writeFile(filePath, content, 'utf8');
@@ -711,25 +632,14 @@ export interface SetupHarnessArtifactOptions {
   isUiProject?: boolean;
 }
 
-async function fileContainsStrataGuidance(filePath: string): Promise<boolean> {
-  if (!existsSync(filePath)) return false;
-  try {
-    const content = await fs.readFile(filePath, 'utf8');
-    return content.includes('strata-mcp') || content.includes('Strata-MCP');
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Generates per-harness rules, skills, and lifecycle hook scripts.
  * Exclusively supports: Antigravity (.agents/), Claude Code (.claude/), Codex (.codex/),
- * and OpenCode (.opencode/).
+ * and OpenCode (.opencode/). Never creates or modifies AGENTS.md, GEMINI.md, or CLAUDE.md.
  */
 export async function setupHarnessArtifacts(
   projectRoot: string,
   harnesses: AgentHarness[],
-  force: boolean = false,
   options: SetupHarnessArtifactOptions = {}
 ): Promise<HarnessConfigResult[]> {
   const results: HarnessConfigResult[] = [];
@@ -742,13 +652,7 @@ export async function setupHarnessArtifacts(
   const skillTemplate = isUiProject ? STRATA_INSPECT_SKILL : STRATA_TS_SKILL;
   const claudeCommandTemplate = isUiProject ? STRATA_CLAUDE_COMMAND : STRATA_TS_CLAUDE_COMMAND;
 
-  const agentsDocPath = join(projectRoot, 'AGENTS.md');
   const sharedSkillPath = join(projectRoot, '.agents', 'skills', 'use-strata', 'SKILL.md');
-
-  const agentsHarnessRequested =
-    shouldApply('codex') || shouldApply('opencode') || selectedSet.has('skip');
-  const agentsAlreadyHasStrata = await fileContainsStrataGuidance(agentsDocPath);
-  const agentsWillHoldRule = agentsHarnessRequested || agentsAlreadyHasStrata;
 
   const record = (harness: string, file: string, action: ConfigAction) => {
     results.push({ harness, file, action });
@@ -767,7 +671,7 @@ export async function setupHarnessArtifacts(
   const ensureAgentsHookScript = async (harnessLabel: string) => {
     if (sharedAgentsHookHandledThisRun) return;
     sharedAgentsHookHandledThisRun = true;
-    const hAction = await writeManagedHookScript(join(projectRoot, '.agents', 'hooks', 'strata-post-write.sh'), force);
+    const hAction = await writeManagedHookScript(join(projectRoot, '.agents', 'hooks', 'strata-post-write.sh'));
     record(harnessLabel, '.agents/hooks/strata-post-write.sh', hAction);
   };
 
@@ -776,26 +680,18 @@ export async function setupHarnessArtifacts(
     if (sharedAgentsSkillHandledThisRun) return;
     sharedAgentsSkillHandledThisRun = true;
     await cleanupLegacy(join(projectRoot, '.agents', 'skills', 'strata-inspect'));
-    const sAction = await writeManagedMarkdownArtifact(
-      sharedSkillPath,
-      skillTemplate,
-      LEGACY_MANAGED_SKILL_MARKERS,
-      force
-    );
+    const sAction = await writeManagedMarkdownArtifact(sharedSkillPath, skillTemplate);
     record(harnessLabel, '.agents/skills/use-strata/SKILL.md', sAction);
   };
 
   // 1. Google Antigravity (.agents/rules/, .agents/skills/, .agents/hooks/ — no .gemini/ or GEMINI.md)
   if (shouldApply('antigravity')) {
-    const agentsRuleContent = agentsWillHoldRule ? STRATA_RULE_REFERENCE_FROM_AGENTS : ruleTemplate;
     const staleOtherRuleName = isUiProject ? 'strata-ts.md' : 'strata-frontend.md';
     await cleanupLegacyManagedFile(join(projectRoot, '.agents', 'rules', staleOtherRuleName), 'managed-marker: strata-rule-');
 
     const rAction = await writeManagedMarkdownArtifact(
       join(projectRoot, '.agents', 'rules', ruleFilename),
-      agentsRuleContent,
-      LEGACY_MANAGED_RULE_MARKERS,
-      force
+      ruleTemplate
     );
     record('Google Antigravity', `.agents/rules/${ruleFilename}`, rAction);
 
@@ -811,68 +707,44 @@ export async function setupHarnessArtifacts(
 
   // 2. Claude Code (.claude/)
   if (shouldApply('claude')) {
-    const rAction = await writeMarkdownGuidance(join(projectRoot, 'CLAUDE.md'), ruleTemplate, force);
-    record('Claude Code', 'CLAUDE.md', rAction);
-
     await cleanupLegacy(join(projectRoot, '.claude', 'skills', 'strata-inspect'));
     const skillAction = await writeManagedMarkdownArtifact(
       join(projectRoot, '.claude', 'skills', 'use-strata', 'SKILL.md'),
-      skillTemplate,
-      LEGACY_MANAGED_SKILL_MARKERS,
-      force
+      skillTemplate
     );
     record('Claude Code', '.claude/skills/use-strata/SKILL.md', skillAction);
 
     await cleanupLegacy(join(projectRoot, '.claude', 'commands', 'strata-inspect.md'));
     const cAction = await writeManagedMarkdownArtifact(
       join(projectRoot, '.claude', 'commands', 'use-strata.md'),
-      claudeCommandTemplate,
-      LEGACY_MANAGED_COMMAND_MARKERS,
-      force
+      claudeCommandTemplate
     );
     record('Claude Code', '.claude/commands/use-strata.md', cAction);
 
-    const hAction = await writeManagedHookScript(join(projectRoot, '.claude', 'hooks', 'strata-post-write.sh'), force);
+    const hAction = await writeManagedHookScript(join(projectRoot, '.claude', 'hooks', 'strata-post-write.sh'));
     record('Claude Code', '.claude/hooks/strata-post-write.sh', hAction);
   }
 
-  // 3-4. Shared AGENTS.md writer (executed once per init pass across Codex, OpenCode, and skip)
-  let agentsDocHandledThisRun = false;
-  const ensureAgentsGuidance = async (harnessLabel: string) => {
-    if (agentsDocHandledThisRun) return;
-    agentsDocHandledThisRun = true;
-    const agAction = await writeMarkdownGuidance(agentsDocPath, ruleTemplate, force);
-    record(harnessLabel, 'AGENTS.md', agAction);
-  };
-
   // 3. OpenAI Codex (.codex/)
   if (shouldApply('codex')) {
-    await ensureAgentsGuidance('Codex');
-
     await cleanupLegacy(join(projectRoot, '.codex', 'skills', 'strata-inspect'));
     const sAction = await writeManagedMarkdownArtifact(
       join(projectRoot, '.codex', 'skills', 'use-strata', 'SKILL.md'),
-      skillTemplate,
-      LEGACY_MANAGED_SKILL_MARKERS,
-      force
+      skillTemplate
     );
     record('Codex', '.codex/skills/use-strata/SKILL.md', sAction);
 
-    const hAction = await writeManagedHookScript(join(projectRoot, '.codex', 'hooks', 'strata-post-write.sh'), force);
+    const hAction = await writeManagedHookScript(join(projectRoot, '.codex', 'hooks', 'strata-post-write.sh'));
     record('Codex', '.codex/hooks/strata-post-write.sh', hAction);
   }
 
   // 4. OpenCode (.opencode/skills/ & .opencode/plugins/)
   if (shouldApply('opencode')) {
-    await ensureAgentsGuidance('OpenCode');
-
     await cleanupLegacy(join(projectRoot, 'opencode', 'skills', 'strata-inspect'));
     await cleanupLegacy(join(projectRoot, 'opencode', 'skills', 'use-strata'));
     const sAction = await writeManagedMarkdownArtifact(
       join(projectRoot, '.opencode', 'skills', 'use-strata', 'SKILL.md'),
-      skillTemplate,
-      LEGACY_MANAGED_SKILL_MARKERS,
-      force
+      skillTemplate
     );
     record('OpenCode', '.opencode/skills/use-strata/SKILL.md', sAction);
 
@@ -881,7 +753,6 @@ export async function setupHarnessArtifacts(
 
   // Fallback if skipping MCP config
   if (selectedSet.has('skip')) {
-    await ensureAgentsGuidance('Fallback Guidance');
     await ensureAgentsSkill('Fallback Skills');
     await ensureAgentsHookScript('Fallback Hooks');
   }

@@ -88,7 +88,6 @@ export async function main(argv: string[] = process.argv.slice(2)) {
         const targetDir = parseStringFlag(flags.path ?? flags.p) ?? positional[1] ?? process.cwd();
         await handleStrataInit({
           cwd: resolve(targetDir),
-          force: Boolean(flags.force || flags.f),
           harness: parseStringFlag(flags.harness ?? flags.agent),
           yes: Boolean(flags.yes || flags.y),
         });

@@ -275,10 +275,14 @@ export async function handleStrataUpdate(
       ? ['add', '-g', `${PACKAGE_NAME}@${targetVersion}`]
       : ['install', '-g', `${PACKAGE_NAME}@${targetVersion}`];
 
+  const cmdTimeoutMs = Math.max(timeoutMs, 60_000);
   const runCmd =
     deps.runCommandFn ??
     ((bin: string, args: string[]) => {
-      const res = spawnSync(bin, args, { encoding: 'utf8' });
+      const res = spawnSync(bin, args, { encoding: 'utf8', timeout: cmdTimeoutMs });
+      if (res.error) {
+        return { status: res.status ?? 1, stdout: res.stdout, stderr: res.stderr || res.error.message };
+      }
       return { status: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
     });
 
