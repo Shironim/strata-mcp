@@ -28,13 +28,14 @@ import { AnalysisSupervisor } from './analysis-supervisor';
 import { STRATA_INSTRUCTIONS } from './instructions';
 import { STRATA_VERSION } from './version';
 import { StrataTelemetry, runWithTelemetryStage } from './engine/telemetry';
-import { defaultSyncCoordinator, resolveMonorepoScope } from './engine/v2';
+import { defaultSyncCoordinator, resolveMonorepoScope, resolveRealOrExistingAncestor } from './engine/v2';
 import { enforceResponseLimit } from './engine/context-budget';
 import {
   canonicalizePath,
   findMonorepoRoot,
   findProjectRoot,
   isBroadOrHomeDirectory,
+  runWithRequestAllowedRoot,
   runWithRequestProjectRoot,
 } from './engine/path-resolver';
 import { parseSourceRef } from './engine/v2/source-ref';
@@ -111,7 +112,7 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
   const runner = options.supervisor ?? new AnalysisSupervisor();
   const isDaemonSession = Boolean(options.daemonSession);
   const sessionClientCwd = options.clientCwd ?? process.cwd();
-  const sessionAllowedRoot = options.allowedRoot;
+  const sessionAllowedRoot = options.allowedRoot?.trim() || process.env.STRATA_ALLOWED_ROOT?.trim() || undefined;
   const server = new Server(
     {
       name: 'strata',
@@ -133,9 +134,15 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
   let connectionRoot: string | undefined;
 
   const isPathInsideRoot = (candidatePath: string, rootDir: string): boolean => {
-    const absPath = canonicalizePath(candidatePath);
-    const absRoot = canonicalizePath(rootDir);
+    const absPath = resolveRealOrExistingAncestor(candidatePath);
+    const absRoot = resolveRealOrExistingAncestor(rootDir);
     return absPath === absRoot || absPath.startsWith(`${absRoot}/`) || absPath.startsWith(`${absRoot}\\`);
+  };
+
+  const assertWithinAllowedRoot = (candidatePath: string | undefined, label = 'Workspace'): void => {
+    if (sessionAllowedRoot && candidatePath && !isPathInsideRoot(candidatePath, sessionAllowedRoot)) {
+      throw new Error(`PATH_TRAVERSAL_DENIED: ${label} '${candidatePath}' escapes configured root '${sessionAllowedRoot}'.`);
+    }
   };
 
   const extractTargetPathHint = (args: Record<string, unknown>): string | undefined => {
@@ -225,22 +232,30 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
   server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
     const roots = await ensureClientRoots();
     const rootHint = roots.length === 1 ? roots[0] : (roots.length === 0 ? (connectionRoot ?? sessionAllowedRoot) : undefined);
-    if (sessionAllowedRoot && rootHint && !isPathInsideRoot(rootHint, sessionAllowedRoot)) {
-      throw new Error(`PATH_TRAVERSAL_DENIED: Workspace '${rootHint}' escapes configured root '${sessionAllowedRoot}'.`);
+    assertWithinAllowedRoot(rootHint);
+    const qIdx = request.params.uri.indexOf('?');
+    if (qIdx !== -1) {
+      const wsParam = new URLSearchParams(request.params.uri.slice(qIdx + 1)).get('workspace')?.trim();
+      assertWithinAllowedRoot(wsParam || undefined, 'Resource workspace');
     }
-    return await runWithRequestProjectRoot(rootHint, () =>
-      readStrataResource(request.params.uri, rootHint, { allowGlobalFallback: false })
+    return await runWithRequestAllowedRoot(sessionAllowedRoot, () =>
+      runWithRequestProjectRoot(rootHint, () =>
+        readStrataResource(request.params.uri, rootHint, { allowGlobalFallback: false })
+      )
     );
   });
   server.setRequestHandler(ListPromptsRequestSchema, async () => listStrataPrompts());
   server.setRequestHandler(GetPromptRequestSchema, async (request) => {
     const roots = await ensureClientRoots();
     const rootHint = roots.length === 1 ? roots[0] : (roots.length === 0 ? (connectionRoot ?? sessionAllowedRoot) : undefined);
-    if (sessionAllowedRoot && rootHint && !isPathInsideRoot(rootHint, sessionAllowedRoot)) {
-      throw new Error(`PATH_TRAVERSAL_DENIED: Workspace '${rootHint}' escapes configured root '${sessionAllowedRoot}'.`);
-    }
-    return await runWithRequestProjectRoot(rootHint, () =>
-      getStrataPrompt(request.params.name, request.params.arguments, rootHint, { allowGlobalFallback: false })
+    assertWithinAllowedRoot(rootHint);
+    const promptWsArg =
+      request.params.arguments?.workspace_path?.trim() || request.params.arguments?.root?.trim();
+    assertWithinAllowedRoot(promptWsArg || undefined, 'Prompt workspace');
+    return await runWithRequestAllowedRoot(sessionAllowedRoot, () =>
+      runWithRequestProjectRoot(rootHint, () =>
+        getStrataPrompt(request.params.name, request.params.arguments, rootHint, { allowGlobalFallback: false })
+      )
     );
   });
 
@@ -340,6 +355,18 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
         resolveEffectiveToolMaxBytes(name, args)
       );
     }
+    if (sessionAllowedRoot && pathHint) {
+      const candidateTarget = isAbsolute(pathHint)
+        ? pathHint
+        : resolve(requestRootHint ?? sessionAllowedRoot, pathHint);
+      if (!isPathInsideRoot(candidateTarget, sessionAllowedRoot)) {
+        const deniedMsg = `PATH_TRAVERSAL_DENIED: Target path '${pathHint}' escapes configured root '${sessionAllowedRoot}'.`;
+        return enforceResponseLimit(
+          { isError: true, content: [{ type: 'text', text: deniedMsg }] },
+          resolveEffectiveToolMaxBytes(name, args)
+        );
+      }
+    }
 
     if (ambiguousMultiRootError) {
       const errorResp = formatToolError(ambiguousMultiRootError);
@@ -393,15 +420,17 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
 
     return await runWithTelemetryStage(async () => {
       try {
-        const response = await runWithRequestProjectRoot(requestRootHint, () =>
-          runner.run(name, args, requestRootHint, extra?.signal, onProgress)
+        const response = await runWithRequestAllowedRoot(sessionAllowedRoot, () =>
+          runWithRequestProjectRoot(requestRootHint, () =>
+            runner.run(name, args, requestRootHint, extra?.signal, onProgress)
+          )
         );
         const durationMs = Math.round(performance.now() - startTime);
 
         if (!response?.isError) {
           const rawResolvedRoot = explicitRoot ?? response?.projectRoot;
           if (rawResolvedRoot) {
-            const normalizedRoot = resolveMonorepoScope(rawResolvedRoot).workspaceRoot;
+            const normalizedRoot = resolveMonorepoScope(rawResolvedRoot, sessionAllowedRoot).workspaceRoot;
             if (sessionId) {
               rememberSessionRoot(sessionId, normalizedRoot);
             } else if (roots.length === 0 && (explicitRoot || !connectionRoot)) {

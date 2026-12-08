@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { closeSync, constants, existsSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createConnection, type Socket } from 'node:net';
 import { resolve } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { STRATA_VERSION } from '../version';
 import type { StrataHelloMessage, StrataHelloResponse } from './daemon-server';
 import {
@@ -18,7 +19,7 @@ const CONNECT_TIMEOUT_MS = 4000;
 
 interface ConnectedDaemonSocket {
   socket: Socket;
-  leftover: string;
+  leftover: Buffer;
   ack: StrataHelloResponse;
 }
 
@@ -95,7 +96,8 @@ async function connectAndHandshake(
 > {
   return await new Promise((resolvePromise) => {
     const socket = createConnection(paths.sockPath);
-    let buffer = '';
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
     let settled = false;
     const timer = setTimeout(() => {
       finish({ ok: false, mismatch: false, reason: 'handshake_timeout' });
@@ -106,12 +108,17 @@ async function connectAndHandshake(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      socket.off('connect', onConnect);
       socket.off('data', onData);
       socket.off('error', onError);
       socket.off('close', onClose);
       resolvePromise(res);
     };
 
+    const onConnect = () => {
+      if (settled) return;
+      socket.write(`${JSON.stringify(hello)}\n`);
+    };
     const onError = (err: any) => {
       finish({ ok: false, mismatch: false, reason: err?.code || err?.message || 'connect_error' });
     };
@@ -119,16 +126,31 @@ async function connectAndHandshake(
       finish({ ok: false, mismatch: false, reason: 'closed_before_ack' });
     };
     const onData = (chunk: Buffer | string) => {
-      buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-      const nl = buffer.indexOf('\n');
-      if (nl === -1) return;
-      const line = buffer.slice(0, nl).replace(/\r$/, '');
-      const leftover = buffer.slice(nl + 1);
+      const bufChunk = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+      const nl = bufChunk.indexOf(0x0a);
+      if (nl === -1) {
+        totalBytes += bufChunk.length;
+        if (totalBytes > 65_536) {
+          finish({ ok: false, mismatch: false, reason: 'invalid_hello_response' });
+          socket.destroy();
+          return;
+        }
+        chunks.push(bufChunk);
+        return;
+      }
+      if (totalBytes + nl > 65_536) {
+        finish({ ok: false, mismatch: false, reason: 'invalid_hello_response' });
+        socket.destroy();
+        return;
+      }
+      chunks.push(bufChunk.subarray(0, nl));
+      const line = Buffer.concat(chunks).toString('utf8').replace(/\r$/, '');
+      const leftover = bufChunk.subarray(nl + 1);
       try {
         const resp = JSON.parse(line) as StrataHelloResponse;
         if (resp.type === 'hello_mismatch') {
-          socket.destroy();
           finish({ ok: false, mismatch: true, reason: 'version_mismatch' });
+          socket.destroy();
           return;
         }
         if (resp.type === 'hello_ack') {
@@ -138,13 +160,11 @@ async function connectAndHandshake(
       } catch {
         // invalid response
       }
-      socket.destroy();
       finish({ ok: false, mismatch: false, reason: 'invalid_hello_response' });
+      socket.destroy();
     };
 
-    socket.once('connect', () => {
-      socket.write(`${JSON.stringify(hello)}\n`);
-    });
+    socket.once('connect', onConnect);
     socket.on('data', onData);
     socket.on('error', onError);
     socket.on('close', onClose);
@@ -271,16 +291,43 @@ export async function runStrataDaemonProxy(options: {
   }
 
   let activeSocket = conn.socket;
-  let socketBuffer = conn.leftover;
+  let socketBuffer = '';
   let stdinBuffer = '';
+  const stdinDecoder = new StringDecoder('utf8');
   let stdinEnded = false;
   let stopping = false;
   let reconnecting = false;
   let cachedInitLine: string | undefined;
   let cachedInitializedLine: string | undefined;
   let replayInitId: string | number | null | undefined = undefined;
+  let pendingClientInitId: string | number | undefined = undefined;
 
   const inFlight = new Map<string | number, { rawLine: string; idempotent: boolean; retried: boolean }>();
+  const pendingWhileReconnecting: string[] = [];
+
+  const forwardStdinLine = (line: string) => {
+    try {
+      const parsed = JSON.parse(line) as Record<string, unknown>;
+      if (parsed.method === 'initialize') {
+        cachedInitLine = line;
+        pendingClientInitId = undefined;
+      } else if (parsed.method === 'notifications/initialized') {
+        cachedInitializedLine = line;
+      }
+      if (parsed.id !== undefined && parsed.id !== null && typeof parsed.method === 'string') {
+        inFlight.set(parsed.id as string | number, {
+          rawLine: line,
+          idempotent: isIdempotentMethodOrTool(parsed),
+          retried: false,
+        });
+      }
+    } catch {
+      // Forward verbatim
+    }
+    if (!activeSocket.destroyed) {
+      activeSocket.write(`${line}\n`);
+    }
+  };
 
   const shutdown = (code = 0) => {
     if (stopping) return;
@@ -296,8 +343,9 @@ export async function runStrataDaemonProxy(options: {
   process.once('SIGINT', onSig);
   process.once('SIGTERM', onSig);
 
-  const attachSocketHandlers = (sock: Socket, initialLeftover: string) => {
-    socketBuffer = initialLeftover;
+  const attachSocketHandlers = (sock: Socket, initialLeftover: Buffer | string) => {
+    const socketDecoder = new StringDecoder('utf8');
+    socketBuffer = typeof initialLeftover === 'string' ? initialLeftover : socketDecoder.write(initialLeftover);
 
     const drainSocket = () => {
       while (!stopping) {
@@ -307,13 +355,22 @@ export async function runStrataDaemonProxy(options: {
         socketBuffer = socketBuffer.slice(idx + 1);
         if (!line.trim()) continue;
         try {
-          const parsed = JSON.parse(line) as { id?: string | number | null };
-          if (parsed.id !== undefined && parsed.id !== null) {
-            if (replayInitId !== undefined && parsed.id === replayInitId) {
+          const parsed = JSON.parse(line) as Record<string, unknown>;
+          const isResponse =
+            typeof parsed.method !== 'string' &&
+            ('result' in parsed || 'error' in parsed) &&
+            parsed.id !== undefined &&
+            parsed.id !== null;
+          if (isResponse) {
+            const respId = parsed.id as string | number;
+            if (replayInitId !== undefined && respId === replayInitId) {
               replayInitId = undefined;
               continue;
             }
-            inFlight.delete(parsed.id);
+            if (pendingClientInitId !== undefined && respId === pendingClientInitId) {
+              pendingClientInitId = undefined;
+            }
+            inFlight.delete(respId);
           }
         } catch {
           // Forward verbatim
@@ -323,17 +380,25 @@ export async function runStrataDaemonProxy(options: {
     };
 
     sock.on('data', (chunk: Buffer | string) => {
-      socketBuffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      if (sock !== activeSocket) return;
+      socketBuffer += typeof chunk === 'string' ? chunk : socketDecoder.write(chunk);
       drainSocket();
     });
 
     const onDisconnect = () => {
+      if (sock !== activeSocket) return;
+      const tail = socketDecoder.end();
+      if (tail) {
+        socketBuffer += tail;
+        drainSocket();
+      }
       if (stopping || stdinEnded) {
         shutdown(0);
         return;
       }
       if (reconnecting) return;
       reconnecting = true;
+      process.stdin.pause();
       void (async () => {
         try {
           appendStrataDaemonLog(paths, 'proxy_auto_respawn', {
@@ -341,16 +406,30 @@ export async function runStrataDaemonProxy(options: {
             inFlightCount: inFlight.size,
           });
           const nextConn = await acquireConnectedDaemon(paths, hello);
+          if (stopping || stdinEnded) {
+            if (!nextConn.socket.destroyed) nextConn.socket.destroy();
+            shutdown(0);
+            return;
+          }
           activeSocket = nextConn.socket;
           attachSocketHandlers(activeSocket, nextConn.leftover);
-          reconnecting = false;
 
           if (cachedInitLine) {
+            let cachedInitId: string | number | undefined;
             try {
-              const initObj = JSON.parse(cachedInitLine) as { id?: string | number };
-              if (initObj.id !== undefined) replayInitId = initObj.id;
+              const initObj = JSON.parse(cachedInitLine) as { id?: unknown };
+              if (typeof initObj.id === 'string' || typeof initObj.id === 'number') {
+                cachedInitId = initObj.id;
+              }
             } catch {
+              cachedInitId = undefined;
+            }
+            if (cachedInitId !== undefined && (inFlight.has(cachedInitId) || pendingClientInitId === cachedInitId)) {
+              pendingClientInitId = cachedInitId;
+              inFlight.delete(cachedInitId);
               replayInitId = undefined;
+            } else {
+              replayInitId = cachedInitId;
             }
             activeSocket.write(`${cachedInitLine}\n`);
             if (cachedInitializedLine) {
@@ -373,7 +452,31 @@ export async function runStrataDaemonProxy(options: {
               );
             }
           }
+
+          while (pendingWhileReconnecting.length > 0 && !stopping) {
+            if (activeSocket.destroyed) break;
+            const queuedLine = pendingWhileReconnecting.shift()!;
+            forwardStdinLine(queuedLine);
+          }
+
+          reconnecting = false;
+          if (!stopping && !stdinEnded) {
+            process.stdin.resume();
+          }
+          if (activeSocket.destroyed && !stopping && !stdinEnded) {
+            onDisconnect();
+          }
         } catch {
+          if (pendingClientInitId !== undefined && !inFlight.has(pendingClientInitId)) {
+            process.stdout.write(
+              `${JSON.stringify({
+                jsonrpc: '2.0',
+                id: pendingClientInitId,
+                error: { code: -32000, message: 'Strata daemon connection lost and respawn failed.' },
+              })}\n`
+            );
+            pendingClientInitId = undefined;
+          }
           for (const reqId of inFlight.keys()) {
             process.stdout.write(
               `${JSON.stringify({
@@ -383,6 +486,24 @@ export async function runStrataDaemonProxy(options: {
               })}\n`
             );
           }
+          while (pendingWhileReconnecting.length > 0) {
+            const queuedLine = pendingWhileReconnecting.shift()!;
+            try {
+              const parsed = JSON.parse(queuedLine) as Record<string, unknown>;
+              if (parsed.id !== undefined && parsed.id !== null && typeof parsed.method === 'string') {
+                process.stdout.write(
+                  `${JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: parsed.id,
+                    error: { code: -32000, message: 'Strata daemon connection lost and respawn failed.' },
+                  })}\n`
+                );
+              }
+            } catch {
+              // ignore unparseable queued line
+            }
+          }
+          reconnecting = false;
           shutdown(1);
         }
       })();
@@ -399,30 +520,18 @@ export async function runStrataDaemonProxy(options: {
   attachSocketHandlers(activeSocket, conn.leftover);
 
   const onStdinData = (chunk: Buffer | string) => {
-    stdinBuffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    stdinBuffer += typeof chunk === 'string' ? chunk : stdinDecoder.write(chunk);
     while (!stopping) {
       const idx = stdinBuffer.indexOf('\n');
       if (idx === -1) break;
       const line = stdinBuffer.slice(0, idx).replace(/\r$/, '');
       stdinBuffer = stdinBuffer.slice(idx + 1);
       if (!line.trim()) continue;
-      try {
-        const parsed = JSON.parse(line) as Record<string, unknown>;
-        if (parsed.method === 'initialize') cachedInitLine = line;
-        else if (parsed.method === 'notifications/initialized') cachedInitializedLine = line;
-        if (parsed.id !== undefined && parsed.id !== null && typeof parsed.method === 'string') {
-          inFlight.set(parsed.id as string | number, {
-            rawLine: line,
-            idempotent: isIdempotentMethodOrTool(parsed),
-            retried: false,
-          });
-        }
-      } catch {
-        // Forward verbatim
+      if (reconnecting || activeSocket.destroyed) {
+        pendingWhileReconnecting.push(line);
+        continue;
       }
-      if (!activeSocket.destroyed) {
-        activeSocket.write(`${line}\n`);
-      }
+      forwardStdinLine(line);
     }
   };
 
