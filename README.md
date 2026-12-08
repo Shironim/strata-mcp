@@ -76,8 +76,8 @@ You can target a specific AI harness directly (only Antigravity, Claude Code, Co
 
 ```bash
 strata init --harness antigravity   # Google Antigravity (.agents/skills/, .agents/rules/, .agents/hooks/ + global MCP)
-strata init --harness claude        # Claude Code (.claude/, .mcp.json, CLAUDE.md)
-strata init --harness codex         # OpenAI Codex (.codex/config.toml, .codex/hooks.json, .codex/skills/)
+strata init --harness claude        # Claude Code (.mcp.json, .claude/settings.json, .claude/skills/, .claude/hooks/)
+strata init --harness codex         # OpenAI Codex (.codex/config.toml, .codex/skills/, .codex/hooks/)
 strata init --harness opencode      # OpenCode (opencode.json, .opencode/skills/, .opencode/plugins/)
 ```
 

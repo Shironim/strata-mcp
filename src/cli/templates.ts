@@ -2,100 +2,57 @@
  * Agent harness templates for Strata-MCP.
  * Generated into .agents/ during `strata init`.
  */
-import { renderPlaybooksForSkill } from '../workflow-playbooks';
 
 export const STRATA_FRONTEND_RULE = `<!-- managed-marker: strata-rule-v2 -->
-# RULE: Strata-MCP Frontend Structural Intelligence Engine
+# RULE: Strata-MCP Frontend Structural Intelligence
 
-## 1. Directive & Core Mission
-Frontend templates interlace visual markup, design tokens, and domain logic. Use structural inspection to select interfaces, relationships or source regions relevant to the task. Prioritize using \`strata-mcp\` MCP tools over raw text grep, file search, or whole-file reads when analyzing frontend architecture, UI components, and reactivity flows:
-- **Vue Single File Components (\`.vue\`) / Nuxt / Inertia (Vue 3)**
-- **React / Next.js / Inertia (React) (\`.tsx\`, \`.jsx\`, \`.ts\`, \`.js\`)**
-- **Svelte 4 & Svelte 5 Runes / Inertia (Svelte) (\`.svelte\`)**
-- **Astro Islands (\`.astro\`)**
+Prefer \`strata-mcp\` tools over raw grep or whole-file reads when analyzing Vue, Nuxt, React, Next.js, Inertia, Svelte, or Astro codebases:
 
-## 2. Canonical Tool Routing Matrix (V2)
+- **Orient first:** \`map_workspace\` for packages, routes, file inventory, HTTP/Inertia flows, or static health.
+- **Inspect contracts over bodies:** \`inspect_file\` for symbol outlines, \`template_outline\`, TypeChecker-resolved props/emits/models/slots, and outbound HTTP boundaries (\`backendTargetHint\`).
+- **Navigate & assess impact:** \`query_graph\` for \`definition\`, \`references\`, \`call_hierarchy\`, \`component_tree\`, \`state_flow\`, and \`impact\` (\`exclude_generated: true\` by default).
+- **Search & slice selectively:** \`search_code\` for FTS5 symbols, \`component_usage\`, \`prop_usage\`, or scoped text; \`read_slice\` to fetch hash-verified code via returned \`source_ref\` or \`symbol_id\`.
 
-| Frontend Scenario | Strata-MCP Tool | Advantage vs Raw File Reading |
-|---|---|---|
-| Orienting in workspace, packages, files, HTTP/Inertia flows, or static health | \`map_workspace(view: "overview" \\| "packages" \\| "files" \\| "flows" \\| "health")\` | Returns package topology, frameworks, file inventory, outbound HTTP/Inertia flows, or scoped health diagnostics (\`categories\`, \`package\`, \`path_prefix\`, \`exclude_glob\`, \`snapshot\`) without reading file bodies. |
-| Extracting URL routes, route params, layouts, and API handlers | \`map_workspace(view: "routes")\` | Maps page sitemaps and server APIs across Nuxt (including layers), Next.js, Astro, SvelteKit, Vue Router, and Inertia. |
-| Inspecting props, emits, models, slots, outline, and HTTP/Inertia boundaries | \`inspect_file\` | Returns TypeChecker-resolved (or runtime JS) contracts (\`props\`, \`emits\`, \`models\`, \`slots\`, \`renderedComponents\`), \`outline\`, \`template_outline\`, \`imports\`, and \`outboundHttp\` with \`backendTargetHint\`. |
-| Go to definition, references, call hierarchy, component tree, state flow, or impact | \`query_graph\` | Traverses SQLite v3 graph + TypeScript Language Service (\`definition\`, \`references\`, \`call_hierarchy\`, \`component_tree\`, \`state_flow\`, \`impact\`). \`references\`/\`impact\` omit generated files (\`.nuxt/\`, \`dist/\`) by default (\`exclude_generated: true\`). |
-| Searching symbols, template component usages, prop usages, or text | \`search_code\` | Bounded FTS5 + graph search across \`symbol\`, \`component_usage\`, \`prop_usage\`, and \`text\` modes returning hash-bound \`source_ref\` and \`symbol_id\` handles. |
-| Reading targeted symbol body, SFC block, or line range | \`read_slice\` | Reads bounded, hash-verified source slices via \`source_ref\`, \`symbol_id\`, or \`path\` + (\`symbol\` / \`block\` / \`lines\`). |
-
-## 3. Protocol & Execution Principles (Selective Context & Map First)
-- **Workspace Scope & Freshness (\`root\`, \`expected_revision\`, \`force_sync\`):** Always pass explicit \`root\` when working across multiple repositories or if the MCP client does not supply active \`roots\`. Pass \`expected_revision\` (from a prior envelope) to guard multi-step edits against \`STALE_REVISION\`, or \`force_sync: true\` after external bulk changes.
-- **Map First, Read Selectively:** Orient with \`map_workspace(view: "overview" | "routes" | "flows")\`, inspect target files with \`inspect_file\`, and fetch exact code only via \`read_slice\` using returned \`source_ref\` or \`symbol_id\`. Never construct line numbers or byte offsets manually.
-- **Inspect Contracts Over Bodies:** Prefer \`inspect_file(path, sections: ["outline", "contract", "boundaries"])\` (add \`"template_outline"\` when mapping large templates) before reading implementation bodies.
-- **Pre-Refactor Verification:** Before modifying component props, emits, or models, check consumers with \`query_graph(query: "impact")\` and \`search_code(kind: "component_usage" | "prop_usage")\`. Always inspect every \`DYNAMIC_SPREAD\` omission manually.
-- **Evidence & Diagnostics:** Verify \`verification\` tier (\`graph\`, \`semantic\`, \`syntax-fallback\`), \`omissions\`, and \`diagnostics\` before concluding empty results mean absence.
-- **Budget Control:** Responses default to \`16384\` UTF-8 bytes (\`32768\` for \`view: "health"\`). Narrow \`categories\`/\`package\`/\`path_prefix\`/\`sections\`/\`limit\`, or retry with a larger \`max_bytes\` when \`BUDGET_RESPONSE_TOO_LARGE\` occurs.
-- **Format Discipline (Text vs JSON):** Prefer default \`format: "text"\` for human-readable analysis; use \`format: "json"\` when structured fields are needed.
-- **Fullstack Handoff (if Septum is available):** When \`inspect_file(sections: ["boundaries"])\` or \`map_workspace(view: "flows")\` reports an outbound HTTP API with \`backendTargetHint\`, hand off the hint directly to \`septum_slice\` or \`septum_symbol\` when Septum MCP is available rather than grep-searching backend handlers.
+## Guardrails & Traps
+- **Workspace & freshness:** Pass explicit \`root\` in multi-workspace sessions. Use \`expected_revision\` across multi-step edits to catch \`STALE_REVISION\`, or \`force_sync: true\` after external bulk changes.
+- **Evidence first:** Check \`VERIFICATION\` (\`graph\` | \`semantic\` | \`syntax-fallback\`), \`OMISSIONS\`, and \`DIAGNOSTICS\` before treating empty results as absence. Manually verify every \`DYNAMIC_SPREAD\` omission before changing props/events.
+- **Coordinates & budgets:** Anchor edits to \`source_ref\` / \`symbol_id\` (never invent line numbers). Keep default \`format: "text"\`; narrow filters or raise \`max_bytes\` on \`BUDGET_RESPONSE_TOO_LARGE\`.
+- **Fullstack handoff:** Pass \`backendTargetHint\` from \`inspect_file\` / \`map_workspace\` directly to \`septum_slice\` or \`septum_symbol\` when Septum MCP is available.
 `;
 
 export const USE_STRATA_SKILL_TEMPLATE = `---
 name: use-strata
 description: >-
-  Route frontend and fullstack JS/TS codebase mapping, symbol/contract inspection, graph navigation (definition, references, call_hierarchy, component_tree, state_flow, impact), selective source slicing, and code search using strata-mcp (map_workspace, inspect_file, query_graph, read_slice, search_code) across Vue, Nuxt, Inertia (Vue/React/Svelte), React, Next.js, Svelte, and Astro in single-repo, monolith, fullstack, or monorepo workspaces.
+  Static and semantic analysis for frontend and fullstack JS/TS codebases via strata-mcp (map_workspace, inspect_file, query_graph, read_slice, search_code). Use when mapping Vue, Nuxt, React, Next.js, Inertia, Svelte, or Astro repos, inspecting component contracts/boundaries, tracing component trees, state flow, or refactor impact, or reading bounded source slices without dumping whole files.
 ---
 <!-- managed-marker: strata-skill-v2 -->
 
-# use-strata — Static and Semantic Code Analysis for Frontend & Fullstack JS/TS
+# use-strata — Frontend & Fullstack JS/TS Structural Analysis
 
-Strata combines a persistent SQLite symbol graph with a lazily loaded, per-project TypeScript Language Service (with Virtual TSX projection for \`.vue\`, \`.svelte\`, and \`.astro\` SFCs) so AI agents navigate unfamiliar repositories with IDE-level precision.
+Strata pairs a local SQLite symbol graph (\`.strata/graph.db\`) with a lazily loaded per-project TypeScript Language Service (with Virtual TSX projection for \`.vue\`, \`.svelte\`, and \`.astro\`).
 
----
+## Intent-to-Tool Routing
 
-## 1. Core Architectural Principles & Rationale
+| Engineering Intent | Tool | Key Focus |
+|---|---|---|
+| Map packages, routes, files, HTTP/Inertia flows, or static health | \`map_workspace\` | Orient without reading bodies; opens Strata Explorer when supported. |
+| Inspect outline, template landmarks, props/emits/models/slots, or HTTP boundaries | \`inspect_file\` | Isolates public contracts and \`backendTargetHint\` without ingesting bodies. |
+| Go to definition, references, callers, component tree, state flow, or refactor impact | \`query_graph\` | Cross-file semantic + graph traversal; \`references\`/\`impact\` omit generated files by default. |
+| Search symbols, \`component_usage\`, \`prop_usage\`, or scoped text | \`search_code\` | Bounded FTS5 + graph discovery returning \`symbol_id\` and \`source_ref\` handles. |
+| Read targeted symbol body, SFC block, or line range | \`read_slice\` | Hash-verified slices with \`STALE_SOURCE\` and workspace-boundary guards. |
 
-### Component Interface Isolation vs. Template Ingestion
-Frontend Single File Components (SFCs) and JSX files combine presentational markup (HTML/JSX), styles (CSS), reactive state, and business logic into single files.
-- **Source Selection:** Reading full files via \`read_file\` to locate a single method or prop definition pulls unrelated template markup into context.
-- **Interface Separation:** \`inspect_file\` isolates public component contracts (props, emits, slots, models), outlines, \`template_outline\`, outbound HTTP/Inertia boundaries, and imports without ingesting implementation bodies.
+## Core Workflows
+- **Onboard (\`onboard-workspace\`):** \`map_workspace\` (overview -> routes/flows) -> \`inspect_file\` on key entrypoints.
+- **Trace bug (\`trace-bug\`):** \`search_code\` -> \`query_graph\` (\`state_flow\` / \`call_hierarchy\`) -> \`read_slice\` on returned \`source_ref\`/\`symbol_id\`.
+- **Safe refactor (\`safe-refactor\`):** \`inspect_file\` -> \`query_graph\` (\`component_tree\` up, then \`impact\`) -> manually inspect every \`DYNAMIC_SPREAD\` omission.
+- **Explorer UI (\`open-apps\`):** \`map_workspace\` (overview/health) to launch Strata Explorer (\`ui://strata/explorer.html\`).
 
-### Static AST Analysis Boundaries vs. Dynamic Execution
-- **Verification Tiers:** Check \`VERIFICATION: tier=graph|semantic|syntax-fallback\` in every response before assuming completeness.
-- **Dynamic Prop Spreading:** Dynamic prop spreads (\`{...props}\`, \`v-bind="$attrs"\`), dynamic component tags (\`<component :is="...">\`), and ambient event buses escape static dependency graphs. When flagged under \`OMISSIONS\` (\`DYNAMIC_SPREAD\`), verify the affected consumer manually.
-- **Coordinate Determinism:** Anchor all claims and code edits to verified \`source_ref\` or \`symbol_id\` handles returned by Strata. Never invent line numbers.
-
----
-
-## 2. Intent-to-Tool Routing Table
-
-| Engineering Intent | Strata Tool | Primary Arguments (snake_case) | Operational Output & Scope |
-|---|---|---|---|
-| **Map workspace packages, routes, files, flows, or health** | \`map_workspace\` | \`view: "overview" \\| "packages" \\| "routes" \\| "files" \\| "flows" \\| "health"\`, \`package?\`, \`path_prefix?\`, \`exclude_glob?\`, \`categories?\`, \`sort_by?\`, \`snapshot?\`, \`force_sync?\`, \`expected_revision?\` | Bounded package topology, routes (incl. Inertia), file inventory, outbound HTTP/Inertia+Ziggy flows, or scoped health diagnostics. |
-| **Inspect file outline, props/slots contract, & HTTP/Inertia boundaries** | \`inspect_file\` | \`path: "..."\`, \`sections?: ["outline", "template_outline", "contract", "boundaries", "imports"]\`, \`resolve_types?: true\` | Public contract, symbol outlines with \`symbolId\`/\`sourceRef\`, template landmarks, outbound HTTP/Inertia calls with \`backendTargetHint\`. |
-| **Go to Definition / Find All References (cross-file, SFC, auto-imports)** | \`query_graph\` | \`query: "definition" \\| "references"\`, \`target: { symbol_id \\| file+symbol \\| file+line }\`, \`exclude_generated?: true\` | Semantic + graph-supplemented definitions and references across packages (generated \`.nuxt/\`/etc. omitted by default). |
-| **Trace callers/callees, component tree, or state flow** | \`query_graph\` | \`query: "call_hierarchy" \\| "component_tree" \\| "state_flow"\`, \`direction?: "up" \\| "down" \\| "both"\`, \`scope?: { packages, max_depth, internal_only, exclude_paths }\`, \`group_by?: "none" \\| "target"\` | Caller/callee chains, separated \`ancestors\`/\`children\` component tree when \`both\`, and Pinia/Zustand/Nuxt/Inertia \`usePage\` state readers & writers. |
-| **Compute refactor impact sites & dynamic omissions** | \`query_graph\` | \`query: "impact"\`, \`target: { file: "...", member?: "<propOrEvent>" }\`, \`exclude_generated?: true\` | Verified consumer sites plus \`DYNAMIC_SPREAD\` omissions requiring manual check. |
-| **Read targeted symbol body or hash-verified slice** | \`read_slice\` | \`source_ref: "ref:..."\` or \`symbol_id: "..."\` or \`path\` + (\`symbol\` \\| \`block\` \\| \`lines\`) | Exact hash-verified source slice with \`STALE_SOURCE\` protection. |
-| **Search unknown symbols, component usages, prop usages, or text** | \`search_code\` | \`query: "..."\`, \`kind?: "symbol" \\| "component_usage" \\| "prop_usage" \\| "text"\`, \`symbol_kinds?\`, \`package?\`, \`path_prefix?\`, \`case_sensitive?\`, \`regex?\`, \`aggregate_only?\` | Bounded FTS5 + graph matches returning \`symbol_id\` and \`source_ref\` handles. |
-
----
-
-## 3. Canonical Workflow Playbooks
-
-${renderPlaybooksForSkill()}
-
----
-
-## 4. Operational Boundaries & Budget Discipline
-
-1. **Workspace Scope & Freshness (\`root\`, \`expected_revision\`, \`force_sync\`):**
-   - Pass explicit \`root\` in multi-workspace sessions or when the MCP client does not supply active \`roots\`.
-   - Pass \`expected_revision\` (from a prior envelope) to guard multi-step edits against \`STALE_REVISION\`, or \`force_sync: true\` after external bulk changes.
-2. **Budget Control (\`max_bytes\`):**
-   - Responses default to \`16384\` UTF-8 bytes (\`32768\` for \`view: "health"\`). Narrow \`categories\`/\`package\`/\`path_prefix\`/\`sections\`/\`limit\` or retry with \`max_bytes\` when \`BUDGET_RESPONSE_TOO_LARGE\` occurs.
-3. **Dynamic Spread Verification:**
-   - Always inspect every site listed under \`OMISSIONS\` (\`DYNAMIC_SPREAD\`) manually before modifying component props or events.
-4. **Response Format (Text vs JSON):**
-   - Prefer default \`format: "text"\` for compact human-readable analysis; use \`format: "json"\` when structured fields are required.
-5. **Fullstack Bridge (if Septum is available):**
-   - When \`inspect_file(sections: ["boundaries"])\` or \`map_workspace(view: "flows")\` discloses \`backendTargetHint\`, pass the hint directly to \`septum_slice\` or \`septum_symbol\` when Septum MCP is available for backend inspection.
+## Non-Obvious Traps & Discipline
+1. **Verification tiers & omissions:** Check \`VERIFICATION: tier=graph|semantic|syntax-fallback\`, \`OMISSIONS\`, and \`DIAGNOSTICS\` before assuming completeness. Dynamic prop spreads (\`{...props}\`, \`v-bind="$attrs"\`) and dynamic tags (\`<component :is>\`) are flagged as \`DYNAMIC_SPREAD\` and require manual verification.
+2. **Workspace scope & freshness:** Pass explicit \`root\` in multi-workspace sessions or when the client does not supply \`roots\`. Pass \`expected_revision\` across multi-step edits to guard against \`STALE_REVISION\`, or \`force_sync: true\` after external bulk changes.
+3. **Coordinate determinism:** Always pass \`source_ref\` or \`symbol_id\` returned by Strata to \`read_slice\`; never invent line numbers.
+4. **Budget & format:** Responses default to \`16384\` UTF-8 bytes (\`32768\` for health) and \`format: "text"\`. Narrow filters/sections or increase \`max_bytes\` on \`BUDGET_RESPONSE_TOO_LARGE\`; use \`format: "json"\` only when structured parsing is required.
+5. **Septum handoff:** When \`inspect_file\` or \`map_workspace\` reports an outbound HTTP API with \`backendTargetHint\`, hand it directly to \`septum_slice\` or \`septum_symbol\` if Septum MCP is available instead of grepping backend code.
 `;
 
 export const STRATA_INSPECT_SKILL = USE_STRATA_SKILL_TEMPLATE;
@@ -404,12 +361,6 @@ Use \`strata-mcp\` tools (\`map_workspace\`, \`inspect_file\`, \`query_graph\`, 
 - \`inspect_file(path, sections: ["outline", "boundaries", "imports"])\` — declarations, interfaces, outbound HTTP calls, and imports.
 - \`query_graph(query: "definition" | "references" | "call_hierarchy", target: { symbol_id | file+symbol })\` — cross-file definitions, references, and callers.
 - \`read_slice(source_ref: "..." | symbol_id: "..." | path + lines)\` — bounded, hash-verified source slices.
-`;
-
-export const STRATA_RULE_REFERENCE_FROM_AGENTS = `<!-- managed-marker: strata-rule-v2 -->
-# RULE: strata-mcp Workspace Reference
-
-The canonical \`strata-mcp\` rules for this workspace are already defined in \`AGENTS.md\` (use \`map_workspace\`, \`inspect_file\`, \`query_graph\`, \`search_code\`, and \`read_slice\` before reading whole files).
 `;
 
 export const STRATA_ANTIGRAVITY_HOOKS = JSON.stringify(
