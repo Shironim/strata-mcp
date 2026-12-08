@@ -494,3 +494,43 @@ export function GraphView() {
     expect(aggRes.data.summary?.totalFiles).toBe(40);
   });
 });
+
+test('explicit slices reject starts beyond EOF and clip an oversized end', async () => {
+  const root = createTempWorkspace('strata-slice-eof-');
+  writeFile(root, 'src/test.ts', 'first\nlast');
+  writeFile(root, 'src/empty.ts', '');
+  const engine = createStrataEngine({ root });
+  await expect(engine.readSlice({ path: 'src/test.ts', lines: [3, 4] })).rejects.toThrow(/line/i);
+  expect((await engine.readSlice({ path: 'src/test.ts', lines: [2, 99] })).data)
+    .toMatchObject({ startLine: 2, endLine: 2 });
+  expect((await engine.readSlice({ path: 'src/empty.ts', lines: [1, 1] })).data)
+    .toMatchObject({ startLine: 1, endLine: 1, content: '1: ' });
+  await expect(engine.readSlice({ path: 'src/empty.ts', lines: [2, 2] })).rejects.toThrow(/line/i);
+});
+
+test('literal case-insensitive search uses original source coordinates after İ', async () => {
+  const root = createTempWorkspace('strata-search-unicode-');
+  const code = '// İ A\nA\n';
+  writeFile(root, 'src/test.ts', code);
+  const result = await searchCode({ workspaceRoot: root, kind: 'text', query: 'a' });
+  expect(result.data.matches.map(item => [item.line, item.column, item.sourceRef?.split('@')[0].split(':').at(-1)])).toEqual([
+    [1, 6, '5-6'], [2, 1, '7-8'],
+  ]);
+});
+
+test('path prefix treats SQL wildcard characters literally across search and map', async () => {
+  const root = createTempWorkspace('strata-search-prefix-');
+  for (const folder of ['foo_bar', 'fooXbar', 'foo%bar']) {
+    writeFile(root, 'src/' + folder + '/item.ts', 'export const needle = 1;');
+  }
+  for (const folder of ['foo_bar', 'foo%bar']) {
+    const pathPrefix = 'src/' + folder + '/';
+    for (const kind of ['text', 'symbol'] as const) {
+      const result = await searchCode({ workspaceRoot: root, kind, query: 'needle', pathPrefix });
+      expect(result.data.matches.map(item => item.relPath)).toEqual([pathPrefix + 'item.ts']);
+    }
+    const result = await mapWorkspace({ workspaceRoot: root, view: 'files', pathPrefix });
+    expect(JSON.stringify(result.data)).toContain(pathPrefix + 'item.ts');
+    expect(JSON.stringify(result.data)).not.toContain('fooXbar/item.ts');
+  }
+});

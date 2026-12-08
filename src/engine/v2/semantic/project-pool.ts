@@ -1,14 +1,15 @@
-import { extname } from 'node:path';
+import { existsSync, statSync } from 'node:fs';
+import { basename, dirname, extname, join } from 'node:path';
 import ts from 'typescript';
 import { assertSafeOffset, positionFromLineStarts } from '../../../utils/source-position';
-import { canonicalizePath } from '../../path-resolver';
+import { canonicalizePath, isPathWithinPrefix } from '../../path-resolver';
 import {
   discoverWorkspacePackages,
   matchOwningPackage,
   type WorkspacePackageInfo,
 } from '../workspace-packages';
 import { createStrataLanguageServiceHost } from './language-host';
-import { VirtualFileRegistry } from './virtual-registry';
+import { stripVirtualTsxSuffix, VirtualFileRegistry } from './virtual-registry';
 
 export interface SemanticPoolConfig {
   maxActiveProjects: number;
@@ -41,7 +42,15 @@ interface ActiveProject {
   pkg: WorkspacePackageInfo;
   languageService: ts.LanguageService;
   ambientMacrosPath: string;
+  syncScriptFile: (filePath: string) => boolean;
+  refreshScriptFiles: () => void;
   lastUsedAt: number;
+}
+
+interface CachedPackagesEntry {
+  packages: WorkspacePackageInfo[];
+  trackedFiles: string[];
+  fingerprint: string;
 }
 
 const DEFAULT_POOL_CONFIG: SemanticPoolConfig = {
@@ -49,6 +58,78 @@ const DEFAULT_POOL_CONFIG: SemanticPoolConfig = {
   maxMemoryMb: 512,
   idleTtlMs: 10 * 60 * 1000,
 };
+
+function isManifestOrConfigFile(filePath: string): boolean {
+  const name = basename(filePath);
+  return (
+    name === 'package.json' ||
+    name === 'pnpm-workspace.yaml' ||
+    /^tsconfig(\..+)?\.json$/.test(name) ||
+    /^jsconfig(\..+)?\.json$/.test(name) ||
+    /^nuxt\.config\./.test(name) ||
+    /^vite\.config\./.test(name)
+  );
+}
+
+function collectManifestTrackedFiles(absRoot: string, pkgs: readonly WorkspacePackageInfo[]): string[] {
+  const tracked = new Set<string>();
+  const add = (p: string | null | undefined) => {
+    if (p) tracked.add(canonicalizePath(p));
+  };
+
+  for (const name of [
+    'package.json',
+    'pnpm-workspace.yaml',
+    'tsconfig.json',
+    'jsconfig.json',
+    'nuxt.config.ts',
+    'nuxt.config.js',
+    'nuxt.config.mjs',
+    'vite.config.ts',
+    'vite.config.js',
+    'vite.config.mts',
+    'vite.config.mjs',
+    'apps',
+    'packages',
+  ]) {
+    add(join(absRoot, name));
+  }
+
+  for (const pkg of pkgs) {
+    add(join(pkg.rootPath, 'package.json'));
+    add(pkg.tsconfigPath);
+    add(join(pkg.rootPath, 'tsconfig.json'));
+    add(join(pkg.rootPath, 'jsconfig.json'));
+    add(join(pkg.rootPath, '.nuxt', 'tsconfig.app.json'));
+    add(join(pkg.rootPath, '.nuxt', 'tsconfig.json'));
+    for (const cfg of [
+      'nuxt.config.ts',
+      'nuxt.config.js',
+      'nuxt.config.mjs',
+      'vite.config.ts',
+      'vite.config.js',
+      'vite.config.mts',
+      'vite.config.mjs',
+    ]) {
+      add(join(pkg.rootPath, cfg));
+    }
+  }
+
+  return [...tracked].sort();
+}
+
+function computeManifestFingerprint(trackedFiles: readonly string[]): string {
+  const parts: string[] = [];
+  for (const file of trackedFiles) {
+    try {
+      const st = statSync(file);
+      parts.push(`${file}:${st.mtimeMs}:${st.size}`);
+    } catch {
+      parts.push(`${file}:missing`);
+    }
+  }
+  return parts.join('\n');
+}
 
 /**
  * Scoped TypeScript Semantic Engine Pool:
@@ -59,7 +140,7 @@ export class SemanticProjectPool {
   private readonly config: SemanticPoolConfig;
   private readonly active = new Map<string, ActiveProject>();
   private readonly virtualRegistry = new VirtualFileRegistry();
-  private readonly packageCache = new Map<string, WorkspacePackageInfo[]>();
+  private readonly packageCache = new Map<string, CachedPackagesEntry>();
 
   constructor(config: Partial<SemanticPoolConfig> = {}) {
     this.config = { ...DEFAULT_POOL_CONFIG, ...config };
@@ -75,12 +156,20 @@ export class SemanticProjectPool {
 
   private getPackages(workspaceRoot: string): WorkspacePackageInfo[] {
     const abs = canonicalizePath(workspaceRoot);
-    let pkgs = this.packageCache.get(abs);
-    if (!pkgs) {
-      pkgs = discoverWorkspacePackages(abs);
-      this.packageCache.set(abs, pkgs);
+    const cached = this.packageCache.get(abs);
+    if (cached) {
+      const currentFp = computeManifestFingerprint(cached.trackedFiles);
+      if (currentFp === cached.fingerprint) {
+        return cached.packages;
+      }
+      this.packageCache.delete(abs);
     }
-    return pkgs;
+
+    const packages = discoverWorkspacePackages(abs);
+    const trackedFiles = collectManifestTrackedFiles(abs, packages);
+    const fingerprint = computeManifestFingerprint(trackedFiles);
+    this.packageCache.set(abs, { packages, trackedFiles, fingerprint });
+    return packages;
   }
 
   private disposeProjectEntry(key: string, proj: ActiveProject): void {
@@ -126,11 +215,31 @@ export class SemanticProjectPool {
     const projectKey = `${absRoot}\0${pkg.tsconfigPath ?? pkg.rootPath}`;
     const existing = this.active.get(projectKey);
     if (existing) {
-      existing.lastUsedAt = Date.now();
-      // Refresh LRU insertion order
-      this.active.delete(projectKey);
-      this.active.set(projectKey, existing);
-      return existing;
+      if (
+        existing.pkg.manifestHash !== pkg.manifestHash ||
+        existing.pkg.packageKey !== pkg.packageKey ||
+        existing.pkg.tsconfigPath !== pkg.tsconfigPath
+      ) {
+        this.disposeProjectEntry(projectKey, existing);
+      } else {
+        existing.lastUsedAt = Date.now();
+        // Refresh LRU insertion order
+        this.active.delete(projectKey);
+        this.active.set(projectKey, existing);
+        if (packageKeyOrFilePath !== pkg.packageKey) {
+          const absFile = canonicalizePath(packageKeyOrFilePath);
+          if (existsSync(absFile)) {
+            try {
+              if (statSync(absFile).isFile()) {
+                existing.syncScriptFile(absFile);
+              }
+            } catch {
+              // ignore stat error
+            }
+          }
+        }
+        return existing;
+      }
     }
 
     // Run TTL/RSS eviction before creating a new LanguageService, then enforce maxActiveProjects
@@ -142,11 +251,24 @@ export class SemanticProjectPool {
       if (oldestProj) this.disposeProjectEntry(oldestKey, oldestProj);
     }
 
-    const { host, ambientMacrosPath } = createStrataLanguageServiceHost({
-      pkg,
-      allPackages,
-      virtualRegistry: this.virtualRegistry,
-    });
+    const { host, ambientMacrosPath, syncScriptFile, refreshScriptFiles } =
+      createStrataLanguageServiceHost({
+        pkg,
+        allPackages,
+        virtualRegistry: this.virtualRegistry,
+      });
+    if (packageKeyOrFilePath !== pkg.packageKey) {
+      const absFile = canonicalizePath(packageKeyOrFilePath);
+      if (existsSync(absFile)) {
+        try {
+          if (statSync(absFile).isFile()) {
+            syncScriptFile(absFile);
+          }
+        } catch {
+          // ignore stat error
+        }
+      }
+    }
     const languageService = ts.createLanguageService(host, ts.createDocumentRegistry());
 
     const created: ActiveProject = {
@@ -154,6 +276,8 @@ export class SemanticProjectPool {
       pkg,
       languageService,
       ambientMacrosPath,
+      syncScriptFile,
+      refreshScriptFiles,
       lastUsedAt: Date.now(),
     };
     this.active.set(projectKey, created);
@@ -658,7 +782,46 @@ export class SemanticProjectPool {
   }
 
   invalidateFile(filePath: string): void {
-    this.virtualRegistry.invalidate(filePath);
+    const abs = canonicalizePath(stripVirtualTsxSuffix(filePath));
+    this.virtualRegistry.invalidate(abs);
+
+    if (isManifestOrConfigFile(abs)) {
+      const dir = dirname(abs);
+      for (const cachedRoot of [...this.packageCache.keys()]) {
+        if (isPathWithinPrefix(abs, cachedRoot) || isPathWithinPrefix(cachedRoot, dir)) {
+          this.invalidateWorkspace(cachedRoot);
+        }
+      }
+      for (const [key, proj] of [...this.active.entries()]) {
+        const wsRoot = key.split('\0')[0]!;
+        if (
+          isPathWithinPrefix(abs, wsRoot) ||
+          isPathWithinPrefix(abs, proj.pkg.rootPath) ||
+          isPathWithinPrefix(proj.pkg.rootPath, dir)
+        ) {
+          this.disposeProjectEntry(key, proj);
+        }
+      }
+      return;
+    }
+
+    for (const proj of this.active.values()) {
+      if (isPathWithinPrefix(abs, proj.pkg.rootPath)) {
+        proj.syncScriptFile(abs);
+      }
+    }
+  }
+
+  invalidateWorkspace(workspaceRoot: string): void {
+    const abs = canonicalizePath(workspaceRoot);
+    this.packageCache.delete(abs);
+    for (const [key, proj] of [...this.active.entries()]) {
+      const wsRoot = key.split('\0')[0]!;
+      if (wsRoot === abs || isPathWithinPrefix(proj.pkg.rootPath, abs)) {
+        this.disposeProjectEntry(key, proj);
+      }
+    }
+    this.virtualRegistry.evictPrefix(abs);
   }
 
   disposeAll(): void {

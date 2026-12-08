@@ -3,6 +3,11 @@ import { existsSync, promises as fs, statSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, normalize, resolve } from 'node:path';
 
+/** Escapes path metacharacters for SQL LIKE clauses using ESCAPE '!'. */
+export function escapePathForSqlLike(path: string | null): string | null {
+  return path?.replace(/[!%_]/g, '!$&') ?? null;
+}
+
 /**
  * Root markers indicating the root boundary of a frontend or fullstack project.
  */
@@ -32,12 +37,24 @@ export const PROJECT_ROOT_MARKERS = [
  */
 let lastKnownProjectRoot: string | undefined;
 const requestProjectRootStorage = new AsyncLocalStorage<string>();
+const requestAllowedRootStorage = new AsyncLocalStorage<string>();
 
 export function runWithRequestProjectRoot<T>(root: string | undefined, fn: () => T): T {
   if (root && typeof root === 'string' && root.trim()) {
     return requestProjectRootStorage.run(canonicalizePath(root), fn);
   }
   return fn();
+}
+
+export function runWithRequestAllowedRoot<T>(allowedRoot: string | undefined, fn: () => T): T {
+  if (allowedRoot && typeof allowedRoot === 'string' && allowedRoot.trim()) {
+    return requestAllowedRootStorage.run(canonicalizePath(allowedRoot), fn);
+  }
+  return fn();
+}
+
+export function getRequestAllowedRoot(): string | undefined {
+  return requestAllowedRootStorage.getStore();
 }
 
 /**
@@ -68,6 +85,23 @@ export function getLastKnownProjectRoot(): string | undefined {
 
 export function clearLastKnownProjectRoot(): void {
   lastKnownProjectRoot = undefined;
+}
+
+/**
+ * Returns true if `candidate` equals `base` or resides strictly underneath `base`
+ * respecting directory separator boundaries (case-insensitive on win32).
+ */
+export function isPathWithinPrefix(candidate: string, base: string): boolean {
+  const normCandidate = canonicalizePath(candidate);
+  const normBase = canonicalizePath(base);
+  if (!normCandidate || !normBase) return false;
+  const cmpCandidate = process.platform === 'win32' ? normCandidate.toLowerCase() : normCandidate;
+  const cmpBase = process.platform === 'win32' ? normBase.toLowerCase() : normBase;
+  if (cmpCandidate === cmpBase) return true;
+  if (cmpBase.endsWith('/') || cmpBase.endsWith('\\')) {
+    return cmpCandidate.startsWith(cmpBase);
+  }
+  return cmpCandidate.startsWith(`${cmpBase}/`) || cmpCandidate.startsWith(`${cmpBase}\\`);
 }
 
 /**
@@ -213,13 +247,14 @@ function tryStripRootPrefix(baseDir: string, normalizedSlashes: string): string 
  *    d. Falls back to resolving against lastKnownProjectRoot or process.cwd().
  */
 export function resolveWorkspacePath(rawPath: string, rootHint?: string): string {
+  const activeRoot = getLastKnownProjectRoot();
   if (!rawPath || typeof rawPath !== 'string') {
-    return lastKnownProjectRoot || canonicalizePath(process.cwd());
+    return activeRoot || canonicalizePath(process.cwd());
   }
 
   const trimmed = rawPath.trim().replace(/^['"]|['"]$/g, '');
   if (!trimmed) {
-    return lastKnownProjectRoot || canonicalizePath(process.cwd());
+    return activeRoot || canonicalizePath(process.cwd());
   }
 
   // Cross-platform: convert Windows backslashes to forward slashes for segment resolution
@@ -234,9 +269,9 @@ export function resolveWorkspacePath(rawPath: string, rootHint?: string): string
     isWindowsAbsolute ||
     (isAbsolute(trimmed) && existsSync(canonicalizePath(trimmed))) ||
     /^\/(?:home|Users|var|tmp|root|opt|etc|mnt|media)\b/i.test(trimmed) ||
-    (isAbsolute(trimmed) && rootHint && canonicalizePath(trimmed).startsWith(canonicalizePath(rootHint))) ||
-    (isAbsolute(trimmed) && lastKnownProjectRoot && canonicalizePath(trimmed).startsWith(canonicalizePath(lastKnownProjectRoot))) ||
-    (isAbsolute(trimmed) && canonicalizePath(trimmed).startsWith(canonicalizePath(process.cwd()))) ||
+    (isAbsolute(trimmed) && rootHint && isPathWithinPrefix(trimmed, rootHint)) ||
+    (isAbsolute(trimmed) && activeRoot && isPathWithinPrefix(trimmed, activeRoot)) ||
+    (isAbsolute(trimmed) && isPathWithinPrefix(trimmed, process.cwd())) ||
     (isAbsolute(trimmed) && !rootHint);
 
   // If candidate is a genuine full absolute path
@@ -254,7 +289,7 @@ export function resolveWorkspacePath(rawPath: string, rootHint?: string): string
   // Candidate 1: Check against rootHint if provided (handles both "src/..." and "/src/...")
   if (rootHint) {
     const resolvedHint = canonicalizePath(rootHint.trim().replace(/^['"]|['"]$/g, ''));
-    if (isAbsolute(trimmed) && canonicalizePath(trimmed).startsWith(resolvedHint)) {
+    if (isAbsolute(trimmed) && isPathWithinPrefix(trimmed, resolvedHint)) {
       return canonicalizePath(trimmed);
     }
     const relativePart = normalizedSlashes.replace(/^[/\\]+/, '');
@@ -271,10 +306,10 @@ export function resolveWorkspacePath(rawPath: string, rootHint?: string): string
     }
   }
 
-  // Candidate 2: Check against lastKnownProjectRoot
-  if (lastKnownProjectRoot) {
+  // Candidate 2: Check against active project root (AsyncLocalStorage or session fallback)
+  if (activeRoot) {
     const relativePart = normalizedSlashes.replace(/^[/\\]+/, '');
-    const candidate = canonicalizePath(resolve(lastKnownProjectRoot, relativePart));
+    const candidate = canonicalizePath(resolve(activeRoot, relativePart));
     if (existsSync(candidate)) {
       return candidate;
     }
@@ -294,7 +329,7 @@ export function resolveWorkspacePath(rawPath: string, rootHint?: string): string
   // Candidate 4: Strip redundant leading root-folder prefix (e.g. "app-name/src/..." when root is ".../app-name")
   const candidateBases = [
     rootHint ? canonicalizePath(rootHint.trim().replace(/^['"]|['"]$/g, '')) : undefined,
-    lastKnownProjectRoot,
+    activeRoot,
     canonicalizePath(process.cwd()),
   ].filter((base): base is string => Boolean(base));
 
@@ -312,7 +347,7 @@ export function resolveWorkspacePath(rawPath: string, rootHint?: string): string
   // Fallback: If not found on disk, resolve against best available root
   const baseDir = rootHint
     ? canonicalizePath(rootHint.trim().replace(/^['"]|['"]$/g, ''))
-    : (lastKnownProjectRoot || canonicalizePath(process.cwd()));
+    : (activeRoot || canonicalizePath(process.cwd()));
 
   const relativePart = normalizedSlashes.replace(/^[/\\]+/, '');
   return canonicalizePath(resolve(baseDir, relativePart));
@@ -338,8 +373,9 @@ export function resolveProjectRoot(targetPath?: string): string {
     return resolved;
   }
 
-  if (lastKnownProjectRoot) {
-    return lastKnownProjectRoot;
+  const activeRoot = getLastKnownProjectRoot();
+  if (activeRoot) {
+    return activeRoot;
   }
 
   const detectedFromCwd = findProjectRoot(process.cwd());

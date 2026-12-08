@@ -1,3 +1,4 @@
+import { escapePathForSqlLike } from '../path-resolver';
 import { existsSync, readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import {
@@ -14,7 +15,7 @@ import {
   type BoundaryBackendTargetHint,
   type OutboundHttpPayload,
 } from './http-boundaries';
-import { openSyncedWorkspaceDb } from './service-context';
+import { normalizeRelPrefix, openSyncedWorkspaceDb } from './service-context';
 import { formatSourceRef, shortHash, shortHashFromFull } from './source-ref';
 import {
   computeCircularDependencies,
@@ -455,7 +456,7 @@ export async function mapWorkspace(
   }
 
   if (view === 'files') {
-    const prefix = request.pathPrefix ? request.pathPrefix.replace(/\\/g, '/').replace(/^\/+/, '') : null;
+    const prefix = escapePathForSqlLike(normalizeRelPrefix(request.pathPrefix));
     const rows = db
       .query(
         `SELECT
@@ -476,7 +477,7 @@ export async function mapWorkspace(
          FROM files f
          JOIN packages p ON p.id = f.package_id
          WHERE (? IS NULL OR p.package_key = ?)
-           AND (? IS NULL OR f.rel_path LIKE ? || '%')
+           AND (? IS NULL OR f.rel_path LIKE ? || '%' ESCAPE '!')
          ORDER BY p.package_key ASC, f.rel_path ASC`
       )
       .all(
@@ -555,9 +556,7 @@ export async function mapWorkspace(
   }
 
   if (view === 'flows') {
-    const prefix = request.pathPrefix
-      ? request.pathPrefix.replace(/\\/g, '/').replace(/^\/+/, '')
-      : null;
+    const prefix = escapePathForSqlLike(normalizeRelPrefix(request.pathPrefix));
     const rows = db
       .query(
         `SELECT
@@ -577,7 +576,7 @@ export async function mapWorkspace(
          LEFT JOIN symbols s ON s.id = e.source_symbol_id
          WHERE e.edge_kind = 'outbound_http'
            AND (? IS NULL OR p.package_key = ?)
-           AND (? IS NULL OR f.rel_path LIKE ? || '%')
+           AND (? IS NULL OR f.rel_path LIKE ? || '%' ESCAPE '!')
          ORDER BY p.package_key ASC, f.rel_path ASC, e.line_number ASC, e.start_offset ASC`
       )
       .all(

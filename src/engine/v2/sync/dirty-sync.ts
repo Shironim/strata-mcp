@@ -4,7 +4,9 @@ import { extname } from 'node:path';
 import { ANALYSIS_FINGERPRINT } from '../../../version';
 import { defaultPluginRegistry } from '../../../plugins';
 import { canonicalizePath } from '../../path-resolver';
+import { scanRoutes } from '../../routes';
 import { defaultWarmDbPool } from '../schema-v3';
+import { defaultSemanticPool } from '../semantic';
 import { extractTier1File } from '../symbol-extractor';
 import {
   discoverWorkspacePackages,
@@ -83,17 +85,19 @@ export async function executeDirtySyncV3(
   }
 
   const selectFileMeta = db.prepare(
-    'SELECT id, mtime, size, content_hash FROM files WHERE path = ?'
+    'SELECT id, package_id, mtime, size, content_hash FROM files WHERE path = ?'
   );
 
   const deletedFileIds: number[] = [];
+  const affectedPkgIds = new Set<number>();
+  const invalidatedFilePaths = new Set<string>();
   const toParse: Array<{
     filePath: string;
     pkg: WorkspacePackageInfo;
     pkgId: number;
     mtime: number;
     size: number;
-    prev?: { id: number; mtime: number; size: number; content_hash: string };
+    prev?: { id: number; package_id: number; mtime: number; size: number; content_hash: string };
   }> = [];
   let unchanged = 0;
 
@@ -104,7 +108,7 @@ export async function executeDirtySyncV3(
     if (pkgId === undefined) continue;
 
     const prev = (selectFileMeta.get(filePath) as
-      | { id: number; mtime: number; size: number; content_hash: string }
+      | { id: number; package_id: number; mtime: number; size: number; content_hash: string }
       | null) ?? undefined;
 
     let st: Awaited<ReturnType<typeof fs.stat>> | null = null;
@@ -114,8 +118,10 @@ export async function executeDirtySyncV3(
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         if (prev) {
           deletedFileIds.push(prev.id);
+          affectedPkgIds.add(prev.package_id);
           knownFiles.delete(filePath);
           fileIdByPath.delete(filePath);
+          invalidatedFilePaths.add(filePath);
         }
         continue;
       }
@@ -149,8 +155,10 @@ export async function executeDirtySyncV3(
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         if (item.prev) {
           deletedFileIds.push(item.prev.id);
+          affectedPkgIds.add(item.prev.package_id);
           knownFiles.delete(item.filePath);
           fileIdByPath.delete(item.filePath);
+          invalidatedFilePaths.add(item.filePath);
         }
         continue;
       }
@@ -178,6 +186,8 @@ export async function executeDirtySyncV3(
     if (!item.prev) added++;
     else modified++;
 
+    affectedPkgIds.add(item.pkgId);
+    invalidatedFilePaths.add(item.filePath);
     extractedBatch.push({
       result: extracted,
       pkgId: item.pkgId,
@@ -185,6 +195,22 @@ export async function executeDirtySyncV3(
       size: item.size,
       isNew: !item.prev,
     });
+  }
+
+  const routesByPkg = new Map<number, Awaited<ReturnType<typeof scanRoutes>>>();
+  if (affectedPkgIds.size > 0) {
+    for (const pkg of allPackages) {
+      const pkgId = pkgIdByKey.get(pkg.packageKey);
+      if (pkgId === undefined || !affectedPkgIds.has(pkgId)) continue;
+      if (pkg.router && pkg.router !== 'none') {
+        try {
+          const manifest = await scanRoutes({ targetPath: pkg.rootPath });
+          routesByPkg.set(pkgId, manifest);
+        } catch {
+          // non-fatal route scan failure
+        }
+      }
+    }
   }
 
   let workspaceRevision = getWorkspaceRevision(db);
@@ -210,12 +236,41 @@ export async function executeDirtySyncV3(
           loadAllFilesForEdges: false,
         });
 
+        if (routesByPkg.size > 0) {
+          const clearPkgRoutesStmt = db.prepare('DELETE FROM routes WHERE package_id = ?');
+          const insertRouteStmt = db.prepare(`
+            INSERT OR REPLACE INTO routes(package_id, url_path, file_id, route_type, params_json, handlers_json, layout_chain_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+          `);
+          for (const [pkgId, manifest] of routesByPkg.entries()) {
+            clearPkgRoutesStmt.run(pkgId);
+            for (const route of manifest.routes) {
+              const canonicalFile = canonicalizePath(route.filePath);
+              const fileId = fileIdByPath.get(canonicalFile);
+              if (!fileId) continue;
+              insertRouteStmt.run(
+                pkgId,
+                route.path,
+                fileId,
+                route.type ?? 'page',
+                route.params ? JSON.stringify(route.params) : null,
+                route.handlers ? JSON.stringify(route.handlers) : null,
+                route.layouts ? JSON.stringify(route.layouts) : null
+              );
+            }
+          }
+        }
+
         db.run("DELETE FROM meta WHERE key = 'git_clean_head'");
       }
       if (extractedBatch.length > 0 || deletedFileIds.length > 0 || !workspaceRevision) {
         workspaceRevision = refreshWorkspaceRevision(db, ANALYSIS_FINGERPRINT);
       }
     }).immediate();
+  }
+
+  for (const filePath of invalidatedFilePaths) {
+    defaultSemanticPool.invalidateFile(filePath);
   }
 
   const totals = db

@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -6,12 +7,47 @@ import {
   defaultWarmDbPool,
   discoverWorkspacePackages,
   resolveWorkspacePackageImport,
+  SCHEMA_V3_VERSION,
   syncWorkspaceV3,
   WorkspaceSyncCoordinator,
 } from '../../src/engine/v2';
 
 describe('Fase 2: Tier 1 SQLite v3 Storage, Package Partitioning & Fast Sync', () => {
   const monorepoSrc = resolve(import.meta.dir, '../mock-projects/monorepo-app');
+
+  test('rebuilds an unversioned component index and keeps the new graph on reopen', async () => {
+    const workDir = await mkdtemp(join(tmpdir(), 'strata-legacy-sync-'));
+    try {
+      await mkdir(join(workDir, '.strata'));
+      await writeFile(join(workDir, 'package.json'), '{"name":"legacy-graph"}');
+      await writeFile(join(workDir, 'index.ts'), 'export function currentSymbol() { return true; }\n');
+      const legacy = new Database(join(workDir, '.strata', 'graph.db'));
+      try {
+        legacy.exec(`
+          CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT);
+          CREATE TABLE components (id INTEGER PRIMARY KEY, file_id INTEGER REFERENCES files(id));
+          INSERT INTO files VALUES (1, 'deleted-file.vue');
+          INSERT INTO components VALUES (1, 1);
+        `);
+      } finally {
+        legacy.close();
+      }
+
+      const upgraded = await syncWorkspaceV3(workDir);
+      expect(upgraded.mode).toBe('full');
+      defaultWarmDbPool.close(workDir);
+
+      const db = defaultWarmDbPool.get(workDir);
+      expect(db.query('PRAGMA user_version').get()).toEqual({ user_version: SCHEMA_V3_VERSION });
+      expect(db.query('SELECT rel_path FROM files ORDER BY rel_path').all()).toEqual([{ rel_path: 'index.ts' }]);
+      expect(db.query("SELECT name FROM symbols WHERE name = 'currentSymbol'").get())
+        .toEqual({ name: 'currentSymbol' });
+      expect(db.query("SELECT name FROM sqlite_master WHERE name = 'components'").get()).toBeNull();
+    } finally {
+      defaultWarmDbPool.close(workDir);
+      await rm(workDir, { recursive: true, force: true });
+    }
+  });
 
   test('discovers all 4 monorepo packages with frameworks, routers, and workspace export resolution', () => {
     const pkgs = discoverWorkspacePackages(monorepoSrc);

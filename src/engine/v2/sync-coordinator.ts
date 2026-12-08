@@ -1,5 +1,6 @@
-import { existsSync, watch, type FSWatcher } from 'node:fs';
+import { existsSync, readFileSync, watch, type FSWatcher } from 'node:fs';
 import { basename, extname, join } from 'node:path';
+import ignore, { type Ignore } from 'ignore';
 import { defaultPluginRegistry } from '../../plugins';
 import { IGNORED_DIRS, isConfigFile } from '../collector';
 import { canonicalizePath } from '../path-resolver';
@@ -12,8 +13,14 @@ import {
   type FastSyncStats,
 } from './fast-sync';
 import { defaultWarmDbPool } from './schema-v3';
+import { defaultSemanticPool } from './semantic';
 
 const MAX_DIRTY_QUEUE_SIZE = 100;
+
+interface InFlightSync {
+  task: Promise<FastSyncStats>;
+  packageKey?: string;
+}
 
 interface WatchedWorkspaceState {
   absRoot: string;
@@ -22,7 +29,21 @@ interface WatchedWorkspaceState {
   initialSyncDone: boolean;
   needsFullSync: boolean;
   dirtyFiles: Set<string>;
+  ignoreMatcher: Ignore;
   fileCache?: DirtySyncFileCache;
+}
+
+export function loadWorkspaceIgnoreMatcher(absRoot: string): Ignore {
+  const matcher = ignore();
+  for (const file of ['.gitignore', '.strataignore']) {
+    try {
+      const content = readFileSync(join(absRoot, file), 'utf8');
+      matcher.add(content.split('\n').filter((line) => line.trim() && !line.startsWith('#')));
+    } catch {
+      // Ignore missing or unreadable ignore files in watcher setup.
+    }
+  }
+  return matcher;
 }
 
 function hasIgnoredSegment(relPath: string): boolean {
@@ -53,11 +74,12 @@ function isWorkspaceConfigTrigger(fileName: string): boolean {
  * - Non-blocking startup background warmup for initialized workspaces.
  */
 export class WorkspaceSyncCoordinator {
-  private readonly inFlight = new Map<string, Promise<FastSyncStats>>();
+  private readonly inFlight = new Map<string, InFlightSync>();
+  private readonly pendingForce = new Map<string, Promise<FastSyncStats>>();
   private readonly watched = new Map<string, WatchedWorkspaceState>();
 
-  private flightKey(absRoot: string, options: FastSyncOptions): string {
-    return `${absRoot}\0${options.packageKey ?? '*'}\0${options.dbFilename ?? 'graph.db'}`;
+  private dbFlightKey(absRoot: string, options: FastSyncOptions): string {
+    return `${absRoot}\0${options.dbFilename ?? 'graph.db'}`;
   }
 
   /**
@@ -77,6 +99,7 @@ export class WorkspaceSyncCoordinator {
       initialSyncDone: false,
       needsFullSync: true,
       dirtyFiles: new Set<string>(),
+      ignoreMatcher: loadWorkspaceIgnoreMatcher(absRoot),
     };
 
     try {
@@ -91,10 +114,18 @@ export class WorkspaceSyncCoordinator {
 
         const base = basename(rel);
         if (isWorkspaceConfigTrigger(base)) {
+          if (base === '.gitignore' || base === '.strataignore') {
+            state.ignoreMatcher = loadWorkspaceIgnoreMatcher(absRoot);
+          } else {
+            defaultSemanticPool.invalidateWorkspace(absRoot);
+          }
           state.needsFullSync = true;
           state.dirtyFiles.clear();
           return;
         }
+
+        const normalizedRel = rel.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+        if (normalizedRel && state.ignoreMatcher.ignores(normalizedRel)) return;
 
         const ext = extname(base).toLowerCase();
         if (!supportedExts.has(ext)) return;
@@ -149,6 +180,9 @@ export class WorkspaceSyncCoordinator {
     if (!state || state.needsFullSync) return;
     const base = basename(filePath);
     if (isWorkspaceConfigTrigger(base)) {
+      if (base !== '.gitignore' && base !== '.strataignore') {
+        defaultSemanticPool.invalidateWorkspace(absRoot);
+      }
       state.needsFullSync = true;
       state.dirtyFiles.clear();
       return;
@@ -194,27 +228,67 @@ export class WorkspaceSyncCoordinator {
     options: FastSyncOptions = {}
   ): Promise<FastSyncStats> {
     const absRoot = canonicalizePath(workspaceRoot);
-    const key = this.flightKey(absRoot, options);
+    const dbKey = this.dbFlightKey(absRoot, options);
 
-    if (!options.force) {
-      const existingFlight = this.inFlight.get(key);
-      if (existingFlight) {
-        return existingFlight;
+    if (options.force) {
+      const existing = this.inFlight.get(dbKey);
+      if (existing) {
+        const forceKey = `${dbKey}\0${options.packageKey ?? '*'}`;
+        const existingForce = this.pendingForce.get(forceKey);
+        if (existingForce) {
+          return existingForce;
+        }
+
+        let forcedPromise!: Promise<FastSyncStats>;
+        forcedPromise = (async (): Promise<FastSyncStats> => {
+          try {
+            while (true) {
+              const cur = this.inFlight.get(dbKey);
+              if (!cur) break;
+              await cur.task.catch(() => {});
+            }
+            if (this.pendingForce.get(forceKey) === forcedPromise) {
+              this.pendingForce.delete(forceKey);
+            }
+            const task = this.executeSync(absRoot, options);
+            const entry: InFlightSync = { task, packageKey: options.packageKey };
+            this.inFlight.set(dbKey, entry);
+            try {
+              return await task;
+            } finally {
+              if (this.inFlight.get(dbKey) === entry) {
+                this.inFlight.delete(dbKey);
+              }
+            }
+          } finally {
+            if (this.pendingForce.get(forceKey) === forcedPromise) {
+              this.pendingForce.delete(forceKey);
+            }
+          }
+        })();
+
+        this.pendingForce.set(forceKey, forcedPromise);
+        return forcedPromise;
       }
     } else {
-      const existingFlight = this.inFlight.get(key);
-      if (existingFlight) {
-        await existingFlight.catch(() => {});
+      while (true) {
+        const existing = this.inFlight.get(dbKey);
+        if (!existing) break;
+        if (!existing.packageKey || existing.packageKey === options.packageKey) {
+          return existing.task;
+        }
+        await existing.task.catch(() => {});
       }
     }
 
     const task = this.executeSync(absRoot, options);
-    this.inFlight.set(key, task);
+    const entry: InFlightSync = { task, packageKey: options.packageKey };
+    this.inFlight.set(dbKey, entry);
     try {
       return await task;
     } finally {
-      if (this.inFlight.get(key) === task) {
-        this.inFlight.delete(key);
+      if (this.inFlight.get(dbKey) === entry) {
+        this.inFlight.delete(dbKey);
       }
     }
   }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -21,36 +21,31 @@ afterEach(() => {
 describe('Slice 4: Library declarations and bundle-friendly bun build --compile', () => {
   test('dist/index.d.ts and bundled dist/index.js support external tsc + bun build --compile without --external flags', async () => {
     const repoRoot = resolve(import.meta.dir, '../..');
-    const distIndexJs = join(repoRoot, 'dist/index.js');
-    const distIndexDts = join(repoRoot, 'dist/index.d.ts');
+    const consumerDir = createTempDir('strata-consumer-');
+    const packageDir = join(consumerDir, 'node_modules', '@dimassetoid', 'strata-mcp');
+    const distDir = join(packageDir, 'dist');
+    mkdirSync(packageDir, { recursive: true });
+    copyFileSync(join(repoRoot, 'package.json'), join(packageDir, 'package.json'));
+    symlinkSync(join(repoRoot, 'node_modules'), join(packageDir, 'node_modules'), 'junction');
 
-    if (!existsSync(distIndexJs) || !existsSync(distIndexDts)) {
-      const buildProc = Bun.spawnSync(['bun', 'run', 'build'], { cwd: repoRoot });
-      expect(buildProc.exitCode).toBe(0);
+    // Use a private build so a concurrent release build cannot remove declarations mid-test.
+    const build = Bun.spawnSync([process.execPath, 'run', 'build', '--outdir', distDir], { cwd: repoRoot });
+    if (build.exitCode !== 0) {
+      throw new Error(`Package build failed:\n${build.stdout.toString()}\n${build.stderr.toString()}`);
     }
-
-    expect(existsSync(distIndexJs)).toBe(true);
-    expect(existsSync(distIndexDts)).toBe(true);
-
-    // Ensure no optional consolidate.js template engines leak as unbundled dynamic requires
-    const distJsText = readFileSync(distIndexJs, 'utf8');
+    expect(existsSync(join(distDir, 'index.d.ts'))).toBe(true);
+    const distJsText = readFileSync(join(distDir, 'index.js'), 'utf8');
     expect(distJsText).not.toContain('require("velocityjs")');
     expect(distJsText).not.toContain('require("twig")');
 
     // Verify package.json exports and types pointers
-    const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as {
+    const pkg = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8')) as {
       types?: string;
       exports?: Record<string, { types?: string; import?: string }>;
     };
     expect(pkg.types).toBe('dist/index.d.ts');
     expect(pkg.exports?.['.']?.types).toBe('./dist/index.d.ts');
     expect(pkg.exports?.['.']?.import).toBe('./dist/index.js');
-
-    // Create an external consumer workspace linking @dimassetoid/strata-mcp
-    const consumerDir = createTempDir('strata-consumer-');
-    const nmScopeDir = join(consumerDir, 'node_modules', '@dimassetoid');
-    mkdirSync(nmScopeDir, { recursive: true });
-    symlinkSync(repoRoot, join(nmScopeDir, 'strata-mcp'), 'dir');
 
     const sampleProject = join(consumerDir, 'sample-project');
     mkdirSync(join(sampleProject, 'src'), { recursive: true });

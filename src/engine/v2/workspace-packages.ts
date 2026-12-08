@@ -1,8 +1,8 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join, relative, resolve, dirname, extname } from 'node:path';
+import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import ts from 'typescript';
-import { canonicalizePath, isBroadOrHomeDirectory } from '../path-resolver';
+import { canonicalizePath, getRequestAllowedRoot, isBroadOrHomeDirectory } from '../path-resolver';
 import type { FrontendFrameworkId } from '../../plugins/types';
 
 export interface PathAliasSource {
@@ -927,15 +927,23 @@ export function resolveRelativeModuleFile(
  * monorepo, returns the monorepo root as `workspaceRoot` (enabling a single unified `.strata/graph.db`)
  * and sets `impliedPackageKey` (e.g. "apps/retail-pos") as a virtual sub-scope.
  */
-export function resolveMonorepoScope(requestedRoot: string): ResolvedMonorepoScope {
+export function resolveMonorepoScope(requestedRoot: string, allowedRootOverride?: string): ResolvedMonorepoScope {
   const absRequested = canonicalizePath(requestedRoot);
   if (!absRequested) {
     return { workspaceRoot: absRequested, requestedRoot: absRequested };
   }
+  const rawAllowed = allowedRootOverride?.trim() || getRequestAllowedRoot() || process.env.STRATA_ALLOWED_ROOT?.trim();
+  const absAllowed = rawAllowed ? canonicalizePath(rawAllowed) : undefined;
+  const isWithinAllowed = (dir: string): boolean => {
+    if (!absAllowed) return true;
+    const rel = relative(absAllowed, dir);
+    return rel === '' || (rel !== '..' && !rel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) && !isAbsolute(rel));
+  };
 
   let current = dirname(absRequested);
   while (current && current !== dirname(current)) {
     if (isBroadOrHomeDirectory(current)) break;
+    if (!isWithinAllowed(canonicalizePath(current))) break;
 
     const patterns = new Set<string>([
       ...parsePnpmWorkspacePatterns(current),

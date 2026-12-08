@@ -49,6 +49,7 @@ export type WorkerOutboundMessage =
       chunkId: number;
       extracted: ExtractedWorkResult[];
       mtimeOnlyUpdates: MtimeOnlyUpdate[];
+      missingPaths: string[];
       parsedCount: number;
     }
   | { type: 'error'; chunkId?: number; message: string };
@@ -75,14 +76,31 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
     }
 
     if (msg.type === 'chunk') {
-      const contents = await Promise.all(msg.items.map((item) => fs.readFile(item.filePath, 'utf8')));
+      const contents = await Promise.all(
+        msg.items.map(async (item) => {
+          try {
+            return await fs.readFile(item.filePath, 'utf8');
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+              return null;
+            }
+            throw err;
+          }
+        })
+      );
       const extracted: ExtractedWorkResult[] = [];
       const mtimeOnlyUpdates: MtimeOnlyUpdate[] = [];
+      const missingPaths: string[] = [];
       let parsedCount = 0;
 
       for (let i = 0; i < msg.items.length; i++) {
         const item = msg.items[i]!;
-        const content = contents[i]!;
+        const content = contents[i];
+        if (content === null || content === undefined) {
+          missingPaths.push(item.filePath);
+          parsedCount++;
+          continue;
+        }
         const contentHash = createHash('sha256').update(content).digest('hex');
 
         if (!forceMode && item.prevId !== undefined && item.prevContentHash === contentHash) {
@@ -123,6 +141,7 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         chunkId: msg.chunkId,
         extracted,
         mtimeOnlyUpdates,
+        missingPaths,
         parsedCount,
       } satisfies WorkerOutboundMessage);
     }

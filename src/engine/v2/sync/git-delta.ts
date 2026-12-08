@@ -1,6 +1,9 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 const DEFAULT_MAX_DELTA_FILES = 2000;
 const DEFAULT_GIT_TIMEOUT_MS = 3000;
@@ -44,13 +47,14 @@ export type GitDeltaResult =
       reason: string;
     };
 
-function runGitBuffer(cwd: string, args: string[], timeoutMs: number): Buffer {
-  return execFileSync('git', args, {
+async function runGitBuffer(cwd: string, args: string[], timeoutMs: number): Promise<Buffer> {
+  const { stdout } = await execFileAsync('git', args, {
     cwd,
-    stdio: ['ignore', 'pipe', 'ignore'],
+    encoding: 'buffer',
     timeout: timeoutMs,
     maxBuffer: GIT_MAX_BUFFER_BYTES,
   });
+  return stdout;
 }
 
 function parsePorcelainDirtyPaths(porcelainOutput: string): { paths: string[]; ok: boolean } {
@@ -76,12 +80,12 @@ function parsePorcelainDirtyPaths(porcelainOutput: string): { paths: string[]; o
  * Resolves exact O(ΔF) changed and deleted relative paths since `lastSyncedSha` using Git.
  * Returns `{ ok: false }` to trigger a safe full scan whenever history, config, or scale boundaries apply.
  */
-export function resolveGitDelta(
+export async function resolveGitDelta(
   absRoot: string,
   lastSyncedSha: string | null,
   previousDirtyRelPaths: readonly string[] = [],
   options: { maxDeltaFiles?: number; timeoutMs?: number } = {}
-): GitDeltaResult {
+): Promise<GitDeltaResult> {
   if (!existsSync(join(absRoot, '.git'))) {
     return { ok: false, reason: 'not_git_repo' };
   }
@@ -93,29 +97,19 @@ export function resolveGitDelta(
   const timeoutMs = options.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
 
   try {
-    const currentHeadSha = runGitBuffer(absRoot, ['rev-parse', '--verify', 'HEAD'], timeoutMs)
-      .toString('utf8')
-      .trim();
+    const [headBuf] = await Promise.all([
+      runGitBuffer(absRoot, ['rev-parse', '--verify', 'HEAD'], timeoutMs),
+      // Verify base commit exists in object store (shallow clone or rewritten history guard)
+      runGitBuffer(absRoot, ['cat-file', '-e', `${lastSyncedSha}^{commit}`], timeoutMs),
+    ]);
+    const currentHeadSha = headBuf.toString('utf8').trim();
     if (!currentHeadSha) return { ok: false, reason: 'missing_head' };
 
-    // Verify base commit exists in object store (shallow clone or rewritten history guard)
-    runGitBuffer(absRoot, ['cat-file', '-e', `${lastSyncedSha}^{commit}`], timeoutMs);
-
-    const diffBuf = runGitBuffer(
-      absRoot,
-      ['diff', '--name-status', '-z', lastSyncedSha],
-      timeoutMs
-    );
-    const untrackedBuf = runGitBuffer(
-      absRoot,
-      ['ls-files', '--others', '--exclude-standard', '-z'],
-      timeoutMs
-    );
-    const statusBuf = runGitBuffer(
-      absRoot,
-      ['status', '--porcelain=v1', '-z'],
-      timeoutMs
-    );
+    const [diffBuf, untrackedBuf, statusBuf] = await Promise.all([
+      runGitBuffer(absRoot, ['diff', '--name-status', '-z', lastSyncedSha], timeoutMs),
+      runGitBuffer(absRoot, ['ls-files', '--others', '--exclude-standard', '-z'], timeoutMs),
+      runGitBuffer(absRoot, ['status', '--porcelain=v1', '-z'], timeoutMs),
+    ]);
 
     const changed = new Set<string>();
     const deleted = new Set<string>();
@@ -193,17 +187,18 @@ export function resolveGitDelta(
 /**
  * Captures HEAD SHA and currently uncommitted relative paths for future O(ΔF) delta syncs.
  */
-export function captureGitSyncBaseline(
+export async function captureGitSyncBaseline(
   absRoot: string,
   timeoutMs = DEFAULT_GIT_TIMEOUT_MS
-): { headSha: string; dirtyRelPaths: string[] } | null {
+): Promise<{ headSha: string; dirtyRelPaths: string[] } | null> {
   if (!existsSync(join(absRoot, '.git'))) return null;
   try {
-    const headSha = runGitBuffer(absRoot, ['rev-parse', '--verify', 'HEAD'], timeoutMs)
-      .toString('utf8')
-      .trim();
+    const [headBuf, statusBuf] = await Promise.all([
+      runGitBuffer(absRoot, ['rev-parse', '--verify', 'HEAD'], timeoutMs),
+      runGitBuffer(absRoot, ['status', '--porcelain=v1', '-z'], timeoutMs),
+    ]);
+    const headSha = headBuf.toString('utf8').trim();
     if (!headSha) return null;
-    const statusBuf = runGitBuffer(absRoot, ['status', '--porcelain=v1', '-z'], timeoutMs);
     const parsedDirty = parsePorcelainDirtyPaths(statusBuf.toString('utf8'));
     if (!parsedDirty.ok) return null;
     return { headSha, dirtyRelPaths: parsedDirty.paths };

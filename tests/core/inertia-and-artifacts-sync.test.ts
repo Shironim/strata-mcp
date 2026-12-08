@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -150,16 +150,19 @@ describe('Agent artifacts & instruction v2 sync', () => {
     expect(upgradedSkill.startsWith('---\n')).toBe(true);
     expect(customRule).toBe('# Team Style Rules\nCustom rules untouched.\n');
 
-    // 2) If a user replaces strata-frontend.md with custom content lacking Strata markers, init without --force preserves it
+    // 2) Re-running init always overwrites managed artifact paths without requiring --force
     writeFile(
       root,
       '.agents/rules/strata-frontend.md',
       '# My Custom Workspace Rules\nDo not replace me automatically.\n'
     );
     await handleStrataInit({ cwd: root, harness: 'antigravity', yes: true });
-    expect(readFileSync(join(root, '.agents/rules/strata-frontend.md'), 'utf8')).toBe(
-      '# My Custom Workspace Rules\nDo not replace me automatically.\n'
+    expect(readFileSync(join(root, '.agents/rules/strata-frontend.md'), 'utf8')).toContain(
+      'managed-marker: strata-rule-v2'
     );
+    expect(existsSync(join(root, 'AGENTS.md'))).toBe(false);
+    expect(existsSync(join(root, 'GEMINI.md'))).toBe(false);
+    expect(existsSync(join(root, 'CLAUDE.md'))).toBe(false);
   });
 
   test('post-write hook triggers sync on vite.config.js changes', () => {

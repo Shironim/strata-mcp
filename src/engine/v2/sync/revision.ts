@@ -1,8 +1,11 @@
 import type { Database } from 'bun:sqlite';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 export function getMeta(db: Database, key: string): string | null {
   const row = db.query('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | null;
@@ -58,23 +61,24 @@ export function refreshWorkspaceRevision(
   return rev;
 }
 
-export function computeGitStateFingerprint(absRoot: string): string | null {
+export async function computeGitStateFingerprint(absRoot: string): Promise<string | null> {
   if (!existsSync(join(absRoot, '.git'))) return null;
   try {
-    const head = execFileSync('git', ['rev-parse', 'HEAD'], {
-      cwd: absRoot,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 1500,
-    }).trim();
-    const status = execFileSync('git', ['status', '--porcelain'], {
-      cwd: absRoot,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 2000,
-    });
+    const [headRes, statusRes] = await Promise.all([
+      execFileAsync('git', ['rev-parse', 'HEAD'], {
+        cwd: absRoot,
+        encoding: 'utf8',
+        timeout: 1500,
+      }),
+      execFileAsync('git', ['status', '--porcelain'], {
+        cwd: absRoot,
+        encoding: 'utf8',
+        timeout: 2000,
+      }),
+    ]);
+    const head = headRes.stdout.trim();
     // If working tree is completely clean, HEAD alone guarantees no source file changed
-    if (status.trim() === '') {
+    if (statusRes.stdout.trim() === '') {
       return `clean:${head}`;
     }
     return null;

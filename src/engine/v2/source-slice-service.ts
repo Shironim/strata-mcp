@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname } from 'node:path';
 import { parse as parseVueSfc } from '@vue/compiler-sfc';
 import { parseAstro } from '../astro-sfc';
@@ -45,6 +45,15 @@ export interface SourceSliceData {
   truncated: boolean;
   sourceRef: string;
   content: string;
+}
+
+function assertReadableRegularFile(filePath: string): void {
+  if (!existsSync(filePath)) {
+    throw new NotFoundError(`File not found: "${filePath}"`);
+  }
+  if (!statSync(filePath).isFile()) {
+    throw new ValidationError(`Expected a file path, got a directory or non-file: "${filePath}".`);
+  }
 }
 
 /**
@@ -137,9 +146,7 @@ export async function readSlice(
       startOffset = row.start_offset;
       endOffset = row.end_offset;
     } else if (request.block) {
-      if (!existsSync(targetFile)) {
-        throw new NotFoundError(`File not found: "${targetFile}"`);
-      }
+      assertReadableRegularFile(targetFile);
       const raw = readFileSync(targetFile, 'utf8');
       const blockRange = locateSfcBlock(targetFile, raw, request.block);
       if (!blockRange) {
@@ -160,9 +167,7 @@ export async function readSlice(
     throw new ValidationError('Provide one of: sourceRef, symbolId, or path.');
   }
 
-  if (!existsSync(targetFile)) {
-    throw new NotFoundError(`File not found: "${targetFile}"`);
-  }
+  assertReadableRegularFile(targetFile);
 
   const rawContent = readFileSync(targetFile, 'utf8');
   const currentHash = shortHash(rawContent);
@@ -192,7 +197,10 @@ export async function readSlice(
   let targetStartLine: number;
 
   if (explicitLines) {
-    sliceStartLine = Math.max(1, explicitLines[0]);
+    if (explicitLines[0] > totalLines) {
+      throw new ValidationError(`Start line ${explicitLines[0]} exceeds the file's ${totalLines} line(s).`);
+    }
+    sliceStartLine = explicitLines[0];
     sliceEndLine = Math.min(totalLines, explicitLines[1]);
     targetStartLine = sliceStartLine;
   } else {

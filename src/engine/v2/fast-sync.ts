@@ -7,6 +7,7 @@ import { canonicalizePath } from '../path-resolver';
 import { iterateFiles } from '../collector';
 import { scanRoutes } from '../routes';
 import { defaultWarmDbPool } from './schema-v3';
+import { defaultSemanticPool } from './semantic';
 import {
   discoverWorkspacePackages,
   type WorkspacePackageInfo,
@@ -71,7 +72,7 @@ export async function syncWorkspaceV3(
 
   // Level 0: Clean Git HEAD fast-path (only when syncing full workspace, engine unchanged, and not forced)
   if (!effectiveForce && !effectivePackageKey) {
-    const gitState = computeGitStateFingerprint(absRoot);
+    const gitState = await computeGitStateFingerprint(absRoot);
     const existingRevision = getWorkspaceRevision(db);
     if (
       gitState &&
@@ -114,13 +115,13 @@ export async function syncWorkspaceV3(
         prevDirty = [];
       }
 
-      const delta = resolveGitDelta(absRoot, getMeta(db, 'last_synced_git_sha'), prevDirty);
+      const delta = await resolveGitDelta(absRoot, getMeta(db, 'last_synced_git_sha'), prevDirty);
       if (delta.ok) {
         const dirtyAbsPaths = [...delta.changedRelPaths, ...delta.deletedRelPaths].map((rel) =>
           resolve(absRoot, rel)
         );
         const dirtyStats = await executeDirtySyncV3(absRoot, dirtyAbsPaths, { ...options, db });
-        const baseline = captureGitSyncBaseline(absRoot);
+        const baseline = await captureGitSyncBaseline(absRoot);
         db.transaction(() => {
           if (baseline) {
             setMeta(db, 'last_synced_git_sha', baseline.headSha);
@@ -279,10 +280,25 @@ export async function syncWorkspaceV3(
   const IO_BATCH_SIZE = 32;
   for (let i = 0; i < candidateFiles.length; i += IO_BATCH_SIZE) {
     const batch = candidateFiles.slice(i, i + IO_BATCH_SIZE);
-    const stats = await Promise.all(batch.map((c) => fs.stat(c.filePath)));
+    const stats = await Promise.all(
+      batch.map(async (c) => {
+        try {
+          return await fs.stat(c.filePath);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+            return null;
+          }
+          throw err;
+        }
+      })
+    );
     for (let j = 0; j < batch.length; j++) {
       const { filePath, pkg } = batch[j]!;
-      const st = stats[j]!;
+      const st = stats[j];
+      if (!st || !st.isFile()) {
+        seenOnDisk.delete(filePath);
+        continue;
+      }
       const mtime = Math.trunc(st.mtimeMs);
       const size = st.size;
       const prev = existingFiles.get(filePath);
@@ -304,9 +320,11 @@ export async function syncWorkspaceV3(
 
   // Identify deleted files in targetPackages
   const deletedFileIds: number[] = [];
+  const changedFilePaths = new Set<string>();
   for (const [path, info] of existingFiles.entries()) {
     if (!seenOnDisk.has(path)) {
       deletedFileIds.push(info.id);
+      changedFilePaths.add(path);
     }
   }
 
@@ -343,11 +361,25 @@ export async function syncWorkspaceV3(
   const streamedFileIdByPath = new Map<string, number>();
 
   const extractedBatch: ExtractedBatchItem[] = [];
+  const midSyncDeletedFileIds: number[] = [];
+  const midSyncDeletedSet = new Set<number>();
   let added = 0;
   let modified = 0;
   let parsedCount = 0;
   let totalExtractedEdges = 0;
   let workersUsed = 1;
+
+  const recordMissingMidSync = (filePath: string) => {
+    knownFiles.delete(filePath);
+    seenOnDisk.delete(filePath);
+    streamedFileIdByPath.delete(filePath);
+    changedFilePaths.add(filePath);
+    const prev = existingFiles.get(filePath);
+    if (prev && !midSyncDeletedSet.has(prev.id)) {
+      midSyncDeletedSet.add(prev.id);
+      midSyncDeletedFileIds.push(prev.id);
+    }
+  };
 
   const parseChunk = async (
     chunkItems: typeof toExtract,
@@ -394,10 +426,15 @@ export async function syncWorkspaceV3(
       chunkMtimeUpdates.push(...parallelResult.mtimeOnlyUpdates);
       unchanged += parallelResult.mtimeOnlyUpdates.length;
 
+      for (const missingPath of parallelResult.missingPaths) {
+        recordMissingMidSync(missingPath);
+      }
+
       for (const item of parallelResult.extracted) {
         if (item.isNew) added++;
         else modified++;
         totalExtractedEdges += item.result.edges.length;
+        changedFilePaths.add(item.result.filePath);
         chunkBatch.push({
           result: item.result,
           pkgId: pkgIdByKey.get(item.pkgKey)!,
@@ -410,10 +447,26 @@ export async function syncWorkspaceV3(
       const importCache = new Map<string, string | undefined>();
       for (let i = 0; i < chunkItems.length; i += IO_BATCH_SIZE) {
         const batch = chunkItems.slice(i, i + IO_BATCH_SIZE);
-        const contents = await Promise.all(batch.map((item) => fs.readFile(item.filePath, 'utf8')));
+        const contents = await Promise.all(
+          batch.map(async (item) => {
+            try {
+              return await fs.readFile(item.filePath, 'utf8');
+            } catch (err) {
+              if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+                return null;
+              }
+              throw err;
+            }
+          })
+        );
         for (let j = 0; j < batch.length; j++) {
           const item = batch[j]!;
-          const content = contents[j]!;
+          const content = contents[j];
+          if (content === null || content === undefined) {
+            recordMissingMidSync(item.filePath);
+            parsedCount++;
+            continue;
+          }
           const contentHash = createHash('sha256').update(content).digest('hex');
           const prev = existingFiles.get(item.filePath);
 
@@ -439,6 +492,7 @@ export async function syncWorkspaceV3(
           if (item.isNew) added++;
           else modified++;
           totalExtractedEdges += extracted.edges.length;
+          changedFilePaths.add(extracted.filePath);
 
           chunkBatch.push({
             result: extracted,
@@ -511,7 +565,13 @@ export async function syncWorkspaceV3(
 
   const routesByPkg = new Map<number, Awaited<ReturnType<typeof scanRoutes>>>();
   let totalRoutesResolved = 0;
-  if (added > 0 || modified > 0 || deletedFileIds.length > 0 || effectiveForce) {
+  if (
+    added > 0 ||
+    modified > 0 ||
+    deletedFileIds.length > 0 ||
+    midSyncDeletedFileIds.length > 0 ||
+    effectiveForce
+  ) {
     for (const pkg of targetPackages) {
       if (pkg.router && pkg.router !== 'none') {
         try {
@@ -539,22 +599,41 @@ export async function syncWorkspaceV3(
   const prevPkgFingerprint = getMeta(db, 'packages_fingerprint');
   let workspaceRevision = getWorkspaceRevision(db);
   // Compute git state outside the SQLite write lock to avoid blocking concurrent readers/writers
-  const gitState = !effectivePackageKey ? computeGitStateFingerprint(absRoot) : null;
-  const gitBaseline = !effectivePackageKey ? captureGitSyncBaseline(absRoot) : null;
+  const [gitState, gitBaseline] = !effectivePackageKey
+    ? await Promise.all([computeGitStateFingerprint(absRoot), captureGitSyncBaseline(absRoot)])
+    : [null, null];
   const totalChanges = added + modified;
+  const totalDeleted = deletedFileIds.length + midSyncDeletedFileIds.length;
+  const effectiveFullFtsRebuild =
+    useFullFtsRebuild || midSyncDeletedFileIds.length > 0;
 
   db.transaction(() => {
     const fileIdByPath = useChunkedStreaming ? streamedFileIdByPath : new Map<string, number>();
     if (useChunkedStreaming) {
+      if (midSyncDeletedFileIds.length > 0) {
+        persistSyncBatch(db, {
+          deletedFileIds: midSyncDeletedFileIds,
+          extractedBatch: [],
+          fileIdByPath,
+          useFullFtsRebuild: effectiveFullFtsRebuild,
+          loadAllFilesForEdges: false,
+          skipEdgeLinking: true,
+        });
+      }
+      fileIdByPath.clear();
       const allFileRows = db.query('SELECT id, path FROM files').all() as Array<{ id: number; path: string }>;
       for (const row of allFileRows) fileIdByPath.set(row.path, row.id);
       linkWorkspaceEdges(db);
     } else {
+      const allDeletedFileIds =
+        midSyncDeletedFileIds.length > 0
+          ? Array.from(new Set([...deletedFileIds, ...midSyncDeletedFileIds]))
+          : deletedFileIds;
       persistSyncBatch(db, {
-        deletedFileIds,
+        deletedFileIds: allDeletedFileIds,
         extractedBatch,
         fileIdByPath,
-        useFullFtsRebuild,
+        useFullFtsRebuild: effectiveFullFtsRebuild,
         loadAllFilesForEdges: true,
       });
     }
@@ -584,7 +663,7 @@ export async function syncWorkspaceV3(
     }
 
     // Full FTS5 rebuild only on bulk/initial sync or package deletion; incremental updates already applied above
-    if (useFullFtsRebuild && (totalChanges > 0 || deletedFileIds.length > 0 || deletedPkgCount > 0)) {
+    if (effectiveFullFtsRebuild && (totalChanges > 0 || totalDeleted > 0 || deletedPkgCount > 0)) {
       db.run("INSERT INTO symbols_fts(symbols_fts) VALUES ('rebuild')");
     }
 
@@ -604,7 +683,7 @@ export async function syncWorkspaceV3(
     if (
       !workspaceRevision ||
       totalChanges > 0 ||
-      deletedFileIds.length > 0 ||
+      totalDeleted > 0 ||
       deletedPkgCount > 0 ||
       engineChanged ||
       prevPkgFingerprint !== pkgFingerprint
@@ -617,6 +696,19 @@ export async function syncWorkspaceV3(
       );
     }
   }).immediate();
+
+  if (
+    prevPkgFingerprint !== pkgFingerprint ||
+    deletedPkgCount > 0 ||
+    engineChanged ||
+    changedFilePaths.size > 100
+  ) {
+    defaultSemanticPool.invalidateWorkspace(absRoot);
+  } else if (changedFilePaths.size > 0) {
+    for (const filePath of changedFilePaths) {
+      defaultSemanticPool.invalidateFile(filePath);
+    }
+  }
 
   emitProgress?.({
     stage: 'commit',
@@ -635,7 +727,7 @@ export async function syncWorkspaceV3(
     added,
     modified,
     unchanged,
-    deleted: deletedFileIds.length,
+    deleted: totalDeleted,
     symbolsIndexed: totals.s,
     edgesIndexed: totals.e,
     durationMs: Math.round((performance.now() - start) * 100) / 100,

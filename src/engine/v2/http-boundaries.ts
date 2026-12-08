@@ -73,8 +73,112 @@ export function createApiRouteMatcher(
     return () => undefined;
   }
 
+  interface ParsedApiRoute {
+    urlPath: string;
+    normRoute: string;
+    handlersJson: string | null;
+    filePath: string;
+    relPath: string;
+    routeSegs: string[];
+    hasCatchAll: boolean;
+    hasOptionalCatchAll: boolean;
+    staticCount: number;
+  }
+
+  const isOptionalCatchAllSeg = (seg: string): boolean =>
+    seg.startsWith('[[...') && seg.endsWith(']]');
+  const isRequiredCatchAllSeg = (seg: string): boolean =>
+    seg.startsWith('[...') && seg.endsWith(']');
+  const isDynamicParamSeg = (seg: string): boolean =>
+    !isOptionalCatchAllSeg(seg) &&
+    !isRequiredCatchAllSeg(seg) &&
+    ((seg.startsWith('[') && seg.endsWith(']')) || (seg.startsWith(':') && seg.length > 1));
+
+  const parsedRoutes: ParsedApiRoute[] = apiRoutes.map((r) => {
+    const normRoute = r.url_path.replace(/\/+$/, '') || '/';
+    const routeSegs = normRoute.split('/').filter(Boolean);
+    let hasRequiredCatchAll = false;
+    let hasOptionalCatchAll = false;
+    let staticCount = 0;
+    for (const seg of routeSegs) {
+      if (isOptionalCatchAllSeg(seg)) hasOptionalCatchAll = true;
+      else if (isRequiredCatchAllSeg(seg)) hasRequiredCatchAll = true;
+      else if (!isDynamicParamSeg(seg)) staticCount++;
+    }
+    return {
+      urlPath: r.url_path,
+      normRoute,
+      handlersJson: r.handlers_json,
+      filePath: r.file_path,
+      relPath: r.rel_path,
+      routeSegs,
+      hasCatchAll: hasRequiredCatchAll || hasOptionalCatchAll,
+      hasOptionalCatchAll,
+      staticCount,
+    };
+  });
+
+  const parameterizedRoutes = [...parsedRoutes].sort((a, b) => {
+    if (a.hasCatchAll !== b.hasCatchAll) return a.hasCatchAll ? 1 : -1;
+    if (b.staticCount !== a.staticCount) return b.staticCount - a.staticCount;
+    if (b.routeSegs.length !== a.routeSegs.length) return b.routeSegs.length - a.routeSegs.length;
+    if (a.hasOptionalCatchAll !== b.hasOptionalCatchAll) return a.hasOptionalCatchAll ? 1 : -1;
+    return a.normRoute.localeCompare(b.normRoute);
+  });
+
+  const matchRouteSegments = (routeSegs: readonly string[], urlSegs: readonly string[]): boolean => {
+    const uLen = urlSegs.length;
+    let prev = new Array<boolean>(uLen + 1).fill(false);
+    prev[0] = true;
+
+    for (let r = 0; r < routeSegs.length; r++) {
+      const rs = routeSegs[r]!;
+      const next = new Array<boolean>(uLen + 1).fill(false);
+      let anyReachable = false;
+
+      if (isOptionalCatchAllSeg(rs)) {
+        let reachable = false;
+        for (let u = 0; u <= uLen; u++) {
+          if (prev[u]) reachable = true;
+          if (reachable) {
+            next[u] = true;
+            anyReachable = true;
+          }
+        }
+      } else if (isRequiredCatchAllSeg(rs)) {
+        let reachable = false;
+        for (let u = 0; u <= uLen; u++) {
+          if (reachable) {
+            next[u] = true;
+            anyReachable = true;
+          }
+          if (prev[u]) reachable = true;
+        }
+      } else if (isDynamicParamSeg(rs)) {
+        for (let u = 0; u < uLen; u++) {
+          if (prev[u] && urlSegs[u]!.length > 0) {
+            next[u + 1] = true;
+            anyReachable = true;
+          }
+        }
+      } else {
+        for (let u = 0; u < uLen; u++) {
+          if (prev[u] && urlSegs[u] === rs) {
+            next[u + 1] = true;
+            anyReachable = true;
+          }
+        }
+      }
+
+      if (!anyReachable) return false;
+      prev = next;
+    }
+
+    return Boolean(prev[uLen]);
+  };
+
   return (rawUrl: string, method: string): BoundaryBackendTargetHint | undefined => {
-    const cleanUrl = rawUrl.split('?')[0]!.replace(/\/+$/, '') || '/';
+    const cleanUrl = rawUrl.split('?')[0]!.split('#')[0]!.replace(/\/+$/, '') || '/';
     if (!cleanUrl.startsWith('/')) return undefined;
     const upperMethod = method.toUpperCase();
 
@@ -86,41 +190,30 @@ export function createApiRouteMatcher(
     };
 
     // 1. Exact path match
-    for (const r of apiRoutes) {
-      const normRoute = r.url_path.replace(/\/+$/, '') || '/';
-      if (normRoute === cleanUrl && matchesMethod(r.handlers_json)) {
+    for (const r of parsedRoutes) {
+      if (r.normRoute === cleanUrl && matchesMethod(r.handlersJson)) {
         return {
-          endpoint: r.url_path,
+          endpoint: r.urlPath,
           method: upperMethod,
-          filePath: r.file_path,
-          relPath: r.rel_path,
+          filePath: r.filePath,
+          relPath: r.relPath,
         };
       }
     }
 
-    // 2. Parameterized Nitro/Next API route match (e.g. /api/users/[id] or /api/docs/[...slug])
+    // 2. Parameterized Nitro/Next API route match ordered by specificity
     const urlSegs = cleanUrl.split('/').filter(Boolean);
-    for (const r of apiRoutes) {
-      if (!matchesMethod(r.handlers_json)) continue;
-      const routeSegs = r.url_path.split('/').filter(Boolean);
-      const hasCatchAll = routeSegs.some((s) => s.startsWith('[...'));
-      if (!hasCatchAll && routeSegs.length !== urlSegs.length) continue;
-      let matched = true;
-      for (let i = 0; i < routeSegs.length; i++) {
-        const rs = routeSegs[i]!;
-        if (rs.startsWith('[...')) break;
-        if (rs.startsWith('[')) continue;
-        if (rs !== urlSegs[i]) {
-          matched = false;
-          break;
-        }
-      }
-      if (matched) {
+    for (const r of parameterizedRoutes) {
+      if (!matchesMethod(r.handlersJson)) continue;
+      const routeSegs = r.routeSegs;
+      if (!r.hasCatchAll && routeSegs.length !== urlSegs.length) continue;
+
+      if (matchRouteSegments(routeSegs, urlSegs)) {
         return {
-          endpoint: r.url_path,
+          endpoint: r.urlPath,
           method: upperMethod,
-          filePath: r.file_path,
-          relPath: r.rel_path,
+          filePath: r.filePath,
+          relPath: r.relPath,
         };
       }
     }

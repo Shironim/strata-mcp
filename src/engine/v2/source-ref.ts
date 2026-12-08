@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { canonicalizePath } from '../path-resolver';
 import { ValidationError, WorkspaceBoundaryError } from './errors';
 
@@ -54,13 +54,35 @@ export function parseSourceRef(rawRef: string): ParsedSourceRef {
 }
 
 /**
- * Resolves a requested path against workspaceRoot and rejects path traversal outside the workspace.
+ * Resolves symlinks on an existing path or on its nearest existing ancestor so containment
+ * checks cannot be bypassed by symlinks pointing outside the workspace root.
+ */
+export function resolveRealOrExistingAncestor(targetPath: string): string {
+  const canonical = canonicalizePath(targetPath);
+  if (existsSync(canonical)) {
+    return canonicalizePath(realpathSync(canonical));
+  }
+  const trailingSegments: string[] = [];
+  let cursor = canonical;
+  while (cursor && !existsSync(cursor)) {
+    const parent = dirname(cursor);
+    if (parent === cursor) break;
+    trailingSegments.unshift(relative(parent, cursor));
+    cursor = parent;
+  }
+  const realBase = existsSync(cursor) ? canonicalizePath(realpathSync(cursor)) : cursor;
+  return trailingSegments.length > 0 ? canonicalizePath(join(realBase, ...trailingSegments)) : realBase;
+}
+
+/**
+ * Resolves a requested path against workspaceRoot and rejects path traversal or symlink escapes outside the workspace.
  */
 export function resolvePathWithinWorkspace(workspaceRoot: string, requestedPath: string): string {
-  const absRoot = canonicalizePath(workspaceRoot);
-  const candidate = isAbsolute(requestedPath)
+  const absRoot = resolveRealOrExistingAncestor(workspaceRoot);
+  const lexicalCandidate = isAbsolute(requestedPath)
     ? canonicalizePath(requestedPath)
     : canonicalizePath(resolve(absRoot, requestedPath));
+  const candidate = resolveRealOrExistingAncestor(lexicalCandidate);
 
   const rel = relative(absRoot, candidate);
   if (rel === '..' || rel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) || isAbsolute(rel)) {

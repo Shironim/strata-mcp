@@ -1,3 +1,4 @@
+import { escapePathForSqlLike } from '../path-resolver';
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { lineStarts, positionFromLineStarts } from '../../utils/source-position';
@@ -119,6 +120,20 @@ function sanitizeFtsQuery(raw: string): string {
  * Uses SQLite FTS5 for instant workspace symbol search and indexed graph/text scanning
  * for component usage, prop usage, and scoped literal text search.
  */
+// Case folding can expand a source character (for example İ becomes i + combining dot).
+function buildLowercaseOffsets(source: string): number[] {
+  const offsets: number[] = [];
+  let sourceOffset = 0;
+  for (const character of source) {
+    const length = character.toLowerCase().length;
+    for (let i = 0; i < length; i++) {
+      offsets.push(sourceOffset + Math.min(i, character.length - 1));
+    }
+    sourceOffset += character.length;
+  }
+  return offsets;
+}
+
 export async function searchCode(
   request: SearchCodeRequest
 ): Promise<QueryEnvelope<CodeSearchResultData>> {
@@ -165,7 +180,7 @@ export async function searchCode(
   );
 
   const limit = request.limit ?? 30;
-  const prefix = normalizeRelPrefix(request.pathPrefix);
+  const prefix = escapePathForSqlLike(normalizeRelPrefix(request.pathPrefix));
   const scope = effectivePackageKey ? `${absRoot} (package: ${effectivePackageKey})` : absRoot;
   const diagnostics: DiagnosticRecord[] = [];
 
@@ -182,7 +197,7 @@ export async function searchCode(
              JOIN packages p ON p.id = s.package_id
              WHERE symbols_fts MATCH ?
                AND (? IS NULL OR p.package_key = ?)
-               AND (? IS NULL OR f.rel_path LIKE ? || '%')
+               AND (? IS NULL OR f.rel_path LIKE ? || '%' ESCAPE '!')
              ORDER BY bm25(symbols_fts), p.package_key ASC, f.rel_path ASC`
           )
           .all(ftsExpr, effectivePackageKey ?? null, effectivePackageKey ?? null, prefix, prefix) as Array<{
@@ -287,7 +302,7 @@ export async function searchCode(
                WHERE e.edge_kind = 'renders'
                  AND ${compNameClause}
                  AND (? IS NULL OR p.package_key = ?)
-                 AND (? IS NULL OR f.rel_path LIKE ? || '%')
+                 AND (? IS NULL OR f.rel_path LIKE ? || '%' ESCAPE '!')
                ORDER BY p.package_key ASC, f.rel_path ASC, e.line_number ASC`
             )
             .all(
@@ -328,7 +343,7 @@ export async function searchCode(
                WHERE e.edge_kind = 'renders'
                  AND e.payload_json LIKE '%' || ? || '%'
                  AND (? IS NULL OR p.package_key = ?)
-                 AND (? IS NULL OR f.rel_path LIKE ? || '%')
+                 AND (? IS NULL OR f.rel_path LIKE ? || '%' ESCAPE '!')
                ORDER BY p.package_key ASC, f.rel_path ASC, e.line_number ASC`
             )
             .all(query, effectivePackageKey ?? null, effectivePackageKey ?? null, prefix, prefix) as Array<{
@@ -438,7 +453,7 @@ export async function searchCode(
        FROM files f
        JOIN packages p ON p.id = f.package_id
        WHERE (? IS NULL OR p.package_key = ?)
-         AND (? IS NULL OR f.rel_path LIKE ? || '%')
+         AND (? IS NULL OR f.rel_path LIKE ? || '%' ESCAPE '!')
        ORDER BY p.package_key ASC, f.rel_path ASC`
     )
     .all(effectivePackageKey ?? null, effectivePackageKey ?? null, prefix, prefix) as Array<{
@@ -546,9 +561,14 @@ export async function searchCode(
       } else {
         const haystack = caseSensitive ? raw : raw.toLowerCase();
         const needle = caseSensitive ? query : lowerQuery;
+        const originalOffsets = raw.length === haystack.length ? undefined : buildLowercaseOffsets(raw);
         let idx = haystack.indexOf(needle);
         while (idx !== -1) {
-          hitSpans.push({ start: idx, end: idx + needle.length });
+          const end = idx + needle.length;
+          hitSpans.push({
+            start: originalOffsets?.[idx] ?? idx,
+            end: originalOffsets ? originalOffsets[end - 1]! + 1 : end,
+          });
           if (matches.length + hitSpans.length >= 500) break;
           idx = haystack.indexOf(needle, idx + needle.length);
         }

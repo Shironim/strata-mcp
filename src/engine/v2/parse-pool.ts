@@ -26,6 +26,7 @@ export interface ParallelParseOptions {
 export interface ParallelParseResult {
   extracted: ExtractedWorkResult[];
   mtimeOnlyUpdates: MtimeOnlyUpdate[];
+  missingPaths: string[];
   parsedCount: number;
   workersUsed: number;
 }
@@ -87,6 +88,7 @@ export async function parseFilesInWorkerPool(
   const knownFilesArray = Array.from(knownFiles);
   const extracted: ExtractedWorkResult[] = [];
   const mtimeOnlyUpdates: MtimeOnlyUpdate[] = [];
+  const missingPaths: string[] = [];
   let completedFiles = 0;
   let completedChunks = 0;
   let nextChunkIdx = 0;
@@ -141,6 +143,9 @@ export async function parseFilesInWorkerPool(
           if (msg.type === 'chunkResult') {
             for (const item of msg.extracted) extracted.push(item);
             for (const upd of msg.mtimeOnlyUpdates) mtimeOnlyUpdates.push(upd);
+            if (msg.missingPaths?.length) {
+              for (const missing of msg.missingPaths) missingPaths.push(missing);
+            }
             completedFiles += msg.parsedCount;
             completedChunks++;
             onProgress?.(completedFiles, items.length);
@@ -175,6 +180,7 @@ export async function parseFilesInWorkerPool(
     return {
       extracted,
       mtimeOnlyUpdates,
+      missingPaths,
       parsedCount: completedFiles,
       workersUsed: workerCount,
     };

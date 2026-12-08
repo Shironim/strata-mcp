@@ -37,8 +37,13 @@ export function initSchemaV3(db: Database): void {
   }
 
   db.transaction(() => {
-    // Rebuild cleanly when upgrading from pre-v3 schema (index is deterministic cache)
-    if (currentVersion > 0 && currentVersion < SCHEMA_V3_VERSION) {
+    // Read again under the write lock so another opener cannot trigger a second rebuild.
+    const { user_version: lockedVersion } = db.query<{ user_version: number }, []>('PRAGMA user_version').get()!;
+    const legacyUnversionedIndex = lockedVersion === 0 && Boolean(db.query(
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'components' " +
+      "AND NOT EXISTS (SELECT 1 FROM pragma_table_info('files') WHERE name = 'package_id')"
+    ).get());
+    if ((lockedVersion > 0 && lockedVersion < SCHEMA_V3_VERSION) || legacyUnversionedIndex) {
       db.exec(`
         DROP TABLE IF EXISTS symbols_fts;
         DROP TABLE IF EXISTS symbol_edges;

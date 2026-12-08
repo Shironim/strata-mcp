@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
 import ts from 'typescript';
 import { defaultPluginRegistry } from '../../../plugins';
-import { canonicalizePath } from '../../path-resolver';
+import { canonicalizePath, isPathWithinPrefix } from '../../path-resolver';
 import {
   resolvePackageAliasImport,
   resolveRelativeModuleFile,
@@ -143,9 +143,12 @@ export function createStrataLanguageServiceHost(params: CreateLanguageHostParams
   host: ts.LanguageServiceHost;
   compilerOptions: ts.CompilerOptions;
   ambientMacrosPath: string;
+  syncScriptFile: (filePath: string) => boolean;
+  refreshScriptFiles: () => void;
 } {
   const { pkg, allPackages, virtualRegistry } = params;
   const { options: compilerOptions, configRootFiles } = loadCompilerOptions(pkg);
+  const configRootFilesSet = new Set(configRootFiles);
   const ambientMacrosPath = join(pkg.rootPath, AMBIENT_MACROS_FILENAME);
 
   const hasVueRuntimeTypes = existsSync(join(pkg.rootPath, 'node_modules', '@vue', 'runtime-core'));
@@ -174,6 +177,79 @@ export function createStrataLanguageServiceHost(params: CreateLanguageHostParams
       rootScriptNames.add(file);
     }
   }
+
+  const supportedExts = defaultPluginRegistry.supportedExtensions();
+
+  const syncScriptFile = (filePath: string): boolean => {
+    const abs = canonicalizePath(stripVirtualTsxSuffix(filePath));
+    const ext = extname(abs).toLowerCase();
+    const isSfc = SFC_EXTENSIONS.has(ext);
+    const virtualName = isSfc ? `${abs}.__strata__.tsx` : null;
+
+    if (!existsSync(abs)) {
+      let removed = rootScriptNames.delete(abs);
+      if (virtualName && rootScriptNames.delete(virtualName)) {
+        removed = true;
+      }
+      return removed;
+    }
+
+    if (
+      !isPathWithinPrefix(abs, pkg.rootPath) &&
+      !configRootFilesSet.has(abs) &&
+      !rootScriptNames.has(abs) &&
+      !(virtualName && rootScriptNames.has(virtualName))
+    ) {
+      return false;
+    }
+
+    if (abs.endsWith('.d.ts')) {
+      const had = rootScriptNames.has(abs);
+      rootScriptNames.add(abs);
+      return !had;
+    }
+
+    if (isSfc) {
+      const projected = virtualRegistry.getForOriginal(abs);
+      if (!projected) return false;
+      const had = rootScriptNames.has(projected.doc.virtualPath);
+      rootScriptNames.add(projected.doc.virtualPath);
+      return !had;
+    }
+
+    if (supportedExts.has(ext)) {
+      const had = rootScriptNames.has(abs);
+      rootScriptNames.add(abs);
+      return !had;
+    }
+
+    return false;
+  };
+
+  const refreshScriptFiles = (): void => {
+    for (const name of [...rootScriptNames]) {
+      if (name === ambientMacrosPath) continue;
+      const orig = stripVirtualTsxSuffix(name);
+      if (!existsSync(orig)) {
+        rootScriptNames.delete(name);
+      }
+    }
+
+    for (const file of configRootFiles) {
+      if (!existsSync(file)) continue;
+      if (file.endsWith('.d.ts') || !SFC_EXTENSIONS.has(extname(file).toLowerCase())) {
+        rootScriptNames.add(file);
+      }
+    }
+
+    for (const discovered of collectPackageSourceFiles(pkg.rootPath)) {
+      if (discovered.endsWith('.d.ts')) {
+        rootScriptNames.add(discovered);
+      } else if (!SFC_EXTENSIONS.has(extname(discovered).toLowerCase())) {
+        rootScriptNames.add(discovered);
+      }
+    }
+  };
 
   const moduleResolutionHost: ts.ModuleResolutionHost = {
     fileExists: (fileName) => {
@@ -298,5 +374,5 @@ export function createStrataLanguageServiceHost(params: CreateLanguageHostParams
     },
   };
 
-  return { host, compilerOptions, ambientMacrosPath };
+  return { host, compilerOptions, ambientMacrosPath, syncScriptFile, refreshScriptFiles };
 }
