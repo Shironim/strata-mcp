@@ -53,7 +53,7 @@ session ID is a tool argument and the root map lives in that server instance.
 SQLite data persists separately across process restarts.
 
 - **Concurrency and limits (`AnalysisSupervisor` in `src/analysis-supervisor.ts`).**
-  - **Fast Read-Only Lane (`maxConcurrentFast: 4`)**: Jobs classified by `isFastReadOnlyJob(name, args)`—`map_workspace`, `read_slice`, `search_code`, `inspect_file` with `resolve_types: false`, and `query_graph` with `query` in `call_hierarchy | component_tree | state_flow`—run up to **4 jobs concurrently** when no exclusive job is active, preventing head-of-line blocking behind cold TypeScript `TypeChecker` initialization.
+  - **Fast Read-Only Lane (`maxConcurrentFast: 4`)**: Jobs classified by `isFastReadOnlyJob(name, args)`—`map_workspace` (except `force_sync: true` or `snapshot: "save" | "clear"`, which run in the exclusive lane), `read_slice`, `search_code`, `inspect_file` with `resolve_types: false`, and `query_graph` with `query` in `call_hierarchy | component_tree | state_flow`—run up to **4 jobs concurrently** when no exclusive job is active, preventing head-of-line blocking behind cold TypeScript `TypeChecker` initialization.
   - **Exclusive Semantic Serialization (`C = 1`)**: Jobs that invoke `SemanticProjectPool` (`inspect_file` with default `resolve_types: true`, and `query_graph` for `definition`, `references`, or `impact`) wait for active fast jobs to drain and execute exclusively (`activeExclusive = true`) so TypeScript `LanguageService` memory stays bounded within the 512 MB soft cap.
   - **Per-Request Root & Signal Isolation**: Each active job executes inside `runWithRequestProjectRoot(effectiveRoot, ...)` (`AsyncLocalStorage` in `src/engine/path-resolver.ts`) so concurrent jobs across different workspaces never overwrite each other's `lastKnownProjectRoot`. Up to 16 requests can wait in the queue (`queued: 16`); serialized requests larger than 2 MiB (`requestBytes`) are rejected with `REQUEST_TOO_LARGE`, and each executing job has a 120-second timeout (`timeoutMs: 120000`).
 - **Cancellation & shutdown:** Each running job owns its own `AbortController` in `activeControllers`. Timeout or client cancellation rejects the caller response and aborts that job's signal while keeping its execution slot reserved until handler cleanup settles. Queued cancellations remove the request from the queue; `close()` aborts all active controllers, rejects queued jobs, waits for all active fast and exclusive slots to drain, and disposes `defaultSyncCoordinator`, `defaultSemanticPool`, and `defaultWarmDbPool`.
@@ -65,9 +65,9 @@ On completion the dispatcher applies the [final response budget](retrieval-evide
 
 ## Verification
 
-- `tests/core/tier1-v3-storage-sync.test.ts`: incremental sync and SQLite Schema v3 preflight invariants.
-- `tests/core/v2-query-services.test.ts`: v2 workspace, inspection, graph, slice, and search service behavior.
+- `tests/core/storage-sync.test.ts`: incremental sync and SQLite Schema v3 preflight invariants.
+- `tests/core/query-services.test.ts`: v2 workspace, inspection, graph, slice, and search service behavior.
 - `tests/core/scalability-optimizations.test.ts`: `AnalysisSupervisor` fast read-only concurrency, single-SQL `impact` pagination, `propUsage` SQL pre-filtering, and 1-hop graph HTTP boundary tracing.
-- `tests/cli/cli-v2.test.ts`: CLI v2 command dispatch and `init` artifact generation.
+- `tests/cli/cli-commands.test.ts`: CLI v2 command dispatch and `init` artifact generation.
 - `tests/cli/hooks-multi-harness.test.ts`: Multi-harness hook scaffolding, non-destructive migration, malformed config preservation, wrapper `cwd` anchoring, OpenCode v2 plugin contract, and `.strata/hook.log` telemetry.
-- `tests/integration/mcp-v2-protocol.test.ts`: stdio JSON-RPC handshake, `_meta.progressToken` notifications, and text-mode `structuredContent` omission.
+- `tests/integration/mcp-protocol.test.ts`: stdio JSON-RPC handshake, `_meta.progressToken` notifications, and text-mode `structuredContent` omission.

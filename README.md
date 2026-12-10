@@ -28,7 +28,7 @@ Strata exposes **5 MCP tools** over the Model Context Protocol (MCP):
 |---|---|---|
 | **Vue.js (2 & 3)** | `.vue`, `.ts`, `.js` | Props, emits, models (`defineModel`), slots, Composition & Options API, `provide`/`inject`, Vue Router, Pinia stores |
 | **Nuxt.js** | `.vue`, `.ts`, `.js` | File-system routing (`pages/`, `app/pages/`, `layers/**/pages/`), layouts, server routes (`server/api/`), auto-imported components (`Lazy*`) & composables (`use*`, `useState`, `$fetch`, `useFetch`, `useAsyncData`) |
-| **React.js** | `.tsx`, `.jsx`, `.ts`, `.js` | Function & class components, JSX elements, hooks (`useState`, `useReducer`), Context (`createContext`/`useContext`), `useSWR`, `useQuery`, Zustand stores |
+| **React.js** | `.tsx`, `.jsx`, `.ts`, `.js` | Function & class components, JSX elements, hooks (`useState`, `useReducer`), Context (`createContext`/`useContext`), React Router, `useSWR`, `useQuery`, Zustand stores |
 | **Next.js** | `.tsx`, `.jsx`, `.ts`, `.js` | App Router (`app/**`), Pages Router (`pages/**`), Server & Client components (`'use client'`), API routes (`app/api/**`) |
 | **Inertia (Vue / React / Svelte)** | `.vue`, `.tsx`, `.jsx`, `.svelte` | `resources/{js,ts}/Pages` routing, persistent layouts, `router` / `useForm` / `<Link>` / `usePage` state & Ziggy `route()` flows |
 | **Astro** | `.astro`, `.ts`, `.js` | Islands architecture (`client:*` directives), component imports, frontmatter props & slots |
