@@ -36,9 +36,9 @@ export function positionFromLineStarts(starts: number[], offset: number): Source
   let high = starts.length;
   while (low + 1 < high) {
     const middle = (low + high) >>> 1;
-    if (starts[middle] <= offset) low = middle;
+    if ((starts[middle] ?? 0) <= offset) low = middle;
     else high = middle;
   }
-  return { line: low + 1, column: offset - starts[low] + 1, offset };
+  return { line: low + 1, column: offset - (starts[low] ?? 0) + 1, offset };
 }
 

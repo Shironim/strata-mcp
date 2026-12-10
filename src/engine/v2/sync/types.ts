@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import type { WarmDbOptions } from '../schema-v3';
+import type { SemanticProjectPool } from '../semantic';
 import type { Tier1ExtractionResult } from '../symbol-extractor';
 
 export type SyncProgressStage = 'scan' | 'parse' | 'resolve' | 'commit';
@@ -20,6 +21,8 @@ export interface FastSyncOptions extends WarmDbOptions {
   force?: boolean;
   /** Database instance override (defaults to WarmDatabasePool). */
   db?: Database;
+  /** Optional SemanticProjectPool to invalidate on sync changes (defaults to defaultSemanticPool). */
+  semanticPool?: SemanticProjectPool;
   /** Optional stage-by-stage progress callback for CLI/UI feedback. */
   onProgress?: (event: SyncProgressEvent) => void;
   /** Minimum file count to activate the parallel CPU worker pool (default: 1000). */

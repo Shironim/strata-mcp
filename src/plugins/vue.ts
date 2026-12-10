@@ -1,6 +1,6 @@
 import { extname } from 'node:path';
-import { parse as parseSfc } from '@vue/compiler-sfc';
 import { NodeTypes, parse as parseVueDom } from '@vue/compiler-dom';
+import { parseVueSource } from '../engine/vue-parser';
 import { VirtualDocumentBuilder } from './virtual-doc';
 import { blockLineCount } from '../engine/v2/sfc-metrics';
 import {
@@ -95,7 +95,7 @@ function projectVueSfc(
   const omissions: ProjectionOmission[] = [];
   let templateFingerprints: TemplateSubtreeFingerprint[] = [];
 
-  const parsed = parseSfc(content, { filename: filePath, pad: false });
+  const parsed = parseVueSource(content, { filename: filePath, pad: false });
   for (const err of parsed.errors) {
     omissions.push({
       code: 'PARSE_DIAGNOSTIC',
@@ -311,11 +311,12 @@ function projectVueSfc(
                 if (prop.name === 'for') {
                   // v-for="item in items" -> extract source expression after `in`/`of`
                   const m = /\b(?:in|of)\s+([\s\S]+)$/.exec(prop.exp.content);
-                  if (m) {
-                    const srcOffset = prop.exp.content.lastIndexOf(m[1]);
+                  const srcExpr = m?.[1];
+                  if (srcExpr !== undefined) {
+                    const srcOffset = prop.exp.content.lastIndexOf(srcExpr);
                     builder
                       .appendSynthetic('  void (')
-                      .appendMapped(expStart + srcOffset, expStart + srcOffset + m[1].length, 'template-expr')
+                      .appendMapped(expStart + srcOffset, expStart + srcOffset + srcExpr.length, 'template-expr')
                       .appendSynthetic(');\n');
                   }
                 } else {

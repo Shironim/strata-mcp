@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,8 +11,11 @@ import {
   runWithRequestProjectRoot,
   setLastKnownProjectRoot,
 } from '../../src/engine/path-resolver';
+import { isFastReadOnlyJob } from '../../src/analysis-supervisor';
 import {
+  createStrataEngine,
   defaultSemanticPool,
+  defaultSyncCoordinator,
   defaultWarmDbPool,
   initSchemaV3,
   SemanticProjectPool,
@@ -482,6 +485,64 @@ describe('strata-mcp P1 engine, sync, path, semantic-pool & route-matcher regres
       expect(isolatedMatch('/api/opt/x/pong', 'GET')).toBeUndefined();
     } finally {
       isolatedDb.close();
+    }
+  });
+
+  test('createStrataEngine() isolates syncCoordinator and semanticPool from global singletons', async () => {
+    const workDir = await makeTempDir('strata-engine-isolation-');
+    await writeFile(join(workDir, 'package.json'), JSON.stringify({ name: 'iso-app' }));
+    await mkdir(join(workDir, 'src'), { recursive: true });
+    const filePath = join(workDir, 'src', 'greeter.ts');
+    await writeFile(filePath, 'export function greet(name: string) { return `hi ${name}`; }\n');
+
+    const syncSpy = spyOn(defaultSyncCoordinator, 'ensureSynced');
+    const invWsSpy = spyOn(defaultSemanticPool, 'invalidateWorkspace');
+    const invFileSpy = spyOn(defaultSemanticPool, 'invalidateFile');
+
+    const engine = createStrataEngine({ root: workDir });
+    try {
+      await engine.sync({ force: true });
+      await engine.mapWorkspace();
+      await engine.inspectFile({ path: 'src/greeter.ts', resolveTypes: false });
+      await engine.queryGraph({ query: 'callHierarchy', target: { file: 'src/greeter.ts', symbol: 'greet' } });
+      await engine.readSlice({ path: 'src/greeter.ts', symbol: 'greet' });
+      await engine.searchCode({ query: 'greet', kind: 'symbol' });
+
+      expect(syncSpy).not.toHaveBeenCalled();
+      expect(invWsSpy).not.toHaveBeenCalled();
+      expect(invFileSpy).not.toHaveBeenCalled();
+    } finally {
+      engine.dispose();
+      syncSpy.mockRestore();
+      invWsSpy.mockRestore();
+      invFileSpy.mockRestore();
+    }
+  });
+
+  test('isFastReadOnlyJob classifies mutating map_workspace calls as non-fast', () => {
+    expect(isFastReadOnlyJob('map_workspace', {})).toBe(true);
+    expect(isFastReadOnlyJob('map_workspace', { view: 'health', snapshot: 'diff' })).toBe(true);
+    expect(isFastReadOnlyJob('map_workspace', { force_sync: true })).toBe(false);
+    expect(isFastReadOnlyJob('map_workspace', { view: 'health', snapshot: 'save' })).toBe(false);
+    expect(isFastReadOnlyJob('map_workspace', { view: 'health', snapshot: 'clear' })).toBe(false);
+  });
+
+  test('WorkspaceSyncCoordinator uses watcher fast-path when dbFilename is explicitly graph.db', async () => {
+    const workDir = await makeTempDir('strata-watcher-default-db-');
+    await writeFile(join(workDir, 'package.json'), JSON.stringify({ name: 'watch-db-app' }));
+    await mkdir(join(workDir, 'src'), { recursive: true });
+    await writeFile(join(workDir, 'src', 'index.ts'), 'export const value = 1;\n');
+
+    const coordinator = new WorkspaceSyncCoordinator(new SemanticProjectPool());
+    try {
+      const watching = coordinator.startWatching(workDir);
+      if (!watching) return;
+
+      await coordinator.ensureSynced(workDir, { dbFilename: 'graph.db' });
+      const second = await coordinator.ensureSynced(workDir, { dbFilename: 'graph.db' });
+      expect(second.mode).toBe('watcher-clean');
+    } finally {
+      coordinator.closeAll();
     }
   });
 });

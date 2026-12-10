@@ -8,6 +8,7 @@ import { nextAppFileType, scanNextAppRouter } from './routing/next';
 import { scanNuxtPages, scanNuxtWorkspaceRoutes } from './routing/nuxt';
 import { scanAstroPages, scanSvelteKitRoutes, scanInertiaPages } from './routing/filesystem';
 import { scanVueRouterPages } from './routing/vue-router';
+import { scanReactRouterPages } from './routing/react-router';
 
 export { extractRouteParams } from './routing/shared';
 export { extractApiHandlers } from './routing/shared';
@@ -142,10 +143,16 @@ export async function detectRouteFramework(
     join(normTarget, 'src', 'router.ts'),
     join(normTarget, 'src', 'router.js'),
     join(normTarget, 'router', 'index.ts'),
+    join(normTarget, 'src', 'router', 'index.tsx'),
+    join(normTarget, 'src', 'router', 'index.jsx'),
     join(normTarget, 'router', 'index.js'),
   ];
   const routerConfigFile = routerConfigFiles.find((f) => existsSync(f));
   if (routerConfigFile) {
+    const isReactRouter = routerConfigFile.endsWith('.tsx') || routerConfigFile.endsWith('.jsx') || application === 'react';
+    if (isReactRouter) {
+      return { framework: 'react-router', baseDir: dirname(routerConfigFile) };
+    }
     for (const candidate of [
       join(normTarget, 'src', 'views'),
       join(normTarget, 'views'),
@@ -346,6 +353,9 @@ export async function scanRoutes(options: ScanRoutesOptions): Promise<RouteManif
     case 'vue-router':
       routes = await scanVueRouterPages(baseDir, effectiveScanTarget);
       break;
+    case 'react-router':
+      routes = await scanReactRouterPages(baseDir, effectiveScanTarget);
+      break;
     case 'sveltekit':
       routes = await scanSvelteKitRoutes(baseDir);
       break;
@@ -465,35 +475,35 @@ function routePatternToRegex(pattern: string): { regex: RegExp; paramNames: stri
 
     // 1. Optional catch-all [[...param]]
     const optCatchAll = seg.match(/^\[\[\.\.\.([A-Za-z0-9_$]+)\]\]$/);
-    if (optCatchAll) {
+    if (optCatchAll?.[1]) {
       paramNames.push(optCatchAll[1]);
       return '__OPT_CATCH_ALL__';
     }
 
     // 2. Catch-all [...param]
     const catchAll = seg.match(/^\[\.\.\.([A-Za-z0-9_$]+)\]$/);
-    if (catchAll) {
+    if (catchAll?.[1]) {
       paramNames.push(catchAll[1]);
       return '(.+)';
     }
 
     // 3. Dynamic param [param]
     const dynamic = seg.match(/^\[([A-Za-z0-9_$]+)\]$/);
-    if (dynamic) {
+    if (dynamic?.[1]) {
       paramNames.push(dynamic[1]);
       return '([^/]+)';
     }
 
     // 4. Nuxt 2 style dynamic param _param
     const nuxt2Dynamic = seg.match(/^_([A-Za-z0-9_$]+)$/);
-    if (nuxt2Dynamic) {
+    if (nuxt2Dynamic?.[1]) {
       paramNames.push(nuxt2Dynamic[1]);
       return '([^/]+)';
     }
 
     // 5. Vue router colon param :param or :pathMatch(.*)*
     const colonDynamic = seg.match(/^:([A-Za-z0-9_$]+)(\(.*?\))?(\*|\+)?$/);
-    if (colonDynamic) {
+    if (colonDynamic?.[1]) {
       paramNames.push(colonDynamic[1]);
       return colonDynamic[3] === '*' ? '(.*)' : '([^/]+)';
     }
@@ -572,8 +582,9 @@ export async function resolveRouteEntry(
     if (match) {
       const params: Record<string, string> = {};
       paramNames.forEach((name, idx) => {
-        if (match[idx + 1] !== undefined) {
-          params[name] = match[idx + 1];
+        const value = match[idx + 1];
+        if (value !== undefined) {
+          params[name] = value;
         }
       });
 

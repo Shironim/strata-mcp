@@ -218,8 +218,15 @@ export async function main(argv: string[] = process.argv.slice(2)) {
         let lines: [number, number] | undefined;
         if (linesRaw) {
           const parts = linesRaw.split(/[:-]/).map((n) => Number.parseInt(n.trim(), 10));
-          if (parts.length === 2 && Number.isInteger(parts[0]) && Number.isInteger(parts[1])) {
-            lines = [parts[0], parts[1]];
+          const [startLine, endLine] = parts;
+          if (
+            parts.length === 2 &&
+            startLine !== undefined &&
+            endLine !== undefined &&
+            Number.isInteger(startLine) &&
+            Number.isInteger(endLine)
+          ) {
+            lines = [startLine, endLine];
           }
         }
         const rawContextLines = parseStringFlag(flags['context-lines']);

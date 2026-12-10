@@ -28,7 +28,12 @@ const FAST_GRAPH_QUERIES = new Set([
 ]);
 
 export function isFastReadOnlyJob(name: string, args: Record<string, unknown>): boolean {
-  if (name === 'map_workspace' || name === 'read_slice' || name === 'search_code') {
+  if (name === 'read_slice' || name === 'search_code') {
+    return true;
+  }
+  if (name === 'map_workspace') {
+    if (args.force_sync === true) return false;
+    if (args.snapshot === 'save' || args.snapshot === 'clear') return false;
     return true;
   }
   if (name === 'inspect_file') {
@@ -133,6 +138,7 @@ export class AnalysisSupervisor {
   private next(): void {
     while (!this.closed && !this.activeExclusive && this.queue.length > 0) {
       const head = this.queue[0];
+      if (head === undefined) break;
       if (head.isFast) {
         if (this.activeFastCount >= this.limits.maxConcurrentFast) break;
         this.queue.shift();

@@ -160,7 +160,8 @@ export class VirtualDocumentBuilder {
 
       while (lo <= hi) {
         const mid = (lo + hi) >>> 1;
-        if (byOriginal[mid].originalStart <= originalOffset) {
+        const midSeg = byOriginal[mid];
+        if (midSeg !== undefined && midSeg.originalStart <= originalOffset) {
           candidate = mid;
           lo = mid + 1;
         } else {
@@ -171,6 +172,7 @@ export class VirtualDocumentBuilder {
       // Scan backward over overlapping/adjacent segments starting <= originalOffset
       for (let i = candidate; i >= 0; i--) {
         const seg = byOriginal[i];
+        if (seg === undefined) continue;
         if (originalOffset >= seg.originalStart && originalOffset <= seg.originalEnd) {
           const origLen = seg.originalEnd - seg.originalStart;
           const virtLen = seg.virtualEnd - seg.virtualStart;
@@ -197,7 +199,8 @@ export class VirtualDocumentBuilder {
 
       while (lo <= hi) {
         const mid = (lo + hi) >>> 1;
-        if (byVirtual[mid].virtualStart <= virtualStart) {
+        const midSeg = byVirtual[mid];
+        if (midSeg !== undefined && midSeg.virtualStart <= virtualStart) {
           idx = mid;
           lo = mid + 1;
         } else {
@@ -207,7 +210,7 @@ export class VirtualDocumentBuilder {
 
       if (idx < 0) return null;
       const seg = byVirtual[idx];
-      if (virtualStart > seg.virtualEnd) return null;
+      if (seg === undefined || virtualStart > seg.virtualEnd) return null;
 
       const origLen = seg.originalEnd - seg.originalStart;
       const virtLen = seg.virtualEnd - seg.virtualStart;

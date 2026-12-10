@@ -105,7 +105,7 @@ export function createStrataEngine(options: StrataEngineOptions): StrataEngine {
 
   const dbPool = new WarmDatabasePool();
   const semanticPool = new SemanticProjectPool(options.semanticPool);
-  const syncCoordinator = new WorkspaceSyncCoordinator();
+  const syncCoordinator = new WorkspaceSyncCoordinator(semanticPool);
   const db = dbPool.get(workspaceRoot, { dbFilename });
 
   if (options.watch) {
@@ -148,6 +148,7 @@ export function createStrataEngine(options: StrataEngineOptions): StrataEngine {
       return await syncCoordinator.ensureSynced(workspaceRoot, {
         db,
         dbFilename,
+        semanticPool,
         force: syncOpts.force,
         packageKey: syncOpts.packageKey ?? impliedPackageKey,
       });

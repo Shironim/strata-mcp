@@ -96,7 +96,7 @@ export function classifyCallableKind(
 export function compactSignature(node: ts.Node, sf: ts.SourceFile): string {
   const text = node.getText(sf);
   const bodyIdx = text.indexOf('{');
-  const head = bodyIdx > 0 ? text.slice(0, bodyIdx).trim() : text.split('\n')[0].trim();
+  const head = bodyIdx > 0 ? text.slice(0, bodyIdx).trim() : (text.split('\n')[0] ?? '').trim();
   return head.replace(/\s+/g, ' ').slice(0, 180);
 }
 
@@ -209,8 +209,54 @@ export function extractUrlText(
   sf: ts.SourceFile
 ): { url: string; isDynamic: boolean } {
   if (!arg) return { url: 'unknown', isDynamic: true };
+  if (ts.isParenthesizedExpression(arg)) {
+    return extractUrlText(arg.expression, sf);
+  }
+  // Unwrap conditional guards like `slug && \`/api/workspaces/${slug}\`` or `url ?? '/fallback'`
+  if (ts.isBinaryExpression(arg)) {
+    const op = arg.operatorToken.kind;
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
+      const inner = extractUrlText(arg.right, sf);
+      return { url: inner.url, isDynamic: true };
+    }
+    if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) {
+      const inner = extractUrlText(arg.left, sf);
+      return { url: inner.url, isDynamic: true };
+    }
+  }
+  // Unwrap ternary expressions like `cond ? '/a' : null`
+  if (ts.isConditionalExpression(arg)) {
+    const whenTrueNullish =
+      arg.whenTrue.kind === ts.SyntaxKind.NullKeyword ||
+      (ts.isIdentifier(arg.whenTrue) && arg.whenTrue.text === 'undefined') ||
+      (ts.isStringLiteral(arg.whenTrue) && arg.whenTrue.text === '');
+    const branch = whenTrueNullish ? arg.whenFalse : arg.whenTrue;
+    const inner = extractUrlText(branch, sf);
+    return { url: inner.url, isDynamic: true };
+  }
   if (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) {
     return { url: arg.text, isDynamic: false };
+  }
+  if (ts.isTemplateExpression(arg)) {
+    let out = arg.head.text;
+    for (const span of arg.templateSpans) {
+      let expr: ts.Expression = span.expression;
+      if (ts.isParenthesizedExpression(expr)) expr = expr.expression;
+      if (ts.isCallExpression(expr) && expr.arguments.length === 1) {
+        expr = expr.arguments[0]!;
+      }
+      if (ts.isIdentifier(expr)) {
+        out += `:${expr.text}`;
+      } else if (ts.isPropertyAccessExpression(expr)) {
+        out += `:${expr.name.text}`;
+      } else if (ts.isConditionalExpression(expr)) {
+        out += '/:param';
+      } else {
+        out += ':param';
+      }
+      out += span.literal.text;
+    }
+    return { url: out.replace(/\/{2,}/g, '/').slice(0, 120), isDynamic: true };
   }
   if (
     ts.isCallExpression(arg) &&

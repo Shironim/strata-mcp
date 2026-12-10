@@ -69,6 +69,7 @@ function projectAstroFile(
     let match: RegExpExecArray | null;
     while ((match = tagRegex.exec(tpl)) !== null) {
       const tagName = match[1];
+      if (tagName === undefined) continue;
       const tagStart = tplBase + match.index + 1;
       const tagEnd = tagStart + tagName.length;
 
@@ -80,7 +81,7 @@ function projectAstroFile(
       builder.appendSynthetic('  void (<').appendMapped(tagStart, tagEnd, 'template-tag');
 
       while (i < tpl.length) {
-        while (i < tpl.length && /\s/.test(tpl[i])) i++;
+        while (i < tpl.length && /\s/.test(tpl[i] ?? '')) i++;
         if (i >= tpl.length || tpl[i] === '>' || (tpl[i] === '/' && tpl[i + 1] === '>')) {
           break;
         }
@@ -105,7 +106,7 @@ function projectAstroFile(
         }
 
         const keyStart = i;
-        while (i < tpl.length && /[A-Za-z0-9_:@.-]/.test(tpl[i])) i++;
+        while (i < tpl.length && /[A-Za-z0-9_:@.-]/.test(tpl[i] ?? '')) i++;
         const key = tpl.slice(keyStart, i);
         if (!key) {
           i++;
@@ -117,13 +118,13 @@ function projectAstroFile(
           clientDirective ??= key;
         }
 
-        while (i < tpl.length && /\s/.test(tpl[i])) i++;
+        while (i < tpl.length && /\s/.test(tpl[i] ?? '')) i++;
         let attrEnd = i;
         let isDynamic = false;
 
         if (tpl[i] === '=') {
           i++;
-          while (i < tpl.length && /\s/.test(tpl[i])) i++;
+          while (i < tpl.length && /\s/.test(tpl[i] ?? '')) i++;
           if (tpl[i] === '"' || tpl[i] === "'") {
             const quote = tpl[i++];
             const valStart = i;

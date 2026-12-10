@@ -61,6 +61,8 @@ export async function queryGraph(
       requestedRoot: request.requestedRoot,
       skipSync: request.skipSync,
       expectedRevision: request.expectedRevision,
+      semanticPool: request.semanticPool,
+      syncCoordinator: request.syncCoordinator,
     }
   );
 

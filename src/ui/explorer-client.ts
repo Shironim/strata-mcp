@@ -79,6 +79,20 @@ let promptDraft = '';
 let lastError: string | null = null;
 let statusMsg = '';
 let loading = false;
+let hostToolRunning = false;
+let aiActionInFlight = false;
+const aiActionQueue: Array<{ mode: 'context' | 'message'; explicitPrompt?: string }> = [];
+
+function isBusy(): boolean {
+  return loading || hostToolRunning || aiActionInFlight;
+}
+
+function flushAiActionQueue(): void {
+  if (isBusy() || aiActionQueue.length === 0) return;
+  const next = aiActionQueue.shift();
+  if (!next) return;
+  void sendAiAction(next.mode, next.explicitPrompt);
+}
 
 function esc(value: unknown): string {
   return String(value ?? '')
@@ -245,6 +259,7 @@ async function callStrataTool(
   } finally {
     loading = false;
     render();
+    flushAiActionQueue();
   }
 }
 
@@ -428,7 +443,8 @@ function buildCompactContext(tab: TabKind, ws: WorkspaceViewState): string | nul
         lines.push(`- ${c.name} @ ${c.relPath}:${c.line}`);
       }
     }
-    const diags = [...(ov?.diagnostics ?? []), ...(ws.health?.diagnostics ?? [])];
+    const diags = [...(ov?.diagnostics ?? []), ...(ws.health?.diagnostics ?? [])]
+      .filter((d) => !INFORMATIONAL_DIAGNOSTIC_CODES.has(String(d.code ?? '')));
     if (diags.length > 0) {
       lines.push(`\n## Diagnostics (${diags.length})`);
       for (const d of diags.slice(0, 10)) {
@@ -490,6 +506,18 @@ function buildCompactContext(tab: TabKind, ws: WorkspaceViewState): string | nul
 }
 
 async function sendAiAction(mode: 'context' | 'message', explicitPrompt?: string): Promise<void> {
+  if (isBusy()) {
+    const queuedPrompt = explicitPrompt ?? (mode === 'message' && promptDraft.trim() ? promptDraft.trim() : undefined);
+    if (!explicitPrompt && mode === 'message' && promptDraft.trim()) {
+      promptDraft = '';
+      const inp = document.getElementById('ai-prompt-input') as HTMLInputElement | null;
+      if (inp) inp.value = '';
+    }
+    aiActionQueue.push({ mode, ...(queuedPrompt !== undefined ? { explicitPrompt: queuedPrompt } : {}) });
+    setStatus(`Queued AI request (${aiActionQueue.length} pending) — will send automatically when current process finishes.`);
+    return;
+  }
+
   const ws = getWorkspaceState(activeWorkspace);
   const context = buildCompactContext(currentTab, ws);
   if (!context) {
@@ -497,6 +525,7 @@ async function sendAiAction(mode: 'context' | 'message', explicitPrompt?: string
     return;
   }
   const caps = app.getHostCapabilities();
+  aiActionInFlight = true;
   try {
     if (mode === 'context') {
       if (!caps?.updateModelContext) return;
@@ -522,23 +551,34 @@ async function sendAiAction(mode: 'context' | 'message', explicitPrompt?: string
     }
   } catch (err: unknown) {
     setStatus(err instanceof Error ? err.message : String(err));
+  } finally {
+    aiActionInFlight = false;
+    flushAiActionQueue();
   }
 }
+
+const INFORMATIONAL_DIAGNOSTIC_CODES = new Set([
+  'STATIC_CANDIDATE_ONLY',
+  'SYNC_FORCED',
+  'HEALTH_SNAPSHOT_SAVED',
+  'HEALTH_SNAPSHOT_CLEARED',
+  'GENERATED_REFS_OMITTED',
+  'RENDERED_EDGES_TRUNCATED',
+  'COMPONENT_TREE_TRUNCATED',
+]);
 
 function renderDiagnosticsNotice(ws: WorkspaceViewState): string {
   const activeEnv = currentTab === 'overview' ? ws.overview : currentTab === 'routes' ? ws.routes : ws.impactData;
   const diags = [
     ...(activeEnv?.diagnostics ?? []),
     ...(currentTab === 'overview' ? ws.health?.diagnostics ?? [] : []),
-  ];
-  const omissionsCount = currentTab === 'tree' ? (ws.impactData?.omissions?.length ?? 0) : 0;
+  ].filter((d) => !INFORMATIONAL_DIAGNOSTIC_CODES.has(String(d.code ?? '')));
   const fallback = activeEnv?.verification === 'syntax-fallback';
 
-  if (diags.length === 0 && !fallback && omissionsCount === 0) return '';
+  if (diags.length === 0 && !fallback) return '';
 
   const notes: string[] = [];
   if (fallback) notes.push('Verification fell back to <code>syntax-fallback</code> (check tsconfig/semantic setup).');
-  if (omissionsCount > 0) notes.push(`${omissionsCount} dynamic omission(s) detected (e.g. <code>v-bind</code> / <code>{...props}</code>) requiring manual verification.`);
   for (const d of diags.slice(0, 3)) {
     notes.push(`<code>[${esc(d.code)}]</code> ${esc(d.message)}`);
   }
@@ -1009,6 +1049,7 @@ function render(): void {
 
 // Register handlers BEFORE connect() per MCP App lifecycle
 app.ontoolinput = ({ arguments: args }) => {
+  hostToolRunning = true;
   if (args && typeof args.root === 'string' && args.root.trim()) {
     pendingWorkspaceRoot = args.root.trim();
   }
@@ -1016,11 +1057,13 @@ app.ontoolinput = ({ arguments: args }) => {
 };
 
 app.ontoolresult = (result) => {
+  hostToolRunning = false;
   lastError = null;
   if (result.isError) {
     lastError = (result.content?.[0] as { text?: string } | undefined)?.text ?? 'Tool execution failed.';
     setStatus('');
     render();
+    flushAiActionQueue();
     return;
   }
 
@@ -1049,6 +1092,7 @@ app.ontoolresult = (result) => {
   }
   setStatus('');
   render();
+  flushAiActionQueue();
 };
 
 app.onhostcontextchanged = (ctx) => {

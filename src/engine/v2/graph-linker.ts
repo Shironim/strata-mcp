@@ -292,8 +292,12 @@ export function linkWorkspaceEdges(
       const lookupName = exportedName ?? edge.target_name;
 
       if (edge.target_file_id === null) {
-        // Only link local same-file symbols here when target_file_id is NULL (e.g. CanvasInner in same .tsx)
+        // Only link local same-file symbols here when target_file_id is NULL (e.g. CanvasInner in same .tsx).
+        // Skip unresolved imports (exportedName set, e.g. `default` from an unresolved alias) so they never self-link.
         if (edge.edge_kind !== 'renders' && edge.edge_kind !== 'calls' && edge.edge_kind !== 'listens_event') {
+          continue;
+        }
+        if (edge.edge_kind === 'renders' && (exportedName !== undefined || lookupName === 'default')) {
           continue;
         }
         const localSyms = symbolsByFile.get(edge.source_file_id);

@@ -23,7 +23,6 @@ import {
 import type { McpToolDefinition, ToolCallResponse } from '../types';
 import { V2_TOOL_CATALOG, type StrataToolName } from './catalog';
 import {
-  buildEnvelopeResponse,
   fitEnvelopeResponseToBudget,
   formatCodeSearchText,
   formatFileInspectionText,

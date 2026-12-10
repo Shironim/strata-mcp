@@ -481,6 +481,9 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
           ? finalResponse.content.find((c: any) => typeof c.text === 'string')?.text
           : undefined;
 
+        const verificationTier =
+          (cleanResponse?.structuredContent?.verification as { tier?: string } | undefined)?.tier ??
+          firstText?.match(/VERIFICATION:\s*tier=([a-z-]+)/i)?.[1];
         const telemetryMetrics = {
           ...(itemsFound !== undefined ? { items_found: itemsFound } : {}),
           ...(sourceBytes !== undefined ? { source_bytes: sourceBytes } : {}),
@@ -494,12 +497,13 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
             duration_ms: durationMs,
             input: args,
             status: isFinalError ? 'error' : 'success',
+            ...(verificationTier ? { domain: { verification_tier: verificationTier } } : {}),
             ...(Object.keys(telemetryMetrics).length > 0 ? { metrics: telemetryMetrics } : {}),
             ...(isFinalError
               ? {
                   error: {
                     code: errCode ?? 'HANDLER_ERROR',
-                    message: firstText ? firstText.trim().split('\n')[0].slice(0, 256) : 'Tool error',
+                    message: firstText ? (firstText.trim().split('\n')[0] ?? '').slice(0, 256) : 'Tool error',
                   },
                 }
               : {}),

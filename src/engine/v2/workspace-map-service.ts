@@ -288,6 +288,8 @@ export async function mapWorkspace(
       forceSync: request.forceSync,
       syncPackageScoped: true,
       expectedRevision: request.expectedRevision,
+      semanticPool: request.semanticPool,
+      syncCoordinator: request.syncCoordinator,
     });
 
   const extraDiagnostics: Array<{ code: string; message: string }> = [];

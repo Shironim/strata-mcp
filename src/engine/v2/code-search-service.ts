@@ -176,6 +176,8 @@ export async function searchCode(
       packageKey: request.packageKey,
       syncPackageScoped: true,
       expectedRevision: request.expectedRevision,
+      semanticPool: request.semanticPool,
+      syncCoordinator: request.syncCoordinator,
     }
   );
 

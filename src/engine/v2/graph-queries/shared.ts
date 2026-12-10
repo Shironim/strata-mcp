@@ -116,7 +116,7 @@ export function resolveTarget(
       const lines = raw.split('\n');
       let offset = 0;
       for (let i = 0; i < Math.max(0, target.line - 1) && i < lines.length; i++) {
-        offset += lines[i].length + 1;
+        offset += (lines[i]?.length ?? 0) + 1;
       }
       offset += Math.max(0, (target.column ?? 1) - 1);
       const enclosing = db
@@ -241,7 +241,7 @@ export function resolveTarget(
     };
   }
 
-  throw new ValidationError('target must specify at least one of: symbolId, file, or symbol.');
+  throw new ValidationError('target must specify at least one of: symbol_id, file, or symbol.');
 }
 
 export function summarizeByPackage<T extends { packageKey: string; filePath: string }>(

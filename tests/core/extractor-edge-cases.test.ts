@@ -96,4 +96,27 @@ describe('Phase 4 bug remediations', () => {
     const { flags: defaultFlags } = parseArgs(['inspect', 'src/App.vue']);
     expect(defaultFlags['types'] !== false && !defaultFlags['no-types']).toBe(true);
   });
+
+  it('unwraps conditional guards and ternary templates in extractUrlText and uses symbol_id in validation errors', async () => {
+    const ts = await import('typescript');
+    const { extractUrlText } = await import('../../src/engine/v2/extractor/ast-utils');
+    const { resolveTarget } = await import('../../src/engine/v2/graph-queries/shared');
+
+    const parseExpr = (code: string) => {
+      const sf = ts.createSourceFile('test.ts', `const x = ${code};`, ts.ScriptTarget.Latest, true);
+      const stmt = sf.statements[0] as ts.VariableStatement;
+      return { expr: stmt.declarationList.declarations[0]!.initializer!, sf };
+    };
+
+    const swr = parseExpr('slug && `/api/workspaces/${slug}`');
+    expect(extractUrlText(swr.expr, swr.sf).url).toBe('/api/workspaces/:slug');
+
+    const ternary = parseExpr('`/permissions/me/${collection}${pk ? `/${encodeURIComponent(pk)}` : ""}`');
+    expect(extractUrlText(ternary.expr, ternary.sf).url).toBe('/permissions/me/:collection/:param');
+
+    const encoded = parseExpr('`/api/passages/${encodeURIComponent(passageId)}/attempts`');
+    expect(extractUrlText(encoded.expr, encoded.sf).url).toBe('/api/passages/:passageId/attempts');
+
+    expect(() => resolveTarget({} as any, '/tmp', '/tmp', {})).toThrow(/symbol_id/);
+  });
 });

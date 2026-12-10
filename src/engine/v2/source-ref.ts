@@ -37,7 +37,7 @@ export function formatSourceRef(
 
 export function parseSourceRef(rawRef: string): ParsedSourceRef {
   const match = /^ref:([a-f0-9]{8}):(\d+)-(\d+)@(.+)$/i.exec(rawRef.trim());
-  if (!match) {
+  if (!match?.[1] || !match[2] || !match[3] || !match[4]) {
     throw new ValidationError(`Invalid sourceRef format: "${rawRef}"`);
   }
   const startOffset = Number.parseInt(match[2], 10);

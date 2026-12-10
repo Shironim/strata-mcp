@@ -23,12 +23,13 @@ export function extractNuxtPageMeta(content: string): NuxtPageMetaContract | und
   const result: NuxtPageMetaContract = { customMetaKeys: [] };
   const unresolved: NonNullable<NuxtPageMetaContract['unresolvedFields']> = [];
   const unknown = (field: string, node: ts.Node, reason: string) => unresolved.push({ field, expression: node.getText(sf), reason });
-  if (calls.length !== 1) {
+  const singleCall = calls.length === 1 ? calls[0] : undefined;
+  if (!singleCall) {
     unknown('*', sf, 'Multiple definePageMeta calls cannot establish a single metadata object.');
   } else {
-    const argument = calls[0].arguments[0];
+    const argument = singleCall.arguments[0];
     const object = argument && unwrapExpression(argument);
-    if (!object || !ts.isObjectLiteralExpression(object)) unknown('*', calls[0], 'Metadata argument is not a local object literal.');
+    if (!object || !ts.isObjectLiteralExpression(object)) unknown('*', singleCall, 'Metadata argument is not a local object literal.');
     else for (const prop of object.properties) {
       if (ts.isSpreadAssignment(prop)) {
         // A later spread can override any field already observed.
@@ -170,7 +171,7 @@ export async function scanNuxtNitroRoutes(projectRoot: string): Promise<RouteInf
       let handlers: string[] = [];
 
       let cleanRel = rel;
-      if (methodSuffixMatch) {
+      if (methodSuffixMatch?.[1]) {
         handlers = [methodSuffixMatch[1].toUpperCase()];
         cleanRel = rel.slice(0, methodSuffixMatch.index);
       } else {
@@ -189,10 +190,13 @@ export async function scanNuxtNitroRoutes(projectRoot: string): Promise<RouteInf
           const content = await readSourceFile(file);
           const assertMatch = content.match(/assertMethod\s*\(\s*event\s*,\s*(?:'([^']+)'|"([^"]+)"|\[([\s\S]*?)\])\)/);
           if (assertMatch) {
-            if (assertMatch[1] || assertMatch[2]) {
-              handlers = [(assertMatch[1] || assertMatch[2]).toUpperCase()];
+            const singleMethod = assertMatch[1] || assertMatch[2];
+            if (singleMethod) {
+              handlers = [singleMethod.toUpperCase()];
             } else if (assertMatch[3]) {
-              handlers = Array.from(assertMatch[3].matchAll(/['"]([^'"]+)['"]/g)).map(m => m[1].toUpperCase());
+              handlers = Array.from(assertMatch[3].matchAll(/['"]([^'"]+)['"]/g))
+                .map(m => m[1]?.toUpperCase())
+                .filter((m): m is string => Boolean(m));
             }
           }
         } catch {

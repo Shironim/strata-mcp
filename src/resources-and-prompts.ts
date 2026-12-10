@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { getLastKnownProjectRoot, isBroadOrHomeDirectory } from './engine/path-resolver';
 import { openSyncedWorkspaceDb } from './engine/v2/service-context';
 import {
@@ -331,7 +332,7 @@ export async function readStrataResource(
   }
 
   const compMatch = /^strata:\/\/component\/(.+)$/.exec(baseUri);
-  if (compMatch) {
+  if (compMatch?.[1] !== undefined) {
     const compName = decodeURIComponent(compMatch[1]);
     const hits = await searchCode({
       workspaceRoot,
@@ -378,7 +379,7 @@ export async function getStrataPrompt(
   );
   const playbook = findWorkflowPlaybook(name);
   if (!playbook) {
-    throw new Error(`Unknown prompt: '${name}'`);
+    throw new McpError(ErrorCode.InvalidParams, `Unknown prompt: '${name}'`);
   }
 
   const targetArg =

@@ -89,7 +89,7 @@ export function resolveProjectOwnership(filePath: string, scopeRoot?: string): P
       if (candidates.length > 1 || (!configured.length && candidates.length && genericConfigs.some(name => found.includes(name)))) {
         result.status = 'conflict';
         result.diagnostics.push({ code: 'PROJECT_FRAMEWORK_CONFLICT', reason: `${dir}: competing application evidence (${candidates.join(', ')}${genericConfigs.some(name => found.includes(name)) ? ', Vite config' : ''}); no application convention is selected.` });
-      } else if (candidates.length === 1) result.applicationFramework = candidates[0];
+      } else if (candidates.length === 1 && candidates[0] !== undefined) result.applicationFramework = candidates[0];
       if (result.applicationFramework === 'next') {
       result.appRoot = resolveNextAppRoot(dir);
       }

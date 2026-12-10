@@ -184,13 +184,13 @@ export function parseSvelte(content: string, filename = 'component.svelte', capt
     const scriptRegex = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
     let match: RegExpExecArray | null;
     while ((match = scriptRegex.exec(content)) !== null) {
-      const rawAttrs = match[1];
-      const body = match[2];
+      const rawAttrs = match[1] ?? '';
+      const body = match[2] ?? '';
       const fullStart = match.index;
       const fullEnd = fullStart + match[0].length;
       const isModule = /\b(?:context=["']module["']|module\b)/i.test(rawAttrs);
       const langMatch = rawAttrs.match(/\blang=['"]([^'"]+)['"]/i);
-      const lang = langMatch ? langMatch[1] : 'js';
+      const lang = langMatch?.[1] ?? 'js';
 
       const bodyStart = fullStart + match[0].indexOf(body);
       const bodyEnd = bodyStart + body.length;
@@ -216,12 +216,12 @@ export function parseSvelte(content: string, filename = 'component.svelte', capt
     // Fallback regex for style
     const styleRegex = /<style\b([^>]*)>([\s\S]*?)<\/style>/gi;
     while ((match = styleRegex.exec(content)) !== null) {
-      const rawAttrs = match[1];
-      const body = match[2];
+      const rawAttrs = match[1] ?? '';
+      const body = match[2] ?? '';
       const fullStart = match.index;
       const fullEnd = fullStart + match[0].length;
       const langMatch = rawAttrs.match(/\blang=['"]([^'"]+)['"]/i);
-      const lang = langMatch ? langMatch[1] : 'css';
+      const lang = langMatch?.[1] ?? 'css';
 
       styles.push({
         type: 'style',

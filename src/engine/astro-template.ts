@@ -61,7 +61,8 @@ export function astroOpeningTags(template: string, onExpression?: (start: number
     }
     if (c !== '<') { i++; continue; }
     const name = /^<([A-Za-z][\w.:-]*)(?=[\s/>])/.exec(template.slice(i));
-    if (!name) { i++; continue; }
+    const tagName = name?.[1];
+    if (!name || !tagName) { i++; continue; }
     const start = i;
     const attrsStart = i + name[0].length;
     let end = attrsStart;
@@ -71,10 +72,10 @@ export function astroOpeningTags(template: string, onExpression?: (start: number
       else end++;
     }
     if (end >= template.length) break;
-    tags.push({ name: name[1], attributes: template.slice(attrsStart, end).replace(/\/\s*$/, ''), start, end: end + 1 });
+    tags.push({ name: tagName, attributes: template.slice(attrsStart, end).replace(/\/\s*$/, ''), start, end: end + 1 });
     i = end + 1;
-    if (['script', 'style', 'textarea', 'title'].includes(name[1].toLowerCase())) {
-      const closing = new RegExp(`</${name[1]}\\s*>`, 'ig'); closing.lastIndex = i;
+    if (['script', 'style', 'textarea', 'title'].includes(tagName.toLowerCase())) {
+      const closing = new RegExp(`</${tagName}\\s*>`, 'ig'); closing.lastIndex = i;
       const match = closing.exec(template); i = match ? closing.lastIndex : template.length;
     }
   }

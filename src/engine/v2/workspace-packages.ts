@@ -61,7 +61,7 @@ function parsePnpmWorkspacePatterns(rootDir: string): string[] {
       if (inPackages) {
         if (/^[a-zA-Z0-9_-]+\s*:/.test(trimmed)) break;
         const m = /^-\s*['"]?([^'"]+)['"]?$/.exec(trimmed);
-        if (m && !m[1].startsWith('!')) {
+        if (m?.[1] && !m[1].startsWith('!')) {
           patterns.push(m[1].replace(/\/+$/, ''));
         }
       }

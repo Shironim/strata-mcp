@@ -396,117 +396,7 @@ export async function runStrataDaemonProxy(options: {
         shutdown(0);
         return;
       }
-      if (reconnecting) return;
-      reconnecting = true;
-      process.stdin.pause();
-      void (async () => {
-        try {
-          appendStrataDaemonLog(paths, 'proxy_auto_respawn', {
-            sessionId,
-            inFlightCount: inFlight.size,
-          });
-          const nextConn = await acquireConnectedDaemon(paths, hello);
-          if (stopping || stdinEnded) {
-            if (!nextConn.socket.destroyed) nextConn.socket.destroy();
-            shutdown(0);
-            return;
-          }
-          activeSocket = nextConn.socket;
-          attachSocketHandlers(activeSocket, nextConn.leftover);
-
-          if (cachedInitLine) {
-            let cachedInitId: string | number | undefined;
-            try {
-              const initObj = JSON.parse(cachedInitLine) as { id?: unknown };
-              if (typeof initObj.id === 'string' || typeof initObj.id === 'number') {
-                cachedInitId = initObj.id;
-              }
-            } catch {
-              cachedInitId = undefined;
-            }
-            if (cachedInitId !== undefined && (inFlight.has(cachedInitId) || pendingClientInitId === cachedInitId)) {
-              pendingClientInitId = cachedInitId;
-              inFlight.delete(cachedInitId);
-              replayInitId = undefined;
-            } else {
-              replayInitId = cachedInitId;
-            }
-            activeSocket.write(`${cachedInitLine}\n`);
-            if (cachedInitializedLine) {
-              activeSocket.write(`${cachedInitializedLine}\n`);
-            }
-          }
-
-          for (const [reqId, entry] of [...inFlight.entries()]) {
-            if (entry.idempotent && !entry.retried) {
-              entry.retried = true;
-              activeSocket.write(`${entry.rawLine}\n`);
-            } else {
-              inFlight.delete(reqId);
-              process.stdout.write(
-                `${JSON.stringify({
-                  jsonrpc: '2.0',
-                  id: reqId,
-                  error: { code: -32000, message: 'Strata daemon restarted mid-request; retry non-idempotent call.' },
-                })}\n`
-              );
-            }
-          }
-
-          while (pendingWhileReconnecting.length > 0 && !stopping) {
-            if (activeSocket.destroyed) break;
-            const queuedLine = pendingWhileReconnecting.shift()!;
-            forwardStdinLine(queuedLine);
-          }
-
-          reconnecting = false;
-          if (!stopping && !stdinEnded) {
-            process.stdin.resume();
-          }
-          if (activeSocket.destroyed && !stopping && !stdinEnded) {
-            onDisconnect();
-          }
-        } catch {
-          if (pendingClientInitId !== undefined && !inFlight.has(pendingClientInitId)) {
-            process.stdout.write(
-              `${JSON.stringify({
-                jsonrpc: '2.0',
-                id: pendingClientInitId,
-                error: { code: -32000, message: 'Strata daemon connection lost and respawn failed.' },
-              })}\n`
-            );
-            pendingClientInitId = undefined;
-          }
-          for (const reqId of inFlight.keys()) {
-            process.stdout.write(
-              `${JSON.stringify({
-                jsonrpc: '2.0',
-                id: reqId,
-                error: { code: -32000, message: 'Strata daemon connection lost and respawn failed.' },
-              })}\n`
-            );
-          }
-          while (pendingWhileReconnecting.length > 0) {
-            const queuedLine = pendingWhileReconnecting.shift()!;
-            try {
-              const parsed = JSON.parse(queuedLine) as Record<string, unknown>;
-              if (parsed.id !== undefined && parsed.id !== null && typeof parsed.method === 'string') {
-                process.stdout.write(
-                  `${JSON.stringify({
-                    jsonrpc: '2.0',
-                    id: parsed.id,
-                    error: { code: -32000, message: 'Strata daemon connection lost and respawn failed.' },
-                  })}\n`
-                );
-              }
-            } catch {
-              // ignore unparseable queued line
-            }
-          }
-          reconnecting = false;
-          shutdown(1);
-        }
-      })();
+      triggerReconnect();
     };
 
     sock.once('close', onDisconnect);
@@ -515,6 +405,124 @@ export async function runStrataDaemonProxy(options: {
     if (socketBuffer.length > 0) {
       queueMicrotask(drainSocket);
     }
+  };
+
+  const triggerReconnect = () => {
+    if (stopping || stdinEnded) {
+      shutdown(0);
+      return;
+    }
+    if (reconnecting) return;
+    reconnecting = true;
+    process.stdin.pause();
+    void (async () => {
+      try {
+        appendStrataDaemonLog(paths, 'proxy_auto_respawn', {
+          sessionId,
+          inFlightCount: inFlight.size,
+        });
+        const nextConn = await acquireConnectedDaemon(paths, hello);
+        if (stopping || stdinEnded) {
+          if (!nextConn.socket.destroyed) nextConn.socket.destroy();
+          shutdown(0);
+          return;
+        }
+        activeSocket = nextConn.socket;
+        attachSocketHandlers(activeSocket, nextConn.leftover);
+
+        if (cachedInitLine) {
+          let cachedInitId: string | number | undefined;
+          try {
+            const initObj = JSON.parse(cachedInitLine) as { id?: unknown };
+            if (typeof initObj.id === 'string' || typeof initObj.id === 'number') {
+              cachedInitId = initObj.id;
+            }
+          } catch {
+            cachedInitId = undefined;
+          }
+          if (cachedInitId !== undefined && (inFlight.has(cachedInitId) || pendingClientInitId === cachedInitId)) {
+            pendingClientInitId = cachedInitId;
+            inFlight.delete(cachedInitId);
+            replayInitId = undefined;
+          } else {
+            replayInitId = cachedInitId;
+          }
+          activeSocket.write(`${cachedInitLine}\n`);
+          if (cachedInitializedLine) {
+            activeSocket.write(`${cachedInitializedLine}\n`);
+          }
+        }
+
+        for (const [reqId, entry] of [...inFlight.entries()]) {
+          if (entry.idempotent && !entry.retried) {
+            entry.retried = true;
+            activeSocket.write(`${entry.rawLine}\n`);
+          } else {
+            inFlight.delete(reqId);
+            process.stdout.write(
+              `${JSON.stringify({
+                jsonrpc: '2.0',
+                id: reqId,
+                error: { code: -32000, message: 'Strata daemon restarted mid-request; retry non-idempotent call.' },
+              })}\n`
+            );
+          }
+        }
+
+        while (pendingWhileReconnecting.length > 0 && !stopping) {
+          if (activeSocket.destroyed) break;
+          const queuedLine = pendingWhileReconnecting.shift()!;
+          forwardStdinLine(queuedLine);
+        }
+
+        reconnecting = false;
+        if (!stopping && !stdinEnded) {
+          process.stdin.resume();
+        }
+        if (activeSocket.destroyed && !stopping && !stdinEnded) {
+          triggerReconnect();
+        }
+      } catch {
+        if (pendingClientInitId !== undefined && !inFlight.has(pendingClientInitId)) {
+          process.stdout.write(
+            `${JSON.stringify({
+              jsonrpc: '2.0',
+              id: pendingClientInitId,
+              error: { code: -32000, message: 'Strata daemon connection lost and respawn failed.' },
+            })}\n`
+          );
+          pendingClientInitId = undefined;
+        }
+        for (const reqId of inFlight.keys()) {
+          process.stdout.write(
+            `${JSON.stringify({
+              jsonrpc: '2.0',
+              id: reqId,
+              error: { code: -32000, message: 'Strata daemon connection lost and respawn failed.' },
+            })}\n`
+          );
+        }
+        while (pendingWhileReconnecting.length > 0) {
+          const queuedLine = pendingWhileReconnecting.shift()!;
+          try {
+            const parsed = JSON.parse(queuedLine) as Record<string, unknown>;
+            if (parsed.id !== undefined && parsed.id !== null && typeof parsed.method === 'string') {
+              process.stdout.write(
+                `${JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: parsed.id,
+                  error: { code: -32000, message: 'Strata daemon connection lost and respawn failed.' },
+                })}\n`
+              );
+            }
+          } catch {
+            // ignore unparseable queued line
+          }
+        }
+        reconnecting = false;
+        shutdown(1);
+      }
+    })();
   };
 
   attachSocketHandlers(activeSocket, conn.leftover);

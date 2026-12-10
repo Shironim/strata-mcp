@@ -93,6 +93,8 @@ export async function readSlice(
       dbFilename: request.dbFilename,
       skipSync: request.skipSync,
       expectedRevision: request.expectedRevision,
+      semanticPool: request.semanticPool,
+      syncCoordinator: request.syncCoordinator,
     });
     resolvedWorkspaceRevision = synced.workspaceRevision;
     revisionChecked = true;
@@ -124,6 +126,8 @@ export async function readSlice(
         dbFilename: request.dbFilename,
         skipSync: request.skipSync,
         expectedRevision: request.expectedRevision,
+        semanticPool: request.semanticPool,
+        syncCoordinator: request.syncCoordinator,
       });
       resolvedWorkspaceRevision = synced.workspaceRevision;
       revisionChecked = true;
@@ -164,7 +168,7 @@ export async function readSlice(
       explicitLines = [1, maxLines];
     }
   } else {
-    throw new ValidationError('Provide one of: sourceRef, symbolId, or path.');
+    throw new ValidationError('Provide one of: source_ref, symbol_id, or path.');
   }
 
   assertReadableRegularFile(targetFile);
@@ -185,6 +189,8 @@ export async function readSlice(
       dbFilename: request.dbFilename,
       skipSync: request.skipSync,
       expectedRevision: request.expectedRevision,
+      semanticPool: request.semanticPool,
+      syncCoordinator: request.syncCoordinator,
     });
     resolvedWorkspaceRevision = synced.workspaceRevision;
   }
@@ -338,7 +344,7 @@ function locateSfcBlock(
 function computeLineStartOffset(lines: readonly string[], line1Based: number): number {
   let offset = 0;
   for (let i = 0; i < line1Based - 1 && i < lines.length; i++) {
-    offset += lines[i].length + 1;
+    offset += (lines[i]?.length ?? 0) + 1;
   }
   return offset;
 }
@@ -346,7 +352,7 @@ function computeLineStartOffset(lines: readonly string[], line1Based: number): n
 function computeLineEndOffset(lines: readonly string[], line1Based: number): number {
   let offset = 0;
   for (let i = 0; i < line1Based && i < lines.length; i++) {
-    offset += lines[i].length + (i < line1Based - 1 ? 1 : 0);
+    offset += (lines[i]?.length ?? 0) + (i < line1Based - 1 ? 1 : 0);
   }
   return offset;
 }

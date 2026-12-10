@@ -67,6 +67,9 @@ export function getSourceLineRange(
   const starts = lineStarts(content);
   const startOffset = starts[startLine - 1];
   let endOffset = starts[effectiveEndLine - 1];
+  if (startOffset === undefined || endOffset === undefined) {
+    throw new Error(`INVALID_SOURCE_RANGE: expected lines 1-${snapshot.lineCount}, received ${startLine}-${endLine}`);
+  }
   while (endOffset < content.length && content[endOffset] !== '\r' && content[endOffset] !== '\n') endOffset++;
   return {
     lineRange: { startLine, endLine: effectiveEndLine },

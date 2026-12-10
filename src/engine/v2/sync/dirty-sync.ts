@@ -269,8 +269,9 @@ export async function executeDirtySyncV3(
     }).immediate();
   }
 
+  const semanticPool = options.semanticPool ?? defaultSemanticPool;
   for (const filePath of invalidatedFilePaths) {
-    defaultSemanticPool.invalidateFile(filePath);
+    semanticPool.invalidateFile(filePath);
   }
 
   const totals = db

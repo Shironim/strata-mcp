@@ -26,7 +26,7 @@ export function extractHttpMethodFromCall(
   }
   const snippet = rawContent.slice(startOffset, endOffset);
   const literalMatch = /\bmethod\s*:\s*['"`](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)['"`]/i.exec(snippet);
-  if (literalMatch) return literalMatch[1].toUpperCase();
+  if (literalMatch?.[1]) return literalMatch[1].toUpperCase();
   if (/\bmethod\s*:/i.test(snippet)) return 'DYNAMIC';
   return 'GET';
 }

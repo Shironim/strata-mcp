@@ -72,7 +72,7 @@ export function encodeOffsetCursor(offset: number, workspaceRevision?: string): 
 export function decodeCursorMetadata(cursor?: string): { offset: number; revision?: string } {
   if (!cursor) return { offset: 0 };
   const match = /^o_(\d+)(?:@(.+))?$/.exec(cursor.trim());
-  if (!match) return { offset: 0 };
+  if (!match?.[1]) return { offset: 0 };
   const parsed = Number.parseInt(match[1], 10);
   const offset = Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
   const revision = match[2]?.trim() || undefined;

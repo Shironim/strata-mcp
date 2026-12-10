@@ -48,9 +48,11 @@ function sanitizeStackFrames(stack: string | undefined, workspaceRoot: string): 
     .map(line => {
       const normalized = line.replace(/\(([^)]+)\)/g, (_m, loc: string) => {
         const match = loc.match(/^(.*):(\d+:\d+)$/);
-        if (!match) return `(${basename(loc)})`;
-        const rel = isAbsolute(match[1]) ? sanitizePathValue(match[1], workspaceRoot) : match[1];
-        return `(${rel}:${match[2]})`;
+        const filePart = match?.[1];
+        const lineColPart = match?.[2];
+        if (!filePart || !lineColPart) return `(${basename(loc)})`;
+        const rel = isAbsolute(filePart) ? sanitizePathValue(filePart, workspaceRoot) : filePart;
+        return `(${rel}:${lineColPart})`;
       });
       return normalized.slice(0, 160);
     });
@@ -84,6 +86,7 @@ export interface StrataToolCallEvent {
   bloat_alert?: boolean;
   output_digest?: { summary?: string; sample_preview?: string };
   status: 'success' | 'error';
+  domain?: Record<string, unknown>;
   error?: {
     code?: string;
     message: string;
@@ -517,7 +520,7 @@ export class StrataTelemetry {
       if (arr.length === 0) return 0;
       const sorted = [...arr].sort((a, b) => a - b);
       const index = Math.ceil((p / 100) * sorted.length) - 1;
-      return sorted[Math.max(0, Math.min(index, sorted.length - 1))];
+      return sorted[Math.max(0, Math.min(index, sorted.length - 1))] ?? 0;
     };
 
     const avgDurationMs =
@@ -596,6 +599,7 @@ export function formatSummaryAsText(summary: ObservabilitySummary): string {
   const sortedTools = Object.keys(summary.toolBreakdown).sort();
   for (const tool of sortedTools) {
     const st = summary.toolBreakdown[tool];
+    if (!st) continue;
     lines.push(
       `| \`${tool}\` | ${st.calls} | ${st.errors} | ${st.p50DurationMs}ms / ${st.p95DurationMs}ms | ${st.totalItemsFound} | ${(st.totalBytesOut / 1024).toFixed(1)} |`
     );
@@ -607,6 +611,7 @@ export function formatSummaryAsText(summary: ObservabilitySummary): string {
     lines.push(`### Per-Action Breakdown:`);
     for (const actionKey of sortedActions) {
       const a = summary.actionBreakdown[actionKey];
+      if (!a) continue;
       lines.push(`- \`${actionKey}\`: ${a.calls} calls (${a.errors} errors, ${a.emptyResults} empty)`);
     }
   }

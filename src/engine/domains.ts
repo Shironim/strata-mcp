@@ -523,7 +523,8 @@ export function classifyFileDomain(filePath: string, rootDir: string): Classifie
   let packageScope: string | undefined;
 
   // 3. Monorepo workspace extraction: apps/* or packages/* or libs/*
-  if (['apps', 'packages', 'libs'].includes(domainSegments[0]?.toLowerCase()) && domainSegments.length >= 2) {
+  const workspaceRootSeg = domainSegments[0];
+  if (workspaceRootSeg !== undefined && ['apps', 'packages', 'libs'].includes(workspaceRootSeg.toLowerCase()) && domainSegments.length >= 2) {
     packageScope = domainSegments[1];
     domainSegments = domainSegments.slice(2);
   }
@@ -539,33 +540,35 @@ export function classifyFileDomain(filePath: string, rootDir: string): Classifie
   let subdomain: string | undefined;
   let layer: DomainLayer = 'unknown';
 
-  if (domainSegments.length === 0) {
+  const firstSeg = domainSegments[0];
+  if (firstSeg === undefined) {
     // Root level source file (e.g. src/App.vue or src/main.ts or app/root.tsx)
     layer = inferLayerFromFile(fileName);
     domain = 'root';
   } else if (
-    ['domains', 'features', 'modules', 'entities', 'widgets'].includes(domainSegments[0].toLowerCase()) &&
+    ['domains', 'features', 'modules', 'entities', 'widgets'].includes(firstSeg.toLowerCase()) &&
     domainSegments.length >= 2
   ) {
     // DDD / FSD Bounded context (e.g. src/domains/billing/components/InvoiceTable.vue)
     domain = domainSegments[1];
-    if (domainSegments.length >= 3) {
-      layer = inferLayerFromName(domainSegments[2]);
+    const thirdSeg = domainSegments[2];
+    if (thirdSeg !== undefined) {
+      layer = inferLayerFromName(thirdSeg);
       if (domainSegments.length >= 4) {
         subdomain = domainSegments[3];
       }
     } else {
-      layer = inferLayerFromName(domainSegments[0]);
+      layer = inferLayerFromName(firstSeg);
     }
-  } else if (domainSegments[0].toLowerCase() === 'shared' && domainSegments.length >= 2) {
+  } else if (firstSeg.toLowerCase() === 'shared' && domainSegments[1] !== undefined) {
     // FSD Shared segment (e.g. src/shared/ui/Button.tsx or src/shared/api/client.ts)
     domain = 'shared';
     subdomain = domainSegments[1];
     layer = inferLayerFromName(domainSegments[1]);
   } else {
     // Standard layer domain (e.g. src/components/ui/Button.tsx or app/(dashboard)/page.tsx)
-    domain = domainSegments[0];
-    layer = inferLayerFromName(domainSegments[0]);
+    domain = firstSeg;
+    layer = inferLayerFromName(firstSeg);
     if (domainSegments.length >= 2) {
       subdomain = domainSegments[1];
     }

@@ -152,8 +152,8 @@ function extractInertiaPageLayouts(content: string, pageFile: string, baseDir: s
   const importRegex = /import\s+([^'"]+?)\s+from\s+['"]([^'"]+)['"]/g;
   let match: RegExpExecArray | null;
   while ((match = importRegex.exec(content)) !== null) {
-    const clause = match[1].trim();
-    const spec = match[2].trim();
+    const clause = (match[1] ?? '').trim();
+    const spec = (match[2] ?? '').trim();
     const braceIdx = clause.indexOf('{');
     if (braceIdx === -1) {
       const defaultIdent = clause.replace(/^type\s+/, '').trim();
@@ -219,7 +219,7 @@ function extractInertiaPageLayouts(content: string, pageFile: string, baseDir: s
   // Fallback heuristic: imported layout specifiers (e.g. import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue')
   if (rawSpecs.length === 0) {
     const layoutImportMatch = content.match(/import\s+([A-Za-z0-9_$]+)\s+from\s+['"]([^'"]*Layout[^'"]*)['"]/);
-    if (layoutImportMatch) {
+    if (layoutImportMatch?.[2]) {
       rawSpecs.push(layoutImportMatch[2]);
     }
   }
@@ -260,6 +260,7 @@ export async function scanInertiaPages(baseDir: string): Promise<RouteInfo[]> {
     const mappedSegments: string[] = [];
     for (let i = 0; i < segments.length; i++) {
       const seg = segments[i];
+      if (seg === undefined) continue;
       const isLast = i === segments.length - 1;
 
       if (seg === 'Index') {

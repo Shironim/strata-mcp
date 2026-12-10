@@ -44,6 +44,7 @@ export function parseArgs(args: string[]) {
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
+    if (arg === undefined) continue;
 
     if (endOfFlags) {
       positional.push(arg);

@@ -13,7 +13,7 @@ import {
   type FastSyncStats,
 } from './fast-sync';
 import { defaultWarmDbPool } from './schema-v3';
-import { defaultSemanticPool } from './semantic';
+import { defaultSemanticPool, type SemanticProjectPool } from './semantic';
 
 const MAX_DIRTY_QUEUE_SIZE = 100;
 
@@ -77,6 +77,11 @@ export class WorkspaceSyncCoordinator {
   private readonly inFlight = new Map<string, InFlightSync>();
   private readonly pendingForce = new Map<string, Promise<FastSyncStats>>();
   private readonly watched = new Map<string, WatchedWorkspaceState>();
+  private readonly semanticPool: SemanticProjectPool;
+
+  constructor(semanticPool: SemanticProjectPool = defaultSemanticPool) {
+    this.semanticPool = semanticPool;
+  }
 
   private dbFlightKey(absRoot: string, options: FastSyncOptions): string {
     return `${absRoot}\0${options.dbFilename ?? 'graph.db'}`;
@@ -117,7 +122,7 @@ export class WorkspaceSyncCoordinator {
           if (base === '.gitignore' || base === '.strataignore') {
             state.ignoreMatcher = loadWorkspaceIgnoreMatcher(absRoot);
           } else {
-            defaultSemanticPool.invalidateWorkspace(absRoot);
+            this.semanticPool.invalidateWorkspace(absRoot);
           }
           state.needsFullSync = true;
           state.dirtyFiles.clear();
@@ -181,7 +186,7 @@ export class WorkspaceSyncCoordinator {
     const base = basename(filePath);
     if (isWorkspaceConfigTrigger(base)) {
       if (base !== '.gitignore' && base !== '.strataignore') {
-        defaultSemanticPool.invalidateWorkspace(absRoot);
+        this.semanticPool.invalidateWorkspace(absRoot);
       }
       state.needsFullSync = true;
       state.dirtyFiles.clear();
@@ -298,15 +303,20 @@ export class WorkspaceSyncCoordinator {
     options: FastSyncOptions
   ): Promise<FastSyncStats> {
     const state = this.watched.get(absRoot);
+    const isDefaultDbFilename = options.dbFilename === undefined || options.dbFilename === 'graph.db';
+    const syncOptions: FastSyncOptions =
+      options.semanticPool === undefined
+        ? { ...options, semanticPool: this.semanticPool }
+        : options;
 
     // Fast paths only apply when watcher is actively tracking the full workspace
     if (
       state &&
       state.watcherActive &&
       state.initialSyncDone &&
-      !options.force &&
-      !options.packageKey &&
-      !options.dbFilename
+      !syncOptions.force &&
+      !syncOptions.packageKey &&
+      isDefaultDbFilename
     ) {
       if (!state.needsFullSync && state.dirtyFiles.size === 0) {
         const db = options.db ?? defaultWarmDbPool.get(absRoot, options);
@@ -348,7 +358,7 @@ export class WorkspaceSyncCoordinator {
           state.fileCache = { fileIdByPath, knownFiles };
         }
         try {
-          return await syncDirtyFilesV3(absRoot, batch, options, state.fileCache);
+          return await syncDirtyFilesV3(absRoot, batch, syncOptions, state.fileCache);
         } catch (err) {
           state.needsFullSync = true;
           state.fileCache = undefined;
@@ -358,20 +368,20 @@ export class WorkspaceSyncCoordinator {
     }
 
     // Full or standard incremental sync
-    if (state && !options.packageKey && !options.dbFilename) {
+    if (state && !syncOptions.packageKey && isDefaultDbFilename) {
       state.needsFullSync = false;
       state.dirtyFiles.clear();
       state.fileCache = undefined;
     }
 
     try {
-      const stats = await syncWorkspaceV3(absRoot, options);
-      if (state && !options.packageKey && !options.dbFilename) {
+      const stats = await syncWorkspaceV3(absRoot, syncOptions);
+      if (state && !syncOptions.packageKey && isDefaultDbFilename) {
         state.initialSyncDone = true;
       }
       return stats;
     } catch (err) {
-      if (state && !options.packageKey && !options.dbFilename) {
+      if (state && !syncOptions.packageKey && isDefaultDbFilename) {
         state.needsFullSync = true;
         state.fileCache = undefined;
       }

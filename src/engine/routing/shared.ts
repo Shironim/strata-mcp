@@ -12,26 +12,26 @@ export function extractRouteParams(routePath: string): RouteParam[] {
 
   for (const seg of segments) {
     const optCatchAll = seg.match(/^\[\[\.\.\.([A-Za-z0-9_$]+)\]\]$/);
-    if (optCatchAll) {
+    if (optCatchAll?.[1] !== undefined) {
       params.push({ name: optCatchAll[1], type: 'optional-catch-all' });
       continue;
     }
 
     const catchAll = seg.match(/^\[\.\.\.([A-Za-z0-9_$]+)\]$/);
-    if (catchAll) {
+    if (catchAll?.[1] !== undefined) {
       params.push({ name: catchAll[1], type: 'catch-all' });
       continue;
     }
 
     const dynamic = seg.match(/^\[([A-Za-z0-9_$]+)\]$/);
-    if (dynamic) {
+    if (dynamic?.[1] !== undefined) {
       params.push({ name: dynamic[1], type: 'dynamic' });
       continue;
     }
 
     // 4. Vue router colon parameters (:param, :pathMatch(.*)*, etc.)
     const colonParam = seg.match(/^:([A-Za-z0-9_$]+)(\(.*?\))?(\*|\+)?$/);
-    if (colonParam) {
+    if (colonParam?.[1] !== undefined) {
       const isCatchAll = colonParam[3] === '*' || colonParam[3] === '+';
       params.push({ name: colonParam[1], type: isCatchAll ? 'catch-all' : 'dynamic' });
       continue;

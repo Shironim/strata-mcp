@@ -68,7 +68,7 @@ export async function scanVueRouterFromConfig(
       if (found) return;
       if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword && n.arguments.length > 0) {
         const arg = n.arguments[0];
-        if (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) {
+        if (arg && (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg))) {
           found = arg.text;
           return;
         }
@@ -190,8 +190,8 @@ export async function scanVueRouterPages(baseDir: string, projectRoot?: string):
     if (isPrivateOrPartial) continue;
 
     const mappedSegments: string[] = [];
-    for (let i = 0; i < segments.length; i++) {
-      let seg = segments[i];
+    for (const rawSeg of segments) {
+      let seg = rawSeg;
       if (seg.endsWith('View') && seg.length > 4) {
         seg = seg.slice(0, -4);
       }

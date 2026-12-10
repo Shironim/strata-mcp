@@ -183,6 +183,7 @@ export type RouteFramework =
   | 'astro'
   | 'inertia'
   | 'vue-router'
+  | 'react-router'
   | 'sveltekit'
   | 'unknown';
 

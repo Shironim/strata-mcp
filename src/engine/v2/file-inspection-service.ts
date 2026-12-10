@@ -214,6 +214,8 @@ export async function inspectFile(
       requestedRoot: request.requestedRoot,
       skipSync: request.skipSync,
       expectedRevision: request.expectedRevision,
+      semanticPool: request.semanticPool,
+      syncCoordinator: request.syncCoordinator,
     }
   );
   const targetFile = resolveIndexedPathWithinWorkspace(db, absRoot, requestedRoot, request.path);

@@ -697,16 +697,17 @@ export async function syncWorkspaceV3(
     }
   }).immediate();
 
+  const semanticPool = options.semanticPool ?? defaultSemanticPool;
   if (
     prevPkgFingerprint !== pkgFingerprint ||
     deletedPkgCount > 0 ||
     engineChanged ||
     changedFilePaths.size > 100
   ) {
-    defaultSemanticPool.invalidateWorkspace(absRoot);
+    semanticPool.invalidateWorkspace(absRoot);
   } else if (changedFilePaths.size > 0) {
     for (const filePath of changedFilePaths) {
-      defaultSemanticPool.invalidateFile(filePath);
+      semanticPool.invalidateFile(filePath);
     }
   }
 

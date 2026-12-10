@@ -20,23 +20,23 @@ export function parseAstroAttributes(attrString: string, expressionAttributes?: 
   let i = 0;
 
   while (i < len) {
-    while (i < len && /\s/.test(attrString[i])) i++;
+    while (i < len && /\s/.test(attrString.charAt(i))) i++;
     if (i >= len) break;
     if (attrString[i] === '{') { i = astroExpressionEnd(attrString, i); continue; }
 
     const keyStart = i;
-    while (i < len && /[a-zA-Z0-9_:@.-]/.test(attrString[i])) i++;
+    while (i < len && /[a-zA-Z0-9_:@.-]/.test(attrString.charAt(i))) i++;
     const key = attrString.slice(keyStart, i);
     if (!key) {
       i++;
       continue;
     }
 
-    while (i < len && /\s/.test(attrString[i])) i++;
+    while (i < len && /\s/.test(attrString.charAt(i))) i++;
 
     if (i < len && attrString[i] === '=') {
       i++; // skip '='
-      while (i < len && /\s/.test(attrString[i])) i++;
+      while (i < len && /\s/.test(attrString.charAt(i))) i++;
       if (i >= len) {
         attrs[key] = '';
         break;
@@ -59,7 +59,7 @@ export function parseAstroAttributes(attrString: string, expressionAttributes?: 
         attrs[key] = attrString.slice(valStart, i);
       } else {
         const valStart = i;
-        while (i < len && !/[\s>]/.test(attrString[i])) i++;
+        while (i < len && !/[\s>]/.test(attrString.charAt(i))) i++;
         attrs[key] = attrString.slice(valStart, i);
       }
     } else {
@@ -240,10 +240,10 @@ function extractEmbeddedBlocks(
   const scriptRegex = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
   let match: RegExpExecArray | null;
   while ((match = scriptRegex.exec(templateMasked)) !== null) {
-    const attrString = match[1];
+    const attrString = match[1] ?? '';
     const openTagLength = match[0].indexOf('>') + 1;
     const contentStartOffset = templateStartOffset + match.index + openTagLength;
-    const content = match[2];
+    const content = match[2] ?? '';
     const contentEndOffset = contentStartOffset + content.length;
     const actualContent = rawContent.slice(contentStartOffset, contentEndOffset);
 
@@ -265,10 +265,10 @@ function extractEmbeddedBlocks(
   // Style tags: <style ...>...</style>
   const styleRegex = /<style\b([^>]*)>([\s\S]*?)<\/style>/gi;
   while ((match = styleRegex.exec(templateMasked)) !== null) {
-    const attrString = match[1];
+    const attrString = match[1] ?? '';
     const openTagLength = match[0].indexOf('>') + 1;
     const contentStartOffset = templateStartOffset + match.index + openTagLength;
-    const content = match[2];
+    const content = match[2] ?? '';
     const contentEndOffset = contentStartOffset + content.length;
     const actualContent = rawContent.slice(contentStartOffset, contentEndOffset);
 

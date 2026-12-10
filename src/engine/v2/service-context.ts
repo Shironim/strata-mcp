@@ -46,6 +46,8 @@ export async function openSyncedWorkspaceDb(
   if (!options.skipSync) {
     syncStats = await coordinator.ensureSynced(absRoot, {
       db,
+      ...(options.dbFilename ? { dbFilename: options.dbFilename } : {}),
+      ...(options.semanticPool ? { semanticPool: options.semanticPool } : {}),
       ...(options.syncPackageScoped ? { packageKey: effectivePackageKey } : {}),
       ...(options.forceSync ? { force: true } : {}),
     });

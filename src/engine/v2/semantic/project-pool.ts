@@ -455,6 +455,79 @@ export class SemanticProjectPool {
     };
 
     const extractPropsFromType = (type: ts.Type): SemanticPropInfo[] => {
+      if (type.isUnion()) {
+        const nonNullishMembers = type.types.filter(
+          (t) => (t.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Never)) === 0
+        );
+        const hasNullish = nonNullishMembers.length < type.types.length;
+        if (nonNullishMembers.length >= 2) {
+          const merged = new Map<
+            string,
+            { types: Set<string>; seenCount: number; requiredInAll: boolean }
+          >();
+          for (const member of nonNullishMembers) {
+            const seenInMember = new Set<string>();
+            for (const sym of checker.getPropertiesOfType(member)) {
+              const name = sym.getName();
+              if (seenInMember.has(name)) continue;
+              seenInMember.add(name);
+              const propType = checker.getTypeOfSymbolAtLocation(sym, sf);
+              const isOptional = (sym.flags & ts.SymbolFlags.Optional) !== 0;
+              const typeStr = formatReadableType(propType);
+              let entry = merged.get(name);
+              if (!entry) {
+                entry = { types: new Set<string>(), seenCount: 0, requiredInAll: true };
+                merged.set(name, entry);
+              }
+              entry.types.add(typeStr);
+              entry.seenCount += 1;
+              if (isOptional) entry.requiredInAll = false;
+            }
+          }
+          if (merged.size > 0) {
+            const dedupeTopLevelUnion = (typeStrings: Set<string>): string => {
+              const parts: string[] = [];
+              const seen = new Set<string>();
+              for (const raw of typeStrings) {
+                let depth = 0;
+                let start = 0;
+                const pushPart = (seg: string) => {
+                  const trimmed = seg.trim();
+                  if (trimmed && !seen.has(trimmed)) {
+                    seen.add(trimmed);
+                    parts.push(trimmed);
+                  }
+                };
+                for (let i = 0; i < raw.length; i++) {
+                  const ch = raw[i];
+                  if (ch === '(' || ch === '<' || ch === '{' || ch === '[') depth++;
+                  else if (ch === ')' || ch === '>' || ch === '}' || ch === ']') depth = Math.max(0, depth - 1);
+                  else if (ch === '|' && depth === 0) {
+                    pushPart(raw.slice(start, i));
+                    start = i + 1;
+                  }
+                }
+                pushPart(raw.slice(start));
+              }
+              return parts.join(' | ');
+            };
+
+            const props: SemanticPropInfo[] = [];
+            for (const [name, entry] of merged) {
+              props.push({
+                name,
+                type: dedupeTopLevelUnion(entry.types),
+                required:
+                  !hasNullish &&
+                  entry.seenCount === nonNullishMembers.length &&
+                  entry.requiredInAll,
+              });
+            }
+            return props;
+          }
+        }
+      }
+
       const props: SemanticPropInfo[] = [];
       for (const sym of checker.getPropertiesOfType(type)) {
         const propType = checker.getTypeOfSymbolAtLocation(sym, sf);
@@ -601,8 +674,9 @@ export class SemanticProjectPool {
         if (propsType || runtimeVueProps) return;
         if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
           if (node.expression.text === 'defineProps') {
-            if (node.typeArguments && node.typeArguments.length > 0) {
-              propsType = checker.getTypeFromTypeNode(node.typeArguments[0]);
+            const firstTypeArg = node.typeArguments?.[0];
+            if (firstTypeArg) {
+              propsType = checker.getTypeFromTypeNode(firstTypeArg);
               return;
             }
             if (node.arguments.length > 0) {
@@ -696,8 +770,9 @@ export class SemanticProjectPool {
             propsType = checker.getTypeFromTypeNode(node.type);
             return;
           }
-          if (node.initializer.typeArguments?.length) {
-            propsType = checker.getTypeFromTypeNode(node.initializer.typeArguments[0]);
+          const firstTypeArg = node.initializer.typeArguments?.[0];
+          if (firstTypeArg) {
+            propsType = checker.getTypeFromTypeNode(firstTypeArg);
             return;
           }
         }

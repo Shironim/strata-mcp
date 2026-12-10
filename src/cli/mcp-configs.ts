@@ -222,7 +222,9 @@ export function appendTomlMcpServer(
     if (startIdx !== -1) {
       let endIdx = lines.length;
       for (let i = startIdx + 1; i < lines.length; i++) {
-        const trimmed = lines[i].trim();
+        const line = lines[i];
+        if (line === undefined) continue;
+        const trimmed = line.trim();
         if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
           endIdx = i;
           break;

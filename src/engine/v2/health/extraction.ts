@@ -19,7 +19,11 @@ export function computeExtractionCandidates(
          f.path AS file_path,
          f.rel_path,
          s.name AS component_name,
-         MAX(f.line_count, s.end_line - s.start_line + 1) AS line_count,
+         CASE
+           WHEN s.end_line >= s.start_line AND (s.end_line - s.start_line + 1) > 0
+             THEN (s.end_line - s.start_line + 1)
+           ELSE f.line_count
+         END AS line_count,
          f.template_lines AS template_lines,
          (
            SELECT count(*) FROM symbols s2
@@ -34,7 +38,7 @@ export function computeExtractionCandidates(
        JOIN packages p ON p.id = s.package_id
        WHERE s.kind = 'component'
          AND (? IS NULL OR p.package_key = ?)
-       ORDER BY MAX(f.line_count, s.end_line - s.start_line + 1) DESC, p.package_key ASC, f.rel_path ASC`
+       ORDER BY line_count DESC, p.package_key ASC, f.rel_path ASC`
     )
     .all(packageKey ?? null, packageKey ?? null) as Array<{
     package_key: string;
