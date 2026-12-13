@@ -96,9 +96,46 @@ export function extractAstUsageEdges(ctx: Tier1ExtractionContext): void {
   const contextInstanceVars = new Map<string, ContextBinding>();
   const contextSetters = new Map<string, ContextBinding>();
   const inertiaFormVars = new Set<string>();
+  const vueRouterVars = new Set<string>();
   const hasInertiaImport = [...importTargetByLocal.values()].some((imp) =>
     imp.specifier.includes('@inertiajs/')
   );
+  const isVueOrNuxtRouterPackage =
+    ctx.packageRouter === 'nuxt' || ctx.packageRouter === 'vue-router';
+
+  const ENDPOINT_OPTION_KEYS = new Set([
+    'apiEndpoint',
+    'endpoint',
+    'url',
+    'path',
+    'baseUrl',
+    'apiBase',
+  ]);
+  const extractEndpointOptionsFromCall = (
+    args: ts.NodeArray<ts.Expression>
+  ): Record<string, string> | undefined => {
+    let found: Record<string, string> | undefined;
+    for (const arg of args) {
+      if (!ts.isObjectLiteralExpression(arg)) continue;
+      for (const prop of arg.properties) {
+        if (!ts.isPropertyAssignment(prop)) continue;
+        const key = ts.isIdentifier(prop.name)
+          ? prop.name.text
+          : ts.isStringLiteral(prop.name)
+            ? prop.name.text
+            : undefined;
+        if (!key || !ENDPOINT_OPTION_KEYS.has(key)) continue;
+        if (ts.isStringLiteral(prop.initializer) || ts.isNoSubstitutionTemplateLiteral(prop.initializer)) {
+          const val = prop.initializer.text.trim();
+          if (val) {
+            if (!found) found = {};
+            found[key] = val;
+          }
+        }
+      }
+    }
+    return found;
+  };
 
   const isStoreCallName = (name: string): boolean => /^use[A-Z][A-Za-z0-9_$]*Store$/.test(name);
 
@@ -249,19 +286,40 @@ export function extractAstUsageEdges(ctx: Tier1ExtractionContext): void {
         }
       }
 
-      // 5. Inertia useForm(...)
+      // 5. Inertia useForm(...) / Inertia.form(...)
+      if (ts.isIdentifier(node.name)) {
+        if (ts.isIdentifier(initCall.expression) && initCall.expression.text === 'useForm') {
+          const useFormImp = importTargetByLocal.get('useForm');
+          if (
+            useFormImp?.specifier.includes('@inertiajs/') ||
+            (!useFormImp && (hasInertiaImport || !isVueOrNuxtRouterPackage))
+          ) {
+            inertiaFormVars.add(node.name.text);
+          }
+        } else if (
+          ts.isPropertyAccessExpression(initCall.expression) &&
+          initCall.expression.name.text === 'form' &&
+          ts.isIdentifier(initCall.expression.expression)
+        ) {
+          const recv = initCall.expression.expression.text;
+          const recvImp = importTargetByLocal.get(recv);
+          if (
+            recv === 'Inertia' ||
+            recv === '$inertia' ||
+            Boolean(recvImp?.specifier.includes('@inertiajs/'))
+          ) {
+            inertiaFormVars.add(node.name.text);
+          }
+        }
+      }
+
+      // 6. Vue/Nuxt useRouter(...)
       if (
         ts.isIdentifier(node.name) &&
-        ((ts.isIdentifier(initCall.expression) && initCall.expression.text === 'useForm') ||
-          (ts.isPropertyAccessExpression(initCall.expression) &&
-            initCall.expression.name.text === 'form'))
+        ts.isIdentifier(initCall.expression) &&
+        initCall.expression.text === 'useRouter'
       ) {
-        const useFormImp = ts.isIdentifier(initCall.expression)
-          ? importTargetByLocal.get(initCall.expression.text)
-          : undefined;
-        if (!useFormImp || useFormImp.specifier.includes('@inertiajs/')) {
-          inertiaFormVars.add(node.name.text);
-        }
+        vueRouterVars.add(node.name.text);
       }
     }
     ts.forEachChild(node, collectLocalStateBindings);
@@ -657,6 +715,11 @@ export function extractAstUsageEdges(ctx: Tier1ExtractionContext): void {
         } else if (importTargetByLocal.has(callee)) {
           const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
           const imp = importTargetByLocal.get(callee)!;
+          const endpointOptions = extractEndpointOptionsFromCall(node.arguments);
+          const payload: Record<string, unknown> = {
+            ...(imp.exportedName !== callee ? { exportedName: imp.exportedName } : {}),
+            ...(endpointOptions ? { endpointOptions } : {}),
+          };
           edges.push({
             sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
             targetFilePath: imp.targetFilePath,
@@ -667,7 +730,7 @@ export function extractAstUsageEdges(ctx: Tier1ExtractionContext): void {
             lineNumber: pos.startLine,
             startOffset: pos.startOffset,
             endOffset: pos.endOffset,
-            ...(imp.exportedName !== callee ? { payload: { exportedName: imp.exportedName } } : {}),
+            ...(Object.keys(payload).length > 0 ? { payload } : {}),
           });
         } else if (localCallableNames.has(callee)) {
           const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
@@ -684,6 +747,7 @@ export function extractAstUsageEdges(ctx: Tier1ExtractionContext): void {
           });
         } else if (callee !== 'useState' && /^use[A-Z][A-Za-z0-9_$]*$/.test(callee)) {
           const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
+          const endpointOptions = extractEndpointOptionsFromCall(node.arguments);
           edges.push({
             sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
             targetName: callee,
@@ -693,6 +757,7 @@ export function extractAstUsageEdges(ctx: Tier1ExtractionContext): void {
             lineNumber: pos.startLine,
             startOffset: pos.startOffset,
             endOffset: pos.endOffset,
+            ...(endpointOptions ? { payload: { endpointOptions } } : {}),
           });
         }
       } else if (ts.isPropertyAccessExpression(expr)) {
@@ -910,11 +975,14 @@ export function extractAstUsageEdges(ctx: Tier1ExtractionContext): void {
               lowerMethodProp === 'delete' ||
               lowerMethodProp === 'submit');
           const isInertiaRouterReceiver =
-            Boolean(imp?.specifier.includes('@inertiajs/')) ||
-            receiverLeaf === 'Inertia' ||
-            receiverLeaf === '$inertia' ||
-            (receiverLeaf === 'router' &&
-              (hasInertiaImport || lowerMethodProp === 'visit' || lowerMethodProp === 'reload' || lowerMethodProp === 'replace'));
+            !vueRouterVars.has(receiverLeaf) &&
+            (Boolean(imp?.specifier.includes('@inertiajs/')) ||
+              receiverLeaf === 'Inertia' ||
+              receiverLeaf === '$inertia' ||
+              (receiverLeaf === 'router' &&
+                (hasInertiaImport ||
+                  (!isVueOrNuxtRouterPackage &&
+                    (lowerMethodProp === 'visit' || lowerMethodProp === 'reload')))));
 
           if (isInertiaMethod && (isInertiaFormCall || isInertiaRouterReceiver)) {
             const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());

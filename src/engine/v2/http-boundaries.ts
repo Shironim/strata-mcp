@@ -220,3 +220,83 @@ export function createApiRouteMatcher(
     return undefined;
   };
 }
+
+export type MatchedApiRouteHint = NonNullable<ReturnType<ReturnType<typeof createApiRouteMatcher>>>;
+
+export interface CallerResolvedEndpoint {
+  url: string;
+  hint: MatchedApiRouteHint | undefined;
+}
+
+/**
+ * Resolves 1-hop caller literal `endpointOptions` (`apiEndpoint`, `endpoint`, `url`, `path`,
+ * `baseUrl`, `apiBase`) for generic composable `$fetch` wrappers (e.g. `:apiBase:apiEndpoint`).
+ */
+export function createCallerEndpointResolver(
+  db: Database,
+  matchApiRoute: (url: string, method: string) => MatchedApiRouteHint | undefined
+): (
+  rawUrl: string,
+  method: string,
+  sourceFileId: number,
+  relPath: string
+) => CallerResolvedEndpoint[] {
+  const callerOptionsByFileId = new Map<number, Array<Record<string, string>>>();
+  const callerOptionsByName = new Map<string, Array<Record<string, string>>>();
+  const callerRows = db
+    .query(
+      `SELECT target_file_id, target_name, payload_json
+       FROM symbol_edges
+       WHERE edge_kind = 'calls' AND payload_json LIKE '%endpointOptions%'`
+    )
+    .all() as Array<{
+    target_file_id: number | null;
+    target_name: string | null;
+    payload_json: string | null;
+  }>;
+
+  for (const cr of callerRows) {
+    if (!cr.payload_json) continue;
+    try {
+      const parsed = JSON.parse(cr.payload_json) as { endpointOptions?: Record<string, string> };
+      const opts = parsed.endpointOptions;
+      if (!opts || typeof opts !== 'object') continue;
+      if (cr.target_file_id !== null) {
+        const list = callerOptionsByFileId.get(cr.target_file_id) ?? [];
+        list.push(opts);
+        callerOptionsByFileId.set(cr.target_file_id, list);
+      }
+      if (cr.target_name) {
+        const list = callerOptionsByName.get(cr.target_name) ?? [];
+        list.push(opts);
+        callerOptionsByName.set(cr.target_name, list);
+      }
+    } catch {
+      // Ignore malformed payload_json
+    }
+  }
+
+  return (rawUrl: string, method: string, sourceFileId: number, relPath: string): CallerResolvedEndpoint[] => {
+    if (!/:(?:apiEndpoint|endpoint|url|path)\b/.test(rawUrl)) return [];
+    const baseName = relPath.split('/').pop()?.replace(/\.[^.]+$/, '') ?? '';
+    const candidates = [
+      ...(callerOptionsByFileId.get(sourceFileId) ?? []),
+      ...(baseName ? (callerOptionsByName.get(baseName) ?? []) : []),
+    ];
+    if (candidates.length === 0) return [];
+    const results: CallerResolvedEndpoint[] = [];
+    const seenResolved = new Set<string>();
+    for (const opts of candidates) {
+      let substituted = rawUrl;
+      for (const [k, v] of Object.entries(opts)) {
+        const escapedKey = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        substituted = substituted.replace(new RegExp(`:${escapedKey}\\b`, 'g'), () => v);
+      }
+      substituted = substituted.replace(/^:(?:apiBase|baseUrl)(?=\/)/, '');
+      if (!substituted.startsWith('/') || seenResolved.has(substituted)) continue;
+      seenResolved.add(substituted);
+      results.push({ url: substituted, hint: matchApiRoute(substituted, method) });
+    }
+    return results;
+  };
+}

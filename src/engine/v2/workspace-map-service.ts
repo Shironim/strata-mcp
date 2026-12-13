@@ -10,6 +10,7 @@ import {
 import { ValidationError } from './errors';
 import {
   createApiRouteMatcher,
+  createCallerEndpointResolver,
   extractHttpMethodFromCall,
   normalizeHttpUrl,
   type BoundaryBackendTargetHint,
@@ -563,6 +564,7 @@ export async function mapWorkspace(
       .query(
         `SELECT
            p.package_key,
+           f.id AS source_file_id,
            f.path AS file_path,
            f.rel_path,
            f.content_hash,
@@ -588,6 +590,7 @@ export async function mapWorkspace(
         prefix
       ) as Array<{
       package_key: string;
+      source_file_id: number;
       file_path: string;
       rel_path: string;
       content_hash: string;
@@ -601,6 +604,7 @@ export async function mapWorkspace(
 
     const filteredRows = excludeMatcher ? rows.filter((r) => !excludeMatcher(r.rel_path)) : rows;
     const matchApiRoute = createApiRouteMatcher(db);
+    const resolveDynamicUrlFromCallers = createCallerEndpointResolver(db, matchApiRoute);
     const fileContentCache = new Map<string, string>();
     const readCached = (filePath: string): string => {
       let cached = fileContentCache.get(filePath);
@@ -634,7 +638,44 @@ export async function mapWorkspace(
 
       const hash8 = r.content_hash ? shortHashFromFull(r.content_hash) : shortHash('');
       const sourceRef = formatSourceRef(r.file_path, hash8, r.start_offset, r.end_offset);
-      const backendTargetHint = matchApiRoute(url, method);
+      let backendTargetHint = matchApiRoute(url, method);
+      if (!backendTargetHint) {
+        const resolvedFromCallers = resolveDynamicUrlFromCallers(url, method, r.source_file_id, r.rel_path);
+        const matched = resolvedFromCallers.filter((entry) => entry.hint !== undefined);
+        if (matched.length > 0) {
+          for (const entry of matched) {
+            allFlows.push({
+              packageKey: r.package_key,
+              sourceFile: r.file_path,
+              relPath: r.rel_path,
+              workspacePath: relative(absRoot, r.file_path).replace(/\\/g, '/'),
+              ...(r.source_symbol ? { sourceSymbol: r.source_symbol } : {}),
+              client: payload.client ?? 'fetch',
+              method,
+              url: entry.url,
+              line: r.line_number,
+              sourceRef,
+              backendTargetHint: entry.hint,
+            });
+          }
+          continue;
+        }
+        if (resolvedFromCallers.length === 1) {
+          allFlows.push({
+            packageKey: r.package_key,
+            sourceFile: r.file_path,
+            relPath: r.rel_path,
+            workspacePath: relative(absRoot, r.file_path).replace(/\\/g, '/'),
+            ...(r.source_symbol ? { sourceSymbol: r.source_symbol } : {}),
+            client: payload.client ?? 'fetch',
+            method,
+            url: resolvedFromCallers[0]!.url,
+            line: r.line_number,
+            sourceRef,
+          });
+          continue;
+        }
+      }
 
       allFlows.push({
         packageKey: r.package_key,

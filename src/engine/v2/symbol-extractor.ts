@@ -193,6 +193,8 @@ export function extractTier1File(
     sf,
     isSfc,
     isJsxFile,
+    packageFramework: pkg.framework,
+    packageRouter: pkg.router,
     rootComponentUid,
     symbols,
     edges,

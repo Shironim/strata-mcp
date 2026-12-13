@@ -14,6 +14,7 @@ import {
 import { NotFoundError, ValidationError } from './errors';
 import {
   createApiRouteMatcher,
+  createCallerEndpointResolver,
   extractHttpMethodFromCall,
   normalizeHttpUrl,
   type BoundaryBackendTargetHint,
@@ -636,8 +637,17 @@ export async function inspectFile(
 
     if (outboundHttp.length > 0) {
       const matchApiRoute = createApiRouteMatcher(db);
+      const resolveFromCallers = createCallerEndpointResolver(db, matchApiRoute);
       for (const item of outboundHttp) {
-        const hint = matchApiRoute(item.url, item.method);
+        let hint = matchApiRoute(item.url, item.method);
+        if (!hint) {
+          const resolved = resolveFromCallers(item.url, item.method, fileRow.id, fileRow.rel_path);
+          const matched = resolved.find((entry) => entry.hint !== undefined);
+          if (matched?.hint) {
+            hint = matched.hint;
+            item.url = matched.url;
+          }
+        }
         if (hint) item.backendTargetHint = hint;
       }
     }

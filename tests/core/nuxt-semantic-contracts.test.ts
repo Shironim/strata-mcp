@@ -233,4 +233,85 @@ const mdcComponents = {
       await rm(workDir, { recursive: true, force: true });
     }
   });
+
+  test('excludes Nuxt router.replace from inertia:router and resolves 1-hop caller apiEndpoint for dynamic $fetch', async () => {
+    const workDir = await mkdtemp(join(tmpdir(), 'strata-nuxt-audit-'));
+    try {
+      await mkdir(join(workDir, 'app/composables'), { recursive: true });
+      await mkdir(join(workDir, 'app/pages'), { recursive: true });
+      await mkdir(join(workDir, 'server/api/v1/products'), { recursive: true });
+
+      await writeFile(
+        join(workDir, 'package.json'),
+        JSON.stringify({
+          name: 'retail-pos',
+          dependencies: { nuxt: '^3.16.0', vue: '^3.5.0' },
+        })
+      );
+      await writeFile(join(workDir, 'nuxt.config.ts'), 'export default defineNuxtConfig({})\n');
+      await writeFile(
+        join(workDir, 'server/api/v1/products/index.get.ts'),
+        'export default defineEventHandler(() => [])\n'
+      );
+      await writeFile(
+        join(workDir, 'app/composables/useDualModeEntity.ts'),
+        `export function useDualModeEntity(options: { apiEndpoint: string }) {
+  const apiBase = '';
+  const apiEndpoint = options.apiEndpoint;
+  async function load() {
+    return await $fetch(\`\${apiBase}\${apiEndpoint}\`);
+  }
+  return { load };
+}
+`
+      );
+      await writeFile(
+        join(workDir, 'app/pages/products.vue'),
+        `<script setup lang="ts">
+const router = useRouter();
+const route = useRoute();
+const form = useForm();
+const { load } = useDualModeEntity({ apiEndpoint: '/api/v1/products' });
+function setTab(tab: string) {
+  router.replace({ query: { ...route.query, tab } });
+  form.submit('post', '/api/v1/products');
+}
+</script>
+<template><button @click="setTab('all')">All</button></template>
+`
+      );
+
+      const opts = { enableSemantic: false, maxIndexFiles: 100 };
+      const flowsRes = await mapWorkspace({
+        workspaceRoot: workDir,
+        view: 'flows',
+        ...opts,
+      });
+      const flows = flowsRes.data.flows ?? [];
+
+      // 1. No false-positive inertia:router for Nuxt router.replace({ query })
+      expect(flows.some((f) => f.client.startsWith('inertia:'))).toBe(false);
+
+      // 2. Dynamic $fetch in useDualModeEntity resolves 1-hop caller apiEndpoint to backendTargetHint
+      const productFlow = flows.find((f) => f.url === '/api/v1/products');
+      expect(productFlow).toBeDefined();
+      expect(productFlow?.backendTargetHint?.relPath).toBe('server/api/v1/products/index.get.ts');
+
+      // 3. inspect_file(sections=["boundaries"]) also resolves 1-hop caller backendTargetHint
+      const wrapperInspect = await inspectFile({
+        workspaceRoot: workDir,
+        path: 'app/composables/useDualModeEntity.ts',
+        sections: ['boundaries'],
+        skipSync: true,
+        ...opts,
+      });
+      const inspectedCall = wrapperInspect.data.boundaries?.outboundHttp.find(
+        (b) => b.url === '/api/v1/products'
+      );
+      expect(inspectedCall?.backendTargetHint?.relPath).toBe('server/api/v1/products/index.get.ts');
+    } finally {
+      defaultWarmDbPool.close(workDir);
+      await rm(workDir, { recursive: true, force: true });
+    }
+  });
 });

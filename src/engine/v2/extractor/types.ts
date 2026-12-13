@@ -82,6 +82,8 @@ export interface Tier1ExtractionContext {
   sf: ts.SourceFile;
   isSfc: boolean;
   isJsxFile: boolean;
+  packageFramework?: string;
+  packageRouter?: string;
   rootComponentUid?: string;
   symbols: ExtractedSymbol[];
   edges: ExtractedEdge[];
