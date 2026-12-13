@@ -51,7 +51,7 @@ To check for or install newer releases (detects `bun-global`, `npm-global`, or `
 ```bash
 strata update --check
 strata update            # update to latest
-strata update 0.14.1     # pin a specific version
+strata update 0.14.2     # pin a specific version
 ```
 
 ## CLI Reference

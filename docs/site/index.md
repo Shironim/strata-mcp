@@ -1,7 +1,7 @@
 ---
 title: Introduction
 description: Local frontend code analysis MCP server and CLI for Vue, Nuxt, React, Next.js, Svelte, Astro, and Inertia.js.
-badge: v0.14.1
+badge: v0.14.2
 ---
 
 **Strata** (`@dimassetoid/strata-mcp`) is a local MCP server and CLI that helps AI coding agents understand frontend and fullstack JS/TS projects without reading entire files blindly.
