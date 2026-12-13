@@ -44,6 +44,11 @@ function resolveRoot(args: Record<string, unknown>): string {
     }
     return cwd;
   }
+  if (!explicit && isBroadOrHomeDirectory(known)) {
+    throw new WorkspaceRootRequiredError(
+      `Refused to auto-scan broad directory "${known}" because no explicit "root" argument or MCP client workspace root was provided. Pass { root: "<active-workspace-root>" }.`
+    );
+  }
   return known;
 }
 

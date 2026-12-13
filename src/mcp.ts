@@ -35,6 +35,7 @@ import {
   findMonorepoRoot,
   findProjectRoot,
   isBroadOrHomeDirectory,
+  isPathWithinPrefix,
   runWithRequestAllowedRoot,
   runWithRequestProjectRoot,
 } from './engine/path-resolver';
@@ -111,7 +112,8 @@ export interface StrataMcpSessionOptions {
 export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
   const runner = options.supervisor ?? new AnalysisSupervisor();
   const isDaemonSession = Boolean(options.daemonSession);
-  const sessionClientCwd = options.clientCwd ?? process.cwd();
+  const explicitClientCwd = options.clientCwd?.trim() || undefined;
+  const sessionClientCwd = explicitClientCwd ?? process.cwd();
   const sessionAllowedRoot = options.allowedRoot?.trim() || process.env.STRATA_ALLOWED_ROOT?.trim() || undefined;
   const server = new Server(
     {
@@ -136,7 +138,7 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
   const isPathInsideRoot = (candidatePath: string, rootDir: string): boolean => {
     const absPath = resolveRealOrExistingAncestor(candidatePath);
     const absRoot = resolveRealOrExistingAncestor(rootDir);
-    return absPath === absRoot || absPath.startsWith(`${absRoot}/`) || absPath.startsWith(`${absRoot}\\`);
+    return isPathWithinPrefix(absPath, absRoot);
   };
 
   const assertWithinAllowedRoot = (candidatePath: string | undefined, label = 'Workspace'): void => {
@@ -340,7 +342,7 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
           );
         }
       } else {
-        requestRootHint = connectionRoot;
+        requestRootHint = connectionRoot ?? explicitClientCwd;
       }
     }
 

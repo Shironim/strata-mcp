@@ -36,14 +36,14 @@ export const PROJECT_ROOT_MARKERS = [
  * plus per-request isolation via AsyncLocalStorage to avoid cross-request root leakage.
  */
 let lastKnownProjectRoot: string | undefined;
-const requestProjectRootStorage = new AsyncLocalStorage<string>();
+const requestProjectRootStorage = new AsyncLocalStorage<string | null>();
 const requestAllowedRootStorage = new AsyncLocalStorage<string>();
 
 export function runWithRequestProjectRoot<T>(root: string | undefined, fn: () => T): T {
   if (root && typeof root === 'string' && root.trim()) {
     return requestProjectRootStorage.run(canonicalizePath(root), fn);
   }
-  return fn();
+  return requestProjectRootStorage.run(null, fn);
 }
 
 export function runWithRequestAllowedRoot<T>(allowedRoot: string | undefined, fn: () => T): T {
@@ -80,7 +80,11 @@ export function setLastKnownProjectRoot(root: string): void {
 }
 
 export function getLastKnownProjectRoot(): string | undefined {
-  return requestProjectRootStorage.getStore() ?? lastKnownProjectRoot;
+  const scoped = requestProjectRootStorage.getStore();
+  if (scoped !== undefined) {
+    return scoped ?? undefined;
+  }
+  return lastKnownProjectRoot;
 }
 
 export function clearLastKnownProjectRoot(): void {

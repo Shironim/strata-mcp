@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
 import ts from 'typescript';
 import { defaultPluginRegistry } from '../../../plugins';
@@ -39,13 +39,23 @@ declare namespace JSX {
 
 const SFC_EXTENSIONS = new Set(['.vue', '.svelte', '.astro']);
 
-function collectPackageSourceFiles(packageRoot: string, maxFiles = 4000): string[] {
+export function collectPackageSourceFiles(packageRoot: string, maxFiles = 4000): string[] {
   const supported = defaultPluginRegistry.supportedExtensions();
   const out: string[] = [];
   const skip = new Set(['node_modules', '.git', 'dist', 'build', '.strata', '.next', '.output', 'coverage']);
+  const visitedDirs = new Set<string>();
 
   const walk = (dir: string) => {
     if (out.length >= maxFiles) return;
+    let realDir: string;
+    try {
+      realDir = realpathSync(dir);
+    } catch {
+      return;
+    }
+    if (visitedDirs.has(realDir)) return;
+    visitedDirs.add(realDir);
+
     let entries: string[];
     try {
       entries = readdirSync(dir);
