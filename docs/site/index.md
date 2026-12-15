@@ -1,30 +1,33 @@
 ---
 title: Introduction
-description: Local frontend code analysis MCP server and CLI for Vue, Nuxt, React, Next.js, Svelte, Astro, and Inertia.js.
-badge: v0.14.2
+description: Local static and semantic code analysis MCP server and CLI for Vue, Nuxt, React, Next.js, Svelte, Astro, and Inertia.js.
+badge: v0.14.3
 ---
 
-**Strata** (`@dimassetoid/strata-mcp`) is a local MCP server and CLI that helps AI coding agents understand frontend and fullstack JS/TS projects without reading entire files blindly.
+**Strata** (`@dimassetoid/strata-mcp`) is a local MCP server and CLI that gives AI coding agents accurate structural and TypeScript-verified context across frontend and fullstack JS/TS repositories without reading entire files.
 
-Instead of running repeated text searches or stuffing full single-file components into the prompt, agents query a local SQLite index (`.strata/graph.db`) paired with the TypeScript Language Service. Everything runs locally in-process with no external binaries.
+Instead of running repeated `grep` loops or loading full single-file components into the prompt, agents query a local SQLite graph (`.strata/graph.db`) paired with scoped TypeScript Language Services—all running locally in-process with zero external runtime dependencies.
 
-## Why Strata Exists
+## Quickstart
 
-In real frontend repositories, AI agents often hit three problems:
+Install the standalone binary (Linux/macOS), initialize your repository, and connect your AI client:
 
-1. **Too much noise in context** — reading full `.vue`, `.tsx`, or `.svelte` files just to check props, emits, or routes wastes tokens.
-2. **Missed references across files** — plain `grep` cannot reliably tell the difference between an import, a component render site, a barrel re-export, or a Nuxt auto-import.
-3. **Stale line numbers** — reading a file by guessed line numbers after edits leads to broken patches.
+```bash
+curl -fsSL https://raw.githubusercontent.com/Shironim/strata-mcp/master/scripts/install.sh | bash
+strata init
+```
 
-Strata solves this with five focused tools:
+See [Installation & CLI](/docs/guide/installation) for Bun/npm/Windows installation and [Client Setup & Hooks](/docs/guide/clients) for Antigravity, Claude Code, Codex, and OpenCode configuration.
 
-| Tool | What it does |
-| :--- | :--- |
-| `map_workspace` | Lists packages, frameworks, routes, files, outbound HTTP/Inertia flows, and health diagnostics without reading file bodies. |
-| `inspect_file` | Returns a file's symbol outline, template landmarks, TypeScript/runtime props/emits/slots, rendered children, and outbound HTTP/Inertia calls. |
-| `query_graph` | Finds definitions, references, call chains, component trees, state readers/writers, and refactor impact across packages. |
-| `read_slice` | Reads a targeted line range, symbol body, or SFC block (`template`, `scriptSetup`, `style`) with file-hash checks. |
-| `search_code` | Searches symbols (SQLite FTS5), component usage, prop usage, or literal/regex text in-process. |
+## Core Workflow (5 MCP Tools)
+
+| Tool | Purpose | Backing Engine |
+| :--- | :--- | :--- |
+| [`map_workspace`](/docs/tools/map-workspace) | Map packages, frameworks, routes, files, outbound HTTP/Inertia flows, and architectural health without reading file bodies | SQLite index |
+| [`inspect_file`](/docs/tools/inspect-file) | Inspect symbol outlines, template landmarks, TypeChecker-resolved props/emits/models/slots, rendered children, and HTTP/Inertia calls | SQLite index + TypeScript Language Service |
+| [`query_graph`](/docs/tools/query-graph) | Trace definitions, references, call hierarchy, component trees, state flow, and refactor impact across packages | SQLite index + TypeScript Language Service |
+| [`read_slice`](/docs/tools/read-slice) | Read bounded, SHA-256 hash-verified source slices by `source_ref`, `symbol_id`, `block`, or `lines` | Direct disk read + hash verification |
+| [`search_code`](/docs/tools/search-code) | Search symbols (FTS5), component render sites, prop bindings, or literal/regex text in-process | SQLite FTS5 + in-process scanner |
 
 ## Supported Frameworks
 
@@ -33,12 +36,12 @@ Strata solves this with five focused tools:
 - **React & Next.js**: `.tsx`, `.jsx`, `.ts`, `.js`, `.mts`, `.mjs`, `.cts`, `.cjs` (function/class components, `forwardRef`/`memo`, hooks, Context, Zustand, Nanostores, React Router, `useSWR`, `useQuery`, `'use client'`/`'use server'` directives, App Router, Pages Router, API routes).
 - **Svelte & SvelteKit**: `.svelte`, `.ts`, `.js` (Svelte 5 runes `$state`, `$derived`, `$props`, `$bindable`, Svelte 4 stores, and SvelteKit `+page`/`+layout`/`+server` routes).
 - **Astro**: `.astro` components plus `.astro`, `.md`, `.mdx`, `.ts`, `.js` file-based page and API routes (frontmatter props, slots, component imports, `client:*` islands).
-- **Inertia.js**: Vue 3, React, and Svelte pages in `resources/{js,ts}/Pages` (plus persistent layouts like `defineOptions({ layout })` and `Page.layout`, `router`/`useForm`/`<Link>` + Ziggy `route()` flows, and `usePage()` / `$page.props` shared state).
+- **Inertia.js**: Vue 3, React, and Svelte pages in `resources/{js,ts}/Pages` (persistent layouts via `defineOptions({ layout })` / `Page.layout`, `router`/`useForm`/`<Link>` + Ziggy `route()` flows, and `usePage()` / `$page.props` shared state).
 
-## What Strata Does Not Do
+## Static Analysis Boundaries
 
-Strata performs **static analysis** on your source files and TypeScript configuration. It does **not** run your application in a browser or Node server.
+Strata performs **static analysis** on source files and TypeScript configuration; it does **not** execute your application in a browser or server runtime.
 
-- Dynamic props spreads (`v-bind="attrs"`, `{...props}`) cannot be resolved statically, so Strata flags them explicitly in `omissions` for manual review.
-- Dynamic HTTP methods or runtime-built URLs are marked with diagnostics rather than guessed.
-- Always run your project's own typecheck, tests, and browser checks before shipping changes.
+- Dynamic props spreads (`v-bind="attrs"`, `{...props}`) cannot be resolved statically and are flagged explicitly under `omissions` with `sourceRef` handles for manual review.
+- Dynamic HTTP methods or runtime-constructed URLs emit diagnostics (e.g. `DYNAMIC_HTTP_METHOD`) instead of guessing targets.
+- Always run your project's own typecheck, test suite, and browser checks before shipping changes.

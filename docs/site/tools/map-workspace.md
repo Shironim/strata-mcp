@@ -16,7 +16,7 @@ badge: Index
 | `path_prefix` | `string` | — | Relative folder prefix filter for `files`, `flows`, and `health`. |
 | `sort_by` | `'path' \| 'lines' \| 'template_lines' \| 'fan_out'` | `'path'` (`'score'` in `health`) | Sort order for `view: "files"` (`path`, `lines`, `template_lines`, `fan_out`) or `extractionCandidates` in `view: "health"`. |
 | `exclude_glob` | `string \| string[]` | — | Glob pattern(s) to exclude relative paths in `files`, `flows`, and `health` (e.g. `"**/ui/**"`). |
-| `categories` | `HealthCategory[]` | all 8 | Filter `view: "health"` sections: `unusedComponents`, `orphanFiles`, `couplingHotspots`, `circularDependencies`, `stateCouplingHotspots`, `extractionCandidates`, `duplicateCandidates`, `templateClones`. |
+| `categories` | `HealthCategory[]` | all 10 | Filter `view: "health"` sections: `unusedComponents`, `orphanFiles`, `couplingHotspots`, `circularDependencies`, `stateCouplingHotspots`, `extractionCandidates`, `duplicateCandidates`, `templateClones`, `untypedVueScripts`, `directStorageAccess`. |
 | `force_sync` | `boolean` | `false` | Force a deterministic full re-index before running the query (emits `SYNC_FORCED`). |
 | `snapshot` | `'save' \| 'diff' \| 'clear'` | — | For `view: "health"`: save a baseline in SQLite `meta`, diff current health against it, or clear it. |
 | `snapshot_label` | `string` | `'baseline'` | Label used with `snapshot`. |
@@ -32,7 +32,7 @@ badge: Index
 - **`routes`**: Lists page routes and API routes with URL paths, target files, route params, layouts, and render boundary (`client`, `server`, `island`, `universal`).
 - **`files`**: Lists tracked frontend files per package with line counts, template lines, and render fan-out without reading file bodies.
 - **`flows`**: Lists workspace outbound HTTP, Inertia (`router`, `useForm`, `<Link>`), and Ziggy `route()` calls matched against indexed backend API routes (`backendTargetHint`).
-- **`health`**: Audits unused components, orphan files, coupling hotspots, circular dependencies, state coupling hotspots, extraction candidates, duplicate candidates, and template clone clusters. In multi-package workspaces it includes `packageSummary`, and when `snapshot: "diff"` is used it returns a `diff` summary (`resolved`, `improved`, and `added` items). Defaults to `max_bytes: 32768`.
+- **`health`**: Audits up to 10 architectural signals: unused components, orphan files, coupling hotspots, circular dependencies, state coupling hotspots, extraction candidates, duplicate candidates, template clone clusters, untyped Vue scripts (`untypedVueScripts`), and direct `localStorage`/`sessionStorage` access (`directStorageAccess`). In multi-package workspaces it includes `packageSummary`, and when `snapshot: "diff"` is used it returns a `diff` summary (`resolved`, `improved`, and `added` items). Defaults to `max_bytes: 32768`.
 
 ## Example
 

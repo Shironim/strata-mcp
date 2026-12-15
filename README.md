@@ -34,7 +34,7 @@ Strata exposes **5 MCP tools** over the Model Context Protocol (MCP):
 | **Astro** | `.astro`, `.ts`, `.js` | Islands architecture (`client:*` directives), component imports, frontmatter props & slots |
 | **Svelte (4 & 5)** | `.svelte`, `.ts`, `.js` | Svelte 5 Runes (`$state`, `$derived`, `$props`, `$bindable`), Svelte 4 reactive statements (`$:`), SvelteKit routes (`+page.svelte`, `+server.ts`) |
 
-> **Static Analysis Scope:** Strata analyzes source files and configuration statically—it does not execute the application or guarantee exhaustive runtime coverage. Dynamic expressions, forwarding, and runtime behavior still require verification in your project. See the [Feature Contracts & Limits](docs/features/README.md) for full tool contracts, response budgets, and known limits.
+> **Static Analysis Scope:** Strata analyzes source files and configuration statically—it does not execute the application or guarantee exhaustive runtime coverage. Dynamic expressions, forwarding, and runtime behavior still require verification in your project. See the [Official Documentation](https://strata.dimasseto.id) ([`docs/site/`](docs/site/index.md)) for full tool contracts, response budgets, and known limits.
 
 ---
 
@@ -110,13 +110,16 @@ strata init --harness opencode      # OpenCode (opencode.json, .opencode/skills/
 
 ## Documentation
 
-- [Feature Contracts & Limits](docs/features/README.md) — Tool specifications, index requirements, and static-analysis boundaries
-- [Query Envelope, Evidence & Response Budgets](docs/features/retrieval-evidence-contract.md) — `QueryEnvelope` structure, `verification` tiers, `cursor` pagination, `max_bytes` budgets, and hash-bound `sourceRef` handles
-- [Storage, Graph Linker & Monorepo Sync](docs/features/storage-and-monorepo-sync.md) — SQLite WAL cache (`.strata/graph.db`), scoped incremental graph linking, and watcher-backed fast sync
-- [Semantic Engine & Plugins](docs/features/semantic-engine-and-plugins.md) — Framework plugins, Virtual TSX projection, and TypeScript Language Service lifecycle
-- [MCP Resources, Explorer App & Workflow Prompts](docs/features/resources-and-prompts.md) — Interactive Strata Explorer UI (`ui://strata/explorer.html`), read-only resources, and guided playbooks
-- [Lifecycle Hooks & Concurrency Supervisor](docs/features/lifecycle-hooks.md) — Post-write sync hooks, fast read-only concurrency lane, and cancellation guarantees
-- [Tool Call Telemetry & Logging](docs/features/tool-call-logging.md) — Local `.strata/strata.log` JSONL metrics, rotation, and `strata stats`
+Full documentation is hosted at **[strata.dimasseto.id](https://strata.dimasseto.id)** and maintained in [`docs/site/`](docs/site/index.md):
+
+- [Introduction & Workflow](docs/site/index.md) — Overview, supported frameworks, and static-analysis boundaries
+- [Installation & CLI](docs/site/guide/installation.md) — Standalone binary, Bun/npm setup, `strata update`, and CLI reference
+- [Client Setup & Hooks](docs/site/guide/clients.md) — Antigravity, Claude Code, Codex, OpenCode, shared daemon, and post-write sync hooks
+- [MCP Tools Reference](docs/site/tools/index.md) — `map_workspace`, `inspect_file`, `query_graph`, `read_slice`, and `search_code`
+- [SQLite Index & Monorepo Sync](docs/site/platform/storage-and-sync.md) — `.strata/graph.db`, `WorkspacePolicy`, `git-delta` sync, and Recursive CTE graph queries
+- [TypeScript Engine & Frameworks](docs/site/platform/semantic-engine.md) — `FrameworkPlugin` hooks, SFC IR cache, `RuntimeContainer`, and `AnalysisSupervisor`
+- [Budgets, Limits & Telemetry](docs/site/platform/limits-and-logging.md) — `QueryEnvelope`, verification tiers, `sourceRef` handles, `max_bytes`, and `strata stats`
+- [Resources, Explorer & Prompts](docs/site/platform/resources-and-prompts.md) — Interactive Strata Explorer UI (`ui://strata/explorer.html`), resources, and workflow prompts
 
 ## Development
 
