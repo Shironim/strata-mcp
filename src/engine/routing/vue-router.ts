@@ -1,12 +1,17 @@
-import { readSourceFile } from '../source-file';
 import { existsSync } from 'node:fs';
 import { dirname, join, normalize, relative, resolve } from 'node:path';
 import ts from 'typescript';
 import { collectFiles } from '../collector';
-import { canonicalizePath } from '../path-resolver';
-import { discoverWorkspacePackages, matchOwningPackage, resolvePackageAliasImport } from '../v2/workspace-packages';
 import type { RouteInfo } from '../../types';
-import { extractRouteParams } from './shared';
+import {
+  collectRouterImports,
+  extractRouteParams,
+  findDynamicImportSpecifier,
+  loadRouterConfigAst,
+  resolveRouterComponentPath,
+} from './shared';
+
+const VUE_ROUTER_EXTENSIONS = ['', '.vue', '.ts', '.js', '.tsx', '.jsx'] as const;
 
 /**
  * Scans a Vue Router configuration file (e.g. src/router/index.ts) using TypeScript AST.
@@ -15,68 +20,15 @@ export async function scanVueRouterFromConfig(
   routerConfigFile: string,
   projectRoot?: string
 ): Promise<RouteInfo[] | null> {
-  let content: string;
-  try {
-    content = await readSourceFile(routerConfigFile);
-  } catch {
-    return null;
-  }
-  let sf: ts.SourceFile;
-  try {
-    sf = ts.createSourceFile(routerConfigFile, content, ts.ScriptTarget.Latest, true);
-  } catch {
-    return null;
-  }
-  const routes: RouteInfo[] = [];
-  const dir = dirname(routerConfigFile);
-  const absConfig = canonicalizePath(routerConfigFile);
-  const rootHint = projectRoot ? canonicalizePath(projectRoot) : dirname(dir);
-  const packages = discoverWorkspacePackages(rootHint);
-  const ownerPkg = matchOwningPackage(absConfig, packages) ?? packages[0];
+  const loaded = await loadRouterConfigAst(routerConfigFile, projectRoot);
+  if (!loaded) return null;
+  const { sf, dir, absConfig, ownerPkg } = loaded;
 
-  const importMap = new Map<string, string>();
-  for (const statement of sf.statements) {
-    if (ts.isImportDeclaration(statement) && statement.importClause && ts.isStringLiteral(statement.moduleSpecifier)) {
-      const modulePath = statement.moduleSpecifier.text;
-      if (statement.importClause.name) {
-        importMap.set(statement.importClause.name.text, modulePath);
-      }
-      if (statement.importClause.namedBindings && ts.isNamedImports(statement.importClause.namedBindings)) {
-        for (const el of statement.importClause.namedBindings.elements) {
-          importMap.set(el.name.text, modulePath);
-        }
-      }
-    }
-  }
+  const routes: RouteInfo[] = [];
+  const importMap = collectRouterImports(sf);
 
   function resolveComponentPath(specifier: string): string {
-    if (!specifier.startsWith('.') && ownerPkg) {
-      const aliased = resolvePackageAliasImport(specifier, ownerPkg);
-      if (aliased) return normalize(aliased);
-    }
-    const candidate = resolve(dir, specifier);
-    for (const ext of ['', '.vue', '.ts', '.js', '.tsx', '.jsx']) {
-      const p = candidate + ext;
-      if (existsSync(p)) return normalize(canonicalizePath(p));
-    }
-    return normalize(candidate);
-  }
-
-  function findDynamicImportSpecifier(node: ts.Node): string | undefined {
-    let found: string | undefined;
-    const walk = (n: ts.Node) => {
-      if (found) return;
-      if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword && n.arguments.length > 0) {
-        const arg = n.arguments[0];
-        if (arg && (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg))) {
-          found = arg.text;
-          return;
-        }
-      }
-      ts.forEachChild(n, walk);
-    };
-    walk(node);
-    return found;
+    return resolveRouterComponentPath(specifier, dir, ownerPkg, VUE_ROUTER_EXTENSIONS);
   }
 
   function parseRouteNode(node: ts.ObjectLiteralExpression, parentPath = ''): boolean {

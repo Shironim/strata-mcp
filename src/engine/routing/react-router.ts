@@ -1,11 +1,16 @@
-import { readSourceFile } from '../source-file';
 import { existsSync } from 'node:fs';
-import { dirname, join, normalize, resolve } from 'node:path';
+import { join, normalize } from 'node:path';
 import ts from 'typescript';
-import { canonicalizePath } from '../path-resolver';
-import { discoverWorkspacePackages, matchOwningPackage, resolvePackageAliasImport } from '../v2/workspace-packages';
 import type { RouteInfo } from '../../types';
-import { extractRouteParams } from './shared';
+import {
+  collectRouterImports,
+  extractRouteParams,
+  findDynamicImportSpecifier,
+  loadRouterConfigAst,
+  resolveRouterComponentPath,
+} from './shared';
+
+const REACT_ROUTER_EXTENSIONS = ['', '.tsx', '.ts', '.jsx', '.js', '/index.tsx', '/index.ts'] as const;
 
 /**
  * Scans a React Router configuration file (e.g. src/router/index.tsx) using TypeScript AST.
@@ -15,51 +20,24 @@ export async function scanReactRouterFromConfig(
   routerConfigFile: string,
   projectRoot?: string
 ): Promise<RouteInfo[] | null> {
-  let content: string;
-  try {
-    content = await readSourceFile(routerConfigFile);
-  } catch {
-    return null;
-  }
-  let sf: ts.SourceFile;
-  try {
-    sf = ts.createSourceFile(routerConfigFile, content, ts.ScriptTarget.Latest, true);
-  } catch {
-    return null;
-  }
+  const loaded = await loadRouterConfigAst(routerConfigFile, projectRoot);
+  if (!loaded) return null;
+  const { sf, dir, absConfig, ownerPkg } = loaded;
 
   const routes: RouteInfo[] = [];
-  const dir = dirname(routerConfigFile);
-  const absConfig = canonicalizePath(routerConfigFile);
-  const rootHint = projectRoot ? canonicalizePath(projectRoot) : dirname(dir);
-  const packages = discoverWorkspacePackages(rootHint);
-  const ownerPkg = matchOwningPackage(absConfig, packages) ?? packages[0];
-
-  const importMap = new Map<string, string>();
+  const importMap = collectRouterImports(sf);
   const lazyMap = new Map<string, string>();
   const arrayVarMap = new Map<string, ts.ArrayLiteralExpression>();
 
   for (const statement of sf.statements) {
-    if (ts.isImportDeclaration(statement) && statement.importClause && ts.isStringLiteral(statement.moduleSpecifier)) {
-      const modulePath = statement.moduleSpecifier.text;
-      if (statement.importClause.name) {
-        importMap.set(statement.importClause.name.text, modulePath);
-      }
-      if (statement.importClause.namedBindings && ts.isNamedImports(statement.importClause.namedBindings)) {
-        for (const el of statement.importClause.namedBindings.elements) {
-          importMap.set(el.name.text, modulePath);
-        }
-      }
-    }
     if (ts.isVariableStatement(statement)) {
       for (const decl of statement.declarationList.declarations) {
         if (ts.isIdentifier(decl.name) && decl.initializer) {
           if (ts.isArrayLiteralExpression(decl.initializer)) {
             arrayVarMap.set(decl.name.text, decl.initializer);
           } else if (ts.isCallExpression(decl.initializer)) {
-            const text = decl.initializer.getText(sf);
-            const m = text.match(/import\(\s*['"]([^'"]+)['"]\s*\)/);
-            if (m?.[1]) lazyMap.set(decl.name.text, m[1]);
+            const spec = findDynamicImportSpecifier(decl.initializer);
+            if (spec) lazyMap.set(decl.name.text, spec);
           }
         }
       }
@@ -67,16 +45,7 @@ export async function scanReactRouterFromConfig(
   }
 
   function resolveComponentPath(specifier: string): string {
-    if (!specifier.startsWith('.') && ownerPkg) {
-      const aliased = resolvePackageAliasImport(specifier, ownerPkg);
-      if (aliased) return normalize(aliased);
-    }
-    const candidate = resolve(dir, specifier);
-    for (const ext of ['', '.tsx', '.ts', '.jsx', '.js', '/index.tsx', '/index.ts']) {
-      const p = candidate + ext;
-      if (existsSync(p)) return normalize(canonicalizePath(p));
-    }
-    return normalize(candidate);
+    return resolveRouterComponentPath(specifier, dir, ownerPkg, REACT_ROUTER_EXTENSIONS);
   }
 
   function extractComponentFromExpr(expr: ts.Expression | undefined): string | null {

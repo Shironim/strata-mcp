@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { readSourceFileSync } from '../../source-file';
 import { safeJsonParse } from '../service-context';
 import { isFrameworkRootEntry } from './shared';
 import type { HealthSignalOptions, OrphanFileItem } from './types';
@@ -33,7 +34,7 @@ function collectBundlerEntrypointTargets(pkgRootPath: string | null, out: Set<st
     const cfgPath = join(pkgRootPath, cfgName);
     if (!existsSync(cfgPath)) continue;
     try {
-      const raw = readFileSync(cfgPath, 'utf8');
+      const raw = readSourceFileSync(cfgPath);
       // Extract `input: 'a'`, `input: ['a', 'b']`, `input: { app: 'a' }`, and `laravel(['a', ...])`
       const inputBlockRe = /\b(?:input\s*:|laravel\s*\()\s*(\[[\s\S]*?\]|\{[\s\S]*?\}|['"`][^'"`]+['"`])/g;
       let match: RegExpExecArray | null;
@@ -54,7 +55,7 @@ function collectBundlerEntrypointTargets(pkgRootPath: string | null, out: Set<st
   const indexHtmlPath = join(pkgRootPath, 'index.html');
   if (existsSync(indexHtmlPath)) {
     try {
-      const html = readFileSync(indexHtmlPath, 'utf8');
+      const html = readSourceFileSync(indexHtmlPath);
       const scriptRe = /<script\b[^>]*\bsrc\s*=\s*['"]([^'"]+)['"]/gi;
       let m: RegExpExecArray | null;
       while ((m = scriptRe.exec(html)) !== null) {

@@ -128,71 +128,45 @@ export function executeReferencesQuery(
   if (resolved.symbolKind !== 'position' && resolved.symbolKind !== 'file') {
     const seenLineKeys = new Set(descriptors.map((item) => `${item.filePath}:${item.line}`));
     const candidatePkgSet = new Set(candidatePackages);
-    const graphRows = resolved.symbolId
-      ? (db
-          .query(
-            `SELECT f.path AS file_path, f.rel_path, f.content_hash, p.package_key,
-                    e.edge_kind, e.line_number, e.start_offset, e.end_offset, e.confidence,
-                    ss.symbol_uid AS owner_symbol_uid, ss.name AS owner_name
-             FROM symbol_edges e
-             JOIN files f ON f.id = e.source_file_id
-             JOIN packages p ON p.id = f.package_id
-             LEFT JOIN symbols ss ON ss.id = e.source_symbol_id
-             WHERE (
-                 e.target_symbol_id = ?
-                 OR (e.target_symbol_id IS NULL AND e.target_file_id = ? AND e.target_name = ?)
-                 OR (e.target_file_id IS NULL AND e.target_name = ?)
-               )
-               AND (e.source_symbol_id IS NULL OR e.source_symbol_id != ?)
-               AND e.edge_kind IN ('calls', 'renders', 'reads_state', 'writes_state')
-             ORDER BY p.package_key ASC, f.rel_path ASC, e.line_number ASC`
-          )
-          .all(
-            resolved.symbolId,
-            resolved.fileId,
-            resolved.symbolName,
-            resolved.symbolName,
-            resolved.symbolId
-          ) as Array<{
-          file_path: string;
-          rel_path: string;
-          content_hash: string;
-          package_key: string;
-          edge_kind: string;
-          line_number: number;
-          start_offset: number;
-          end_offset: number;
-          confidence: string;
-          owner_symbol_uid: string | null;
-          owner_name: string | null;
-        }>)
-      : (db
-          .query(
-            `SELECT f.path AS file_path, f.rel_path, f.content_hash, p.package_key,
-                    e.edge_kind, e.line_number, e.start_offset, e.end_offset, e.confidence,
-                    ss.symbol_uid AS owner_symbol_uid, ss.name AS owner_name
-             FROM symbol_edges e
-             JOIN files f ON f.id = e.source_file_id
-             JOIN packages p ON p.id = f.package_id
-             LEFT JOIN symbols ss ON ss.id = e.source_symbol_id
-             WHERE (e.target_file_id = ? OR (e.target_file_id IS NULL AND e.target_name = ?))
-               AND e.source_file_id != ?
-               AND e.edge_kind IN ('calls', 'renders', 'reads_state', 'writes_state')
-             ORDER BY p.package_key ASC, f.rel_path ASC, e.line_number ASC`
-          )
-          .all(resolved.fileId, resolved.symbolName, resolved.fileId) as Array<{
-          file_path: string;
-          rel_path: string;
-          content_hash: string;
-          package_key: string;
-          edge_kind: string;
-          line_number: number;
-          start_offset: number;
-          end_offset: number;
-          confidence: string;
-          owner_symbol_uid: string | null;
-          owner_name: string | null;
-        }>);
+    const whereTarget = resolved.symbolId
+      ? `(
+             e.target_symbol_id = ?
+             OR (e.target_symbol_id IS NULL AND e.target_file_id = ? AND e.target_name = ?)
+             OR (e.target_file_id IS NULL AND e.target_name = ?)
+           )
+           AND (e.source_symbol_id IS NULL OR e.source_symbol_id != ?)`
+      : `(e.target_file_id = ? OR (e.target_file_id IS NULL AND e.target_name = ?))
+           AND e.source_file_id != ?`;
+    const graphParams = resolved.symbolId
+      ? [resolved.symbolId, resolved.fileId, resolved.symbolName, resolved.symbolName, resolved.symbolId]
+      : [resolved.fileId, resolved.symbolName, resolved.fileId];
+
+    const graphRows = db
+      .query(
+        `SELECT f.path AS file_path, f.rel_path, f.content_hash, p.package_key,
+                e.edge_kind, e.line_number, e.start_offset, e.end_offset, e.confidence,
+                ss.symbol_uid AS owner_symbol_uid, ss.name AS owner_name
+         FROM symbol_edges e
+         JOIN files f ON f.id = e.source_file_id
+         JOIN packages p ON p.id = f.package_id
+         LEFT JOIN symbols ss ON ss.id = e.source_symbol_id
+         WHERE ${whereTarget}
+           AND e.edge_kind IN ('calls', 'renders', 'reads_state', 'writes_state')
+         ORDER BY p.package_key ASC, f.rel_path ASC, e.line_number ASC`
+      )
+      .all(...graphParams) as Array<{
+      file_path: string;
+      rel_path: string;
+      content_hash: string;
+      package_key: string;
+      edge_kind: string;
+      line_number: number;
+      start_offset: number;
+      end_offset: number;
+      confidence: string;
+      owner_symbol_uid: string | null;
+      owner_name: string | null;
+    }>;
 
     for (const row of graphRows) {
       if (!candidatePkgSet.has(row.package_key)) continue;

@@ -28,8 +28,13 @@ import { AnalysisSupervisor } from './analysis-supervisor';
 import { STRATA_INSTRUCTIONS } from './instructions';
 import { STRATA_VERSION } from './version';
 import { StrataTelemetry, runWithTelemetryStage } from './engine/telemetry';
-import { defaultSyncCoordinator, resolveMonorepoScope, resolveRealOrExistingAncestor } from './engine/v2';
-import { enforceResponseLimit } from './engine/context-budget';
+import {
+  defaultSyncCoordinator,
+  resolveMonorepoScope,
+  resolveRealOrExistingAncestor,
+  type WorkspaceSyncCoordinator,
+} from './engine/v2';
+import { enforceResponseLimit } from './tools/context-budget';
 import {
   canonicalizePath,
   findMonorepoRoot,
@@ -103,6 +108,7 @@ export function extractSourceBytes(
 
 export interface StrataMcpSessionOptions {
   supervisor?: AnalysisSupervisor;
+  syncCoordinator?: WorkspaceSyncCoordinator;
   daemonSession?: boolean;
   sessionId?: string;
   clientCwd?: string;
@@ -111,6 +117,7 @@ export interface StrataMcpSessionOptions {
 
 export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
   const runner = options.supervisor ?? new AnalysisSupervisor();
+  const syncCoordinator = options.syncCoordinator ?? defaultSyncCoordinator;
   const isDaemonSession = Boolean(options.daemonSession);
   const explicitClientCwd = options.clientCwd?.trim() || undefined;
   const sessionClientCwd = explicitClientCwd ?? process.cwd();
@@ -194,7 +201,7 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
         clientRoots = parseFileRootUris(res.roots ?? []);
         rootsLoadedOnce = true;
         if (warmup && clientRoots[0] && !isBroadOrHomeDirectory(clientRoots[0])) {
-          defaultSyncCoordinator.warmupInBackground(clientRoots[0]);
+          syncCoordinator.warmupInBackground(clientRoots[0]);
         }
         return clientRoots;
       })
@@ -219,7 +226,7 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
     if (server.getClientCapabilities()?.roots) {
       void refreshClientRoots(true);
     } else if (!isBroadOrHomeDirectory(sessionClientCwd)) {
-      defaultSyncCoordinator.warmupInBackground(sessionClientCwd);
+      syncCoordinator.warmupInBackground(sessionClientCwd);
     }
   };
   server.setNotificationHandler(RootsListChangedNotificationSchema, async () => {
@@ -446,7 +453,7 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
               }
             }
             if (existsSync(join(normalizedRoot, '.strata', 'graph.db'))) {
-              defaultSyncCoordinator.startWatching(normalizedRoot);
+              syncCoordinator.startWatching(normalizedRoot);
             }
           }
         }

@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { readSourceFileSync } from '../../source-file';
 import { computeCodeSimilarity } from './shared';
 import type { DuplicateCandidateItem, HealthSignalOptions } from './types';
 
@@ -203,7 +204,11 @@ export function computeDuplicateCandidates(
   const readCached = (filePath: string): string => {
     let cached = fileContentCache.get(filePath);
     if (cached === undefined) {
-      cached = existsSync(filePath) ? readFileSync(filePath, 'utf8') : '';
+      try {
+        cached = existsSync(filePath) ? readSourceFileSync(filePath) : '';
+      } catch {
+        cached = '';
+      }
       fileContentCache.set(filePath, cached);
     }
     return cached;

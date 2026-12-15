@@ -69,89 +69,56 @@ export function executeCallHierarchyQuery(
   const rawDescriptors: RawLocationDescriptor[] = [];
 
   if (direction === 'up' || direction === 'both') {
-    const callerRows = resolved.symbolId
-      ? (db
-          .query(
-            `SELECT sf.path AS file_path, sf.rel_path, sf.content_hash, sp.package_key,
-                    e.line_number, e.start_offset, e.end_offset, e.edge_kind, e.confidence,
-                    e.target_name, ss.symbol_uid AS owner_symbol_uid, ss.name AS owner_name,
-                    ts.symbol_uid AS target_symbol_uid, tf.path AS target_file_path, tf.rel_path AS target_rel_path
-             FROM symbol_edges e
-             JOIN files sf ON sf.id = e.source_file_id
-             JOIN packages sp ON sp.id = sf.package_id
-             LEFT JOIN symbols ss ON ss.id = e.source_symbol_id
-             LEFT JOIN symbols ts ON ts.id = e.target_symbol_id
-             LEFT JOIN files tf ON tf.id = e.target_file_id
-             WHERE (
-                 e.target_symbol_id = ?
-                 OR (e.target_symbol_id IS NULL AND e.target_file_id = ? AND e.target_name = ?)
-                 OR (e.target_file_id IS NULL AND e.target_name = ?)
-               )
-               AND (
-                 e.source_symbol_id IS NULL
-                 OR e.source_symbol_id != ?
-                 OR e.edge_kind IN ('calls', 'listens_event')
-               )
-               AND e.edge_kind IN ('calls', 'renders', 'reads_state', 'writes_state', 'listens_event')
-             ORDER BY sf.path ASC, e.line_number ASC`
-          )
-          .all(
-            resolved.symbolId,
-            resolved.fileId,
-            resolved.symbolName,
-            resolved.symbolName,
-            resolved.symbolId
-          ) as Array<{
-          file_path: string;
-          rel_path: string;
-          content_hash: string;
-          package_key: string;
-          line_number: number;
-          start_offset: number;
-          end_offset: number;
-          edge_kind: string;
-          confidence: string;
-          target_name: string | null;
-          owner_symbol_uid: string | null;
-          owner_name: string | null;
-          target_symbol_uid: string | null;
-          target_file_path: string | null;
-          target_rel_path: string | null;
-        }>)
-      : (db
-          .query(
-            `SELECT sf.path AS file_path, sf.rel_path, sf.content_hash, sp.package_key,
-                    e.line_number, e.start_offset, e.end_offset, e.edge_kind, e.confidence,
-                    e.target_name, ss.symbol_uid AS owner_symbol_uid, ss.name AS owner_name,
-                    ts.symbol_uid AS target_symbol_uid, tf.path AS target_file_path, tf.rel_path AS target_rel_path
-             FROM symbol_edges e
-             JOIN files sf ON sf.id = e.source_file_id
-             JOIN packages sp ON sp.id = sf.package_id
-             LEFT JOIN symbols ss ON ss.id = e.source_symbol_id
-             LEFT JOIN symbols ts ON ts.id = e.target_symbol_id
-             LEFT JOIN files tf ON tf.id = e.target_file_id
-             WHERE (e.target_file_id = ? OR (e.target_file_id IS NULL AND e.target_name = ?))
-               AND (e.source_file_id != ? OR (e.target_name = ? AND e.edge_kind IN ('calls', 'listens_event')))
-               AND e.edge_kind IN ('calls', 'renders', 'reads_state', 'writes_state', 'listens_event')
-             ORDER BY sf.path ASC, e.line_number ASC`
-          )
-          .all(resolved.fileId, resolved.symbolName, resolved.fileId, resolved.symbolName) as Array<{
-          file_path: string;
-          rel_path: string;
-          content_hash: string;
-          package_key: string;
-          line_number: number;
-          start_offset: number;
-          end_offset: number;
-          edge_kind: string;
-          confidence: string;
-          target_name: string | null;
-          owner_symbol_uid: string | null;
-          owner_name: string | null;
-          target_symbol_uid: string | null;
-          target_file_path: string | null;
-          target_rel_path: string | null;
-        }>);
+    const callerWhere = resolved.symbolId
+      ? `(
+             e.target_symbol_id = ?
+             OR (e.target_symbol_id IS NULL AND e.target_file_id = ? AND e.target_name = ?)
+             OR (e.target_file_id IS NULL AND e.target_name = ?)
+           )
+           AND (
+             e.source_symbol_id IS NULL
+             OR e.source_symbol_id != ?
+             OR e.edge_kind IN ('calls', 'listens_event')
+           )`
+      : `(e.target_file_id = ? OR (e.target_file_id IS NULL AND e.target_name = ?))
+           AND (e.source_file_id != ? OR (e.target_name = ? AND e.edge_kind IN ('calls', 'listens_event')))`;
+    const callerParams = resolved.symbolId
+      ? [resolved.symbolId, resolved.fileId, resolved.symbolName, resolved.symbolName, resolved.symbolId]
+      : [resolved.fileId, resolved.symbolName, resolved.fileId, resolved.symbolName];
+
+    const callerRows = db
+      .query(
+        `SELECT sf.path AS file_path, sf.rel_path, sf.content_hash, sp.package_key,
+                e.line_number, e.start_offset, e.end_offset, e.edge_kind, e.confidence,
+                e.target_name, ss.symbol_uid AS owner_symbol_uid, ss.name AS owner_name,
+                ts.symbol_uid AS target_symbol_uid, tf.path AS target_file_path, tf.rel_path AS target_rel_path
+         FROM symbol_edges e
+         JOIN files sf ON sf.id = e.source_file_id
+         JOIN packages sp ON sp.id = sf.package_id
+         LEFT JOIN symbols ss ON ss.id = e.source_symbol_id
+         LEFT JOIN symbols ts ON ts.id = e.target_symbol_id
+         LEFT JOIN files tf ON tf.id = e.target_file_id
+         WHERE ${callerWhere}
+           AND e.edge_kind IN ('calls', 'renders', 'reads_state', 'writes_state', 'listens_event')
+         ORDER BY sf.path ASC, e.line_number ASC`
+      )
+      .all(...callerParams) as Array<{
+      file_path: string;
+      rel_path: string;
+      content_hash: string;
+      package_key: string;
+      line_number: number;
+      start_offset: number;
+      end_offset: number;
+      edge_kind: string;
+      confidence: string;
+      target_name: string | null;
+      owner_symbol_uid: string | null;
+      owner_name: string | null;
+      target_symbol_uid: string | null;
+      target_file_path: string | null;
+      target_rel_path: string | null;
+    }>;
     for (const r of callerRows) {
       if (scopePkgs && !scopePkgs.has(r.package_key)) continue;
       rawDescriptors.push({
@@ -177,89 +144,49 @@ export function executeCallHierarchyQuery(
   }
 
   if (direction === 'down' || direction === 'both') {
-    const calleeRows = resolved.symbolId
-      ? (db
-          .query(
-            `SELECT sf.path AS file_path,
-                    sf.rel_path AS rel_path,
-                    sf.content_hash AS content_hash,
-                    sp.package_key AS package_key,
-                    e.line_number, e.start_offset, e.end_offset, e.edge_kind, e.target_name, e.confidence,
-                    ss.symbol_uid AS owner_symbol_uid, ss.name AS owner_name,
-                    ts.symbol_uid AS target_symbol_uid, ts.name AS target_sym_name,
-                    tf.path AS target_file_path, tf.rel_path AS target_rel_path,
-                    tp.package_key AS target_package_key
-             FROM symbol_edges e
-             JOIN files sf ON sf.id = e.source_file_id
-             JOIN packages sp ON sp.id = sf.package_id
-             LEFT JOIN files tf ON tf.id = e.target_file_id
-             LEFT JOIN packages tp ON tp.id = tf.package_id
-             LEFT JOIN symbols ss ON ss.id = e.source_symbol_id
-             LEFT JOIN symbols ts ON ts.id = e.target_symbol_id
-             WHERE e.source_symbol_id = ?
-               AND e.edge_kind IN ('calls', 'renders', 'outbound_http', 'reads_state', 'writes_state')
-             ORDER BY CASE WHEN e.target_file_id IS NOT NULL THEN 0 ELSE 1 END ASC, e.line_number ASC, e.start_offset ASC`
-          )
-          .all(resolved.symbolId) as Array<{
-          file_path: string;
-          rel_path: string;
-          content_hash: string;
-          package_key: string;
-          line_number: number;
-          start_offset: number;
-          end_offset: number;
-          edge_kind: string;
-          target_name: string;
-          confidence: string;
-          owner_symbol_uid: string | null;
-          owner_name: string | null;
-          target_symbol_uid: string | null;
-          target_sym_name: string | null;
-          target_file_path: string | null;
-          target_rel_path: string | null;
-          target_package_key: string | null;
-        }>)
-      : (db
-          .query(
-            `SELECT sf.path AS file_path,
-                    sf.rel_path AS rel_path,
-                    sf.content_hash AS content_hash,
-                    sp.package_key AS package_key,
-                    e.line_number, e.start_offset, e.end_offset, e.edge_kind, e.target_name, e.confidence,
-                    ss.symbol_uid AS owner_symbol_uid, ss.name AS owner_name,
-                    ts.symbol_uid AS target_symbol_uid, ts.name AS target_sym_name,
-                    tf.path AS target_file_path, tf.rel_path AS target_rel_path,
-                    tp.package_key AS target_package_key
-             FROM symbol_edges e
-             JOIN files sf ON sf.id = e.source_file_id
-             JOIN packages sp ON sp.id = sf.package_id
-             LEFT JOIN files tf ON tf.id = e.target_file_id
-             LEFT JOIN packages tp ON tp.id = tf.package_id
-             LEFT JOIN symbols ss ON ss.id = e.source_symbol_id
-             LEFT JOIN symbols ts ON ts.id = e.target_symbol_id
-             WHERE e.source_file_id = ?
-               AND e.edge_kind IN ('calls', 'renders', 'outbound_http', 'reads_state', 'writes_state')
-             ORDER BY CASE WHEN e.target_file_id IS NOT NULL THEN 0 ELSE 1 END ASC, e.line_number ASC, e.start_offset ASC`
-          )
-          .all(resolved.fileId) as Array<{
-          file_path: string;
-          rel_path: string;
-          content_hash: string;
-          package_key: string;
-          line_number: number;
-          start_offset: number;
-          end_offset: number;
-          edge_kind: string;
-          target_name: string;
-          confidence: string;
-          owner_symbol_uid: string | null;
-          owner_name: string | null;
-          target_symbol_uid: string | null;
-          target_sym_name: string | null;
-          target_file_path: string | null;
-          target_rel_path: string | null;
-          target_package_key: string | null;
-        }>);
+    const calleeWhere = resolved.symbolId ? 'e.source_symbol_id = ?' : 'e.source_file_id = ?';
+    const calleeParam = resolved.symbolId ?? resolved.fileId;
+    const calleeRows = db
+      .query(
+        `SELECT sf.path AS file_path,
+                sf.rel_path AS rel_path,
+                sf.content_hash AS content_hash,
+                sp.package_key AS package_key,
+                e.line_number, e.start_offset, e.end_offset, e.edge_kind, e.target_name, e.confidence,
+                ss.symbol_uid AS owner_symbol_uid, ss.name AS owner_name,
+                ts.symbol_uid AS target_symbol_uid, ts.name AS target_sym_name,
+                tf.path AS target_file_path, tf.rel_path AS target_rel_path,
+                tp.package_key AS target_package_key
+         FROM symbol_edges e
+         JOIN files sf ON sf.id = e.source_file_id
+         JOIN packages sp ON sp.id = sf.package_id
+         LEFT JOIN files tf ON tf.id = e.target_file_id
+         LEFT JOIN packages tp ON tp.id = tf.package_id
+         LEFT JOIN symbols ss ON ss.id = e.source_symbol_id
+         LEFT JOIN symbols ts ON ts.id = e.target_symbol_id
+         WHERE ${calleeWhere}
+           AND e.edge_kind IN ('calls', 'renders', 'outbound_http', 'reads_state', 'writes_state')
+         ORDER BY CASE WHEN e.target_file_id IS NOT NULL THEN 0 ELSE 1 END ASC, e.line_number ASC, e.start_offset ASC`
+      )
+      .all(calleeParam) as Array<{
+      file_path: string;
+      rel_path: string;
+      content_hash: string;
+      package_key: string;
+      line_number: number;
+      start_offset: number;
+      end_offset: number;
+      edge_kind: string;
+      target_name: string;
+      confidence: string;
+      owner_symbol_uid: string | null;
+      owner_name: string | null;
+      target_symbol_uid: string | null;
+      target_sym_name: string | null;
+      target_file_path: string | null;
+      target_rel_path: string | null;
+      target_package_key: string | null;
+    }>;
     for (const r of calleeRows) {
       if (internalOnly && !r.target_file_path) continue;
       if (scopePkgs && (r.target_package_key ? !scopePkgs.has(r.target_package_key) : !scopePkgs.has(r.package_key))) {

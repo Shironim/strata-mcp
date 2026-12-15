@@ -1,6 +1,12 @@
 import { parseTypeScript } from '../source-parser';
 import ts from 'typescript';
 
+/** Remove parenthesized wrappers around an expression. */
+export function unwrapParens(expression: ts.Expression): ts.Expression {
+  while (ts.isParenthesizedExpression(expression)) expression = expression.expression;
+  return expression;
+}
+
 /** Remove syntax-only wrappers without evaluating expressions or resolving identifiers. */
 export function unwrapExpression(expression: ts.Expression): ts.Expression {
   while (ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression)

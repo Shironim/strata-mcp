@@ -1,4 +1,5 @@
 import ts from 'typescript';
+import { unwrapParens } from '../../parsers/ts-syntax';
 import type { ImportBinding } from './types';
 
 export interface StoreSchemaMeta {
@@ -143,16 +144,14 @@ function analyzeBodyMutations(
 
 function unwrapReturnedObjectLiteral(fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration): ts.ObjectLiteralExpression | undefined {
   if (ts.isArrowFunction(fn) && !ts.isBlock(fn.body)) {
-    let expr = fn.body;
-    while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
+    const expr = unwrapParens(fn.body);
     return ts.isObjectLiteralExpression(expr) ? expr : undefined;
   }
   const block = fn.body;
   if (!block || !ts.isBlock(block)) return undefined;
   for (const stmt of block.statements) {
     if (ts.isReturnStatement(stmt) && stmt.expression) {
-      let expr = stmt.expression;
-      while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
+      const expr = unwrapParens(stmt.expression);
       if (ts.isObjectLiteralExpression(expr)) return expr;
     }
   }

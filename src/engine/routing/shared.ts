@@ -1,7 +1,16 @@
-import { parseTypeScript } from '../source-parser';
-import { readSourceFile } from '../source-file';
+import { existsSync } from 'node:fs';
+import { dirname, normalize, resolve } from 'node:path';
 import ts from 'typescript';
 import type { RouteParam } from '../../types';
+import { canonicalizePath } from '../path-resolver';
+import { readSourceFile } from '../source-file';
+import { parseTypeScript } from '../source-parser';
+import {
+  discoverWorkspacePackages,
+  matchOwningPackage,
+  resolvePackageAliasImport,
+  type WorkspacePackageInfo,
+} from '../workspace-packages';
 
 /**
  * Extracts route parameters from a normalized route path string (e.g. [id], [...slug], [[...slug]]).
@@ -67,4 +76,97 @@ export async function extractApiHandlers(filePath: string): Promise<string[]> {
   } catch {
     return [];
   }
+}
+
+export async function loadRouterConfigAst(
+  routerConfigFile: string,
+  projectRoot?: string
+): Promise<{
+  sf: ts.SourceFile;
+  dir: string;
+  absConfig: string;
+  ownerPkg: WorkspacePackageInfo | undefined;
+} | null> {
+  let content: string;
+  try {
+    content = await readSourceFile(routerConfigFile);
+  } catch {
+    return null;
+  }
+  let sf: ts.SourceFile;
+  try {
+    sf = parseTypeScript(routerConfigFile, content);
+  } catch {
+    return null;
+  }
+  const dir = dirname(routerConfigFile);
+  const absConfig = canonicalizePath(routerConfigFile);
+  const rootHint = projectRoot ? canonicalizePath(projectRoot) : dirname(dir);
+  const packages = discoverWorkspacePackages(rootHint);
+  const ownerPkg = matchOwningPackage(absConfig, packages) ?? packages[0];
+  return { sf, dir, absConfig, ownerPkg };
+}
+
+export function collectRouterImports(sf: ts.SourceFile): Map<string, string> {
+  const importMap = new Map<string, string>();
+  for (const statement of sf.statements) {
+    if (
+      ts.isImportDeclaration(statement) &&
+      statement.importClause &&
+      ts.isStringLiteral(statement.moduleSpecifier)
+    ) {
+      const modulePath = statement.moduleSpecifier.text;
+      if (statement.importClause.name) {
+        importMap.set(statement.importClause.name.text, modulePath);
+      }
+      if (
+        statement.importClause.namedBindings &&
+        ts.isNamedImports(statement.importClause.namedBindings)
+      ) {
+        for (const el of statement.importClause.namedBindings.elements) {
+          importMap.set(el.name.text, modulePath);
+        }
+      }
+    }
+  }
+  return importMap;
+}
+
+export function resolveRouterComponentPath(
+  specifier: string,
+  dir: string,
+  ownerPkg: WorkspacePackageInfo | undefined,
+  extensions: readonly string[]
+): string {
+  if (!specifier.startsWith('.') && ownerPkg) {
+    const aliased = resolvePackageAliasImport(specifier, ownerPkg);
+    if (aliased) return normalize(aliased);
+  }
+  const candidate = resolve(dir, specifier);
+  for (const ext of extensions) {
+    const p = candidate + ext;
+    if (existsSync(p)) return normalize(canonicalizePath(p));
+  }
+  return normalize(candidate);
+}
+
+export function findDynamicImportSpecifier(node: ts.Node): string | undefined {
+  let found: string | undefined;
+  const walk = (n: ts.Node) => {
+    if (found) return;
+    if (
+      ts.isCallExpression(n) &&
+      n.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      n.arguments.length > 0
+    ) {
+      const arg = n.arguments[0];
+      if (arg && (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg))) {
+        found = arg.text;
+        return;
+      }
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(node);
+  return found;
 }

@@ -24,104 +24,61 @@ export function executeImpactQuery(
   const candidatePkgSet = new Set(candidatePackages);
 
   // 1. Single-SQL batch CTE: collect consumer render edges & surface DYNAMIC_SPREAD omissions without touching disk
-  const impactRenderRows = resolved.symbolId
-    ? (db
-        .query(
-          `WITH RECURSIVE consumers(file_id, depth) AS (
-             SELECT ?, 0
-             UNION
-             SELECT e.source_file_id, 1
-             FROM symbol_edges e
-             WHERE e.target_file_id IS NULL
-               AND e.target_name = ?
-               AND e.edge_kind = 'renders'
-             UNION
-             SELECT e.source_file_id, c.depth + 1
-             FROM symbol_edges e
-             JOIN consumers c ON e.target_file_id = c.file_id
-             WHERE c.depth < 3 AND e.edge_kind IN ('imports', 'reexports', 'renders')
-           )
-           SELECT f.id AS file_id, f.path, f.rel_path, f.content_hash, p.package_key,
-                  e.line_number, e.start_offset, e.end_offset, e.is_dynamic, e.payload_json,
-                  e.confidence, ss.symbol_uid AS owner_symbol_uid, ss.name AS owner_name
-           FROM (SELECT DISTINCT file_id FROM consumers) c
-           JOIN files f ON f.id = c.file_id
-           JOIN packages p ON p.id = f.package_id
-           JOIN symbol_edges e ON e.source_file_id = f.id
-           LEFT JOIN symbols ss ON ss.id = e.source_symbol_id
-           WHERE e.edge_kind = 'renders'
-             AND (
-               e.target_symbol_id = ?
-               OR (e.target_symbol_id IS NULL AND (e.target_file_id = ? OR e.target_file_id IS NULL) AND e.target_name = ?)
-             )
-             AND (e.source_symbol_id IS NULL OR e.source_symbol_id != ?)
-           ORDER BY p.package_key ASC, f.rel_path ASC, e.line_number ASC`
-        )
-        .all(
-          resolved.fileId,
-          resolved.symbolName,
-          resolved.symbolId,
-          resolved.fileId,
-          resolved.symbolName,
-          resolved.symbolId
-        ) as Array<{
-        file_id: number;
-        path: string;
-        rel_path: string;
-        content_hash: string;
-        package_key: string;
-        line_number: number;
-        start_offset: number;
-        end_offset: number;
-        is_dynamic: number;
-        payload_json: string | null;
-        confidence: string;
-        owner_symbol_uid: string | null;
-        owner_name: string | null;
-      }>)
-    : (db
-        .query(
-          `WITH RECURSIVE consumers(file_id, depth) AS (
-             SELECT ?, 0
-             UNION
-             SELECT e.source_file_id, 1
-             FROM symbol_edges e
-             WHERE e.target_file_id IS NULL
-               AND e.target_name = ?
-               AND e.edge_kind = 'renders'
-             UNION
-             SELECT e.source_file_id, c.depth + 1
-             FROM symbol_edges e
-             JOIN consumers c ON e.target_file_id = c.file_id
-             WHERE c.depth < 3 AND e.edge_kind IN ('imports', 'reexports', 'renders')
-           )
-           SELECT f.id AS file_id, f.path, f.rel_path, f.content_hash, p.package_key,
-                  e.line_number, e.start_offset, e.end_offset, e.is_dynamic, e.payload_json,
-                  e.confidence, ss.symbol_uid AS owner_symbol_uid, ss.name AS owner_name
-           FROM (SELECT DISTINCT file_id FROM consumers WHERE file_id != ?) c
-           JOIN files f ON f.id = c.file_id
-           JOIN packages p ON p.id = f.package_id
-           JOIN symbol_edges e ON e.source_file_id = f.id
-           LEFT JOIN symbols ss ON ss.id = e.source_symbol_id
-           WHERE e.edge_kind = 'renders'
-             AND (e.target_file_id = ? OR e.target_name = ?)
-           ORDER BY p.package_key ASC, f.rel_path ASC, e.line_number ASC`
-        )
-        .all(resolved.fileId, resolved.symbolName, resolved.fileId, resolved.fileId, resolved.symbolName) as Array<{
-        file_id: number;
-        path: string;
-        rel_path: string;
-        content_hash: string;
-        package_key: string;
-        line_number: number;
-        start_offset: number;
-        end_offset: number;
-        is_dynamic: number;
-        payload_json: string | null;
-        confidence: string;
-        owner_symbol_uid: string | null;
-        owner_name: string | null;
-      }>);
+  const cFilter = resolved.symbolId ? '' : ' WHERE file_id != ?';
+  const whereTarget = resolved.symbolId
+    ? `(
+                 e.target_symbol_id = ?
+                 OR (e.target_symbol_id IS NULL AND (e.target_file_id = ? OR e.target_file_id IS NULL) AND e.target_name = ?)
+               )
+               AND (e.source_symbol_id IS NULL OR e.source_symbol_id != ?)`
+    : `(e.target_file_id = ? OR e.target_name = ?)`;
+  const params = resolved.symbolId
+    ? [resolved.fileId, resolved.symbolName, resolved.symbolId, resolved.fileId, resolved.symbolName, resolved.symbolId]
+    : [resolved.fileId, resolved.symbolName, resolved.fileId, resolved.fileId, resolved.symbolName];
+
+  const impactRenderRows = db
+    .query(
+      `WITH RECURSIVE consumers(file_id, depth) AS (
+         SELECT ?, 0
+         UNION
+         SELECT e.source_file_id, 1
+         FROM symbol_edges e
+         WHERE e.target_file_id IS NULL
+           AND e.target_name = ?
+           AND e.edge_kind = 'renders'
+         UNION
+         SELECT e.source_file_id, c.depth + 1
+         FROM symbol_edges e
+         JOIN consumers c ON e.target_file_id = c.file_id
+         WHERE c.depth < 3 AND e.edge_kind IN ('imports', 'reexports', 'renders')
+       )
+       SELECT f.id AS file_id, f.path, f.rel_path, f.content_hash, p.package_key,
+              e.line_number, e.start_offset, e.end_offset, e.is_dynamic, e.payload_json,
+              e.confidence, ss.symbol_uid AS owner_symbol_uid, ss.name AS owner_name
+       FROM (SELECT DISTINCT file_id FROM consumers${cFilter}) c
+       JOIN files f ON f.id = c.file_id
+       JOIN packages p ON p.id = f.package_id
+       JOIN symbol_edges e ON e.source_file_id = f.id
+       LEFT JOIN symbols ss ON ss.id = e.source_symbol_id
+       WHERE e.edge_kind = 'renders'
+         AND ${whereTarget}
+       ORDER BY p.package_key ASC, f.rel_path ASC, e.line_number ASC`
+    )
+    .all(...params) as Array<{
+    file_id: number;
+    path: string;
+    rel_path: string;
+    content_hash: string;
+    package_key: string;
+    line_number: number;
+    start_offset: number;
+    end_offset: number;
+    is_dynamic: number;
+    payload_json: string | null;
+    confidence: string;
+    owner_symbol_uid: string | null;
+    owner_name: string | null;
+  }>;
 
   const impactDescriptors: RawLocationDescriptor[] = [];
   let verification: VerificationTier = 'graph';

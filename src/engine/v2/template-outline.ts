@@ -1,12 +1,15 @@
 import { extname } from 'node:path';
 import ts from 'typescript';
-import { parse as parseSfc } from '@vue/compiler-sfc';
 import { NodeTypes, parse as parseVueDom } from '@vue/compiler-dom';
 import type { SfcBlockMetrics } from '../../plugins/types';
-import { lineStarts, positionFromLineStarts } from '../../utils/source-position';
+import { lineStarts } from '../../utils/source-position';
 import { parseAstro } from '../astro-sfc';
+import { astroOpeningTags } from '../astro-template';
 import { isOverlayRootComponent } from './health-signals';
-import { blockLineCount, offsetSpanLines, parseSvelteLoose } from './sfc-metrics';
+import { blockLineCount, computeJsxBlockMetrics, offsetSpanLines, parseSvelteLoose } from '../sfc-metrics';
+import { parseTypeScript } from '../source-parser';
+import { parseVueSource } from '../vue-parser';
+export { computeJsxBlockMetrics };
 
 export type TemplateOutlineKind = 'overlay' | 'tabs' | 'conditional' | 'form' | 'table' | 'section';
 
@@ -57,35 +60,6 @@ function classifyTagLandmark(
   return null;
 }
 
-/**
- * Computes script vs JSX template line counts for `.tsx` / `.jsx` files by summing
- * top-level (non-nested) JSX element/fragment line spans.
- */
-export function computeJsxBlockMetrics(sf: ts.SourceFile, rawContent: string): SfcBlockMetrics {
-  const totalLines = rawContent.length === 0 ? 0 : rawContent.split('\n').length;
-  const starts = lineStarts(rawContent);
-  let templateLines = 0;
-
-  const visitTopJsx = (node: ts.Node): void => {
-    if (ts.isJsxElement(node) || ts.isJsxFragment(node) || ts.isJsxSelfClosingElement(node)) {
-      const span = offsetSpanLines(starts, rawContent.length, node.getStart(sf), node.getEnd());
-      templateLines += span.lineCount;
-      // Do not double-count nested JSX inside this top-level JSX tree
-      return;
-    }
-    ts.forEachChild(node, visitTopJsx);
-  };
-  visitTopJsx(sf);
-
-  templateLines = Math.min(totalLines, templateLines);
-  return {
-    totalLines,
-    scriptLines: Math.max(0, totalLines - templateLines),
-    scriptSetupLines: 0,
-    templateLines,
-    styleLines: 0,
-  };
-}
 
 function extractVueAttrSummary(node: any): {
   condition?: string;
@@ -134,7 +108,7 @@ function extractVueAttrSummary(node: any): {
 }
 
 function extractVueAnalysis(rawContent: string, filePath: string, totalLines: number): SfcTemplateAnalysis {
-  const parsed = parseSfc(rawContent, { filename: filePath, pad: false });
+  const parsed = parseVueSource(rawContent, { filename: filePath, pad: false });
   const { descriptor } = parsed;
 
   const blockMetrics: SfcBlockMetrics = {
@@ -191,7 +165,7 @@ function extractVueAnalysis(rawContent: string, filePath: string, totalLines: nu
 }
 
 function extractJsxAnalysis(rawContent: string, filePath: string): SfcTemplateAnalysis {
-  const sf = ts.createSourceFile(filePath, rawContent, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX);
+  const sf = parseTypeScript(filePath, rawContent, ts.ScriptKind.TSX);
   const blockMetrics = computeJsxBlockMetrics(sf, rawContent);
   const starts = lineStarts(rawContent);
   const templateOutline: TemplateOutlineItem[] = [];
@@ -418,13 +392,10 @@ function extractAstroAnalysis(rawContent: string, filePath: string, totalLines: 
     const starts = lineStarts(rawContent);
     const tplBase = descriptor.template.loc.start.offset;
     const tpl = descriptor.template.content;
-    // Lightweight paired-tag landmark scanner for Astro templates
-    const openRe = /<([A-Za-z][A-Za-z0-9_.-]*)(?:\s[^>]*)?>/g;
-    let m: RegExpExecArray | null;
-    while ((m = openRe.exec(tpl)) !== null) {
-      const fullTag = m[0];
-      if (fullTag.endsWith('/>')) continue;
-      const tag = m[1]!;
+    // Lightweight paired-tag landmark scanner for Astro templates (comment & expression aware)
+    for (const openTag of astroOpeningTags(tpl)) {
+      if (tpl.slice(openTag.start, openTag.end).endsWith('/>')) continue;
+      const tag = openTag.name;
       const isCandidate =
         isOverlayRootComponent(tag) ||
         tag === 'Tabs' ||
@@ -440,12 +411,12 @@ function extractAstroAnalysis(rawContent: string, filePath: string, totalLines: 
       if (!isCandidate) continue;
 
       const closeTag = `</${tag}>`;
-      const closeIdx = tpl.indexOf(closeTag, m.index + fullTag.length);
+      const closeIdx = tpl.indexOf(closeTag, openTag.end);
       if (closeIdx === -1) continue;
       const span = offsetSpanLines(
         starts,
         rawContent.length,
-        tplBase + m.index,
+        tplBase + openTag.start,
         tplBase + closeIdx + closeTag.length
       );
       const matchedKind = classifyTagLandmark(tag, span.lineCount, 1, false);

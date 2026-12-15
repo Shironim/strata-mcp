@@ -2,6 +2,7 @@ import { basename, dirname, extname, relative } from 'node:path';
 import ts from 'typescript';
 import { defaultPluginRegistry, hashSourceContent } from '../../plugins';
 import { lineStarts } from '../../utils/source-position';
+import { parseTypeScript } from '../source-parser';
 import {
   resolvePackageAliasImport,
   resolveRelativeModuleFile,
@@ -65,13 +66,7 @@ export function extractTier1File(
   const sf =
     doc.isIdentity && facts.sourceFile
       ? facts.sourceFile
-      : ts.createSourceFile(
-          doc.virtualPath,
-          doc.virtualCode,
-          ts.ScriptTarget.Latest,
-          false,
-          ts.ScriptKind.TSX
-        );
+      : parseTypeScript(doc.virtualPath, doc.virtualCode, ts.ScriptKind.TSX);
 
   const symbols: ExtractedSymbol[] = [];
   const edges: ExtractedEdge[] = [];

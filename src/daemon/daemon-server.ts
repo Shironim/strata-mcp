@@ -2,7 +2,11 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { AnalysisSupervisor } from '../analysis-supervisor';
-import { defaultSemanticPool, defaultSyncCoordinator, defaultWarmDbPool } from '../engine/v2';
+import {
+  SemanticProjectPool,
+  WarmDatabasePool,
+  WorkspaceSyncCoordinator,
+} from '../engine/v2';
 import { createMcpServer } from '../mcp';
 import { STRATA_VERSION } from '../version';
 import {
@@ -137,6 +141,9 @@ export async function runStrataDaemonServer(options: {
   }
 
   const sharedSupervisor = new AnalysisSupervisor();
+  const daemonWarmDbPool = new WarmDatabasePool();
+  const daemonSemanticPool = new SemanticProjectPool();
+  const daemonSyncCoordinator = new WorkspaceSyncCoordinator(daemonSemanticPool);
   const activeSessions = new Set<{ sessionId: string; close: () => Promise<void> }>();
   let draining = false;
   let shuttingDown = false;
@@ -167,9 +174,9 @@ export async function runStrataDaemonServer(options: {
       });
       await Promise.allSettled([...activeSessions].map((s) => s.close()));
       await sharedSupervisor.close();
-      defaultSyncCoordinator.closeAll();
-      defaultSemanticPool.disposeAll();
-      defaultWarmDbPool.closeAll();
+      daemonSyncCoordinator.closeAll();
+      daemonSemanticPool.disposeAll();
+      daemonWarmDbPool.closeAll();
     } finally {
       unlinkOwnedDaemonFiles(paths, draining);
       clearTimeout(deadline);
@@ -272,6 +279,7 @@ export async function runStrataDaemonServer(options: {
 
         const mcpServer = createMcpServer({
           supervisor: sharedSupervisor,
+          syncCoordinator: daemonSyncCoordinator,
           daemonSession: true,
           sessionId,
           clientCwd,

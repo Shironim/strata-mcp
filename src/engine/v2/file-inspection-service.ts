@@ -21,6 +21,7 @@ import {
   type OutboundHttpPayload,
 } from './http-boundaries';
 import { openSyncedWorkspaceDb, safeJsonParse } from './service-context';
+import { parseTypeScript } from '../source-parser';
 import { defaultSemanticPool, type SemanticPropInfo } from './semantic';
 import {
   formatSourceRef,
@@ -555,13 +556,7 @@ export async function inspectFile(
     if (resolveTypes) {
       const doc = defaultPluginRegistry.projectFile(targetFile, rawContent, fileRow.content_hash);
       if (doc) {
-        const sf = ts.createSourceFile(
-          doc.virtualPath,
-          doc.virtualCode,
-          ts.ScriptTarget.Latest,
-          true,
-          ts.ScriptKind.TSX
-        );
+        const sf = parseTypeScript(doc.virtualPath, doc.virtualCode, ts.ScriptKind.TSX);
         const calledIdentifiers: Array<{ name: string; origOffset: number }> = [];
         const visitedNames = new Set<string>();
         const collectCalls = (node: ts.Node) => {
