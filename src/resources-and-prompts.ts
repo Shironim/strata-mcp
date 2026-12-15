@@ -3,9 +3,9 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { getLastKnownProjectRoot, isBroadOrHomeDirectory } from './engine/path-resolver';
-import { openSyncedWorkspaceDb } from './engine/v2/service-context';
 import {
   inspectFile,
+  listComponentsIndex,
   mapWorkspace,
   searchCode,
 } from './engine/v2';
@@ -279,47 +279,7 @@ export async function readStrataResource(
   }
 
   if (baseUri === 'strata://components/index') {
-    const { absRoot, db, workspaceRevision } = await openSyncedWorkspaceDb(workspaceRoot);
-    const rows = db
-      .query(
-        `SELECT s.symbol_uid AS symbolId, s.name, p.package_key AS packageKey,
-                f.rel_path AS relPath, f.path AS filePath, f.framework,
-                f.is_page AS isPage, f.is_layout AS isLayout
-         FROM symbols s
-         JOIN files f ON f.id = s.file_id
-         JOIN packages p ON p.id = s.package_id
-         WHERE s.kind = 'component'
-         ORDER BY p.package_key ASC, f.rel_path ASC, s.name ASC
-         LIMIT 150`
-      )
-      .all() as Array<{
-      symbolId: string;
-      name: string;
-      packageKey: string;
-      relPath: string;
-      filePath: string;
-      framework: string;
-      isPage: number;
-      isLayout: number;
-    }>;
-    const totalRow = db
-      .query(`SELECT count(*) AS cnt FROM symbols WHERE kind = 'component'`)
-      .get() as { cnt?: number } | undefined;
-    const payload = {
-      workspaceRoot: absRoot,
-      workspaceRevision,
-      totalComponents: Number(totalRow?.cnt ?? rows.length),
-      components: rows.map((r) => ({
-        symbolId: r.symbolId,
-        name: r.name,
-        packageKey: r.packageKey,
-        relPath: r.relPath,
-        filePath: r.filePath,
-        framework: r.framework,
-        isPage: r.isPage === 1,
-        isLayout: r.isLayout === 1,
-      })),
-    };
+    const payload = await listComponentsIndex(workspaceRoot);
     return {
       contents: [
         {

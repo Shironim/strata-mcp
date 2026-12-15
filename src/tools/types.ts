@@ -1,9 +1,16 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 
+export interface ToolTelemetryHint {
+  itemsFound?: number;
+  sourceBytes?: number;
+  sourcePath?: string;
+}
+
 export interface ToolCallResponse {
   content: Array<{ type: 'text'; text: string }>;
   isError?: boolean;
   structuredContent?: Record<string, unknown>;
+  telemetry?: ToolTelemetryHint;
   [key: string]: unknown;
 }
 

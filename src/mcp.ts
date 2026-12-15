@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { randomUUID } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -29,9 +29,11 @@ import { STRATA_INSTRUCTIONS } from './instructions';
 import { STRATA_VERSION } from './version';
 import { StrataTelemetry, runWithTelemetryStage } from './engine/telemetry';
 import {
-  defaultSyncCoordinator,
+  getActiveEngineRuntime,
   resolveMonorepoScope,
   resolveRealOrExistingAncestor,
+  runWithEngineRuntime,
+  type EngineRuntimeContainer,
   type WorkspaceSyncCoordinator,
 } from './engine/v2';
 import { enforceResponseLimit } from './tools/context-budget';
@@ -47,6 +49,7 @@ import {
 import { parseSourceRef } from './engine/v2/source-ref';
 import { WorkspaceRootRequiredError } from './engine/v2';
 import { formatToolError } from './tools/v2/formatter';
+import type { ToolTelemetryHint } from './tools/types';
 
 export { TOOLS, findTool } from './tools';
 
@@ -61,35 +64,27 @@ export {
 export function extractItemsFound(
   _toolName: string,
   _args: Record<string, unknown>,
-  response: any
+  response: any,
+  telemetryHint?: ToolTelemetryHint
 ): number | undefined {
   if (response?.isError) return 0;
-  const data = response?.structuredContent?.data;
-  if (!data || typeof data !== 'object') return undefined;
-  if (Array.isArray(data.items)) return data.items.length;
-  if (Array.isArray(data.matches)) return data.matches.length;
-  if (Array.isArray(data.packages)) return data.packages.length;
-  if (Array.isArray(data.routes)) return data.routes.length;
-  if (Array.isArray(data.files)) return data.files.length;
-  if (Array.isArray(data.outline)) return data.outline.length;
-  if (typeof data.content === 'string') return 1;
-  return undefined;
+  return telemetryHint?.itemsFound ?? response?.telemetry?.itemsFound;
 }
 
 export function extractSourceBytes(
   toolName: string,
   args: Record<string, unknown>,
   response: any,
-  workspaceRoot: string
+  workspaceRoot: string,
+  telemetryHint?: ToolTelemetryHint
 ): number | undefined {
   if (response?.isError) return undefined;
+  const hint = telemetryHint ?? (response?.telemetry as ToolTelemetryHint | undefined);
+  if (typeof hint?.sourceBytes === 'number') return hint.sourceBytes;
   if (toolName !== 'read_slice' && toolName !== 'inspect_file') return undefined;
   try {
-    const data = response?.structuredContent?.data;
     const candidatePath: unknown =
-      data?.file?.path ??
-      data?.filePath ??
-      data?.path ??
+      hint?.sourcePath ??
       args.path ??
       args.file_path ??
       (typeof args.source_ref === 'string' && args.source_ref.trim()
@@ -108,6 +103,7 @@ export function extractSourceBytes(
 
 export interface StrataMcpSessionOptions {
   supervisor?: AnalysisSupervisor;
+  runtime?: EngineRuntimeContainer;
   syncCoordinator?: WorkspaceSyncCoordinator;
   daemonSession?: boolean;
   sessionId?: string;
@@ -115,9 +111,12 @@ export interface StrataMcpSessionOptions {
   allowedRoot?: string;
 }
 
+const MAX_RESOURCE_JSON_BYTES = 64 * 1024;
+
 export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
-  const runner = options.supervisor ?? new AnalysisSupervisor();
-  const syncCoordinator = options.syncCoordinator ?? defaultSyncCoordinator;
+  const runtime = options.runtime ?? getActiveEngineRuntime();
+  const runner = options.supervisor ?? new AnalysisSupervisor({ runtime });
+  const syncCoordinator = options.syncCoordinator ?? runtime.syncCoordinator;
   const isDaemonSession = Boolean(options.daemonSession);
   const explicitClientCwd = options.clientCwd?.trim() || undefined;
   const sessionClientCwd = explicitClientCwd ?? process.cwd();
@@ -247,11 +246,28 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
       const wsParam = new URLSearchParams(request.params.uri.slice(qIdx + 1)).get('workspace')?.trim();
       assertWithinAllowedRoot(wsParam || undefined, 'Resource workspace');
     }
-    return await runWithRequestAllowedRoot(sessionAllowedRoot, () =>
-      runWithRequestProjectRoot(rootHint, () =>
-        readStrataResource(request.params.uri, rootHint, { allowGlobalFallback: false })
+    const res = await runWithEngineRuntime(runtime, () =>
+      runWithRequestAllowedRoot(sessionAllowedRoot, () =>
+        runWithRequestProjectRoot(rootHint, () =>
+          readStrataResource(request.params.uri, rootHint, { allowGlobalFallback: false })
+        )
       )
     );
+    return {
+      ...res,
+      contents: res.contents.map((item) => {
+        if (item.mimeType !== 'application/json' || typeof item.text !== 'string') return item;
+        if (Buffer.byteLength(item.text, 'utf8') <= MAX_RESOURCE_JSON_BYTES) return item;
+        const bounded = enforceResponseLimit(
+          { content: [{ type: 'text', text: item.text }] },
+          MAX_RESOURCE_JSON_BYTES
+        );
+        return {
+          ...item,
+          text: bounded.content[0]?.text ?? item.text,
+        };
+      }),
+    };
   });
   server.setRequestHandler(ListPromptsRequestSchema, async () => listStrataPrompts());
   server.setRequestHandler(GetPromptRequestSchema, async (request) => {
@@ -261,9 +277,11 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
     const promptWsArg =
       request.params.arguments?.workspace_path?.trim() || request.params.arguments?.root?.trim();
     assertWithinAllowedRoot(promptWsArg || undefined, 'Prompt workspace');
-    return await runWithRequestAllowedRoot(sessionAllowedRoot, () =>
-      runWithRequestProjectRoot(rootHint, () =>
-        getStrataPrompt(request.params.name, request.params.arguments, rootHint, { allowGlobalFallback: false })
+    return await runWithEngineRuntime(runtime, () =>
+      runWithRequestAllowedRoot(sessionAllowedRoot, () =>
+        runWithRequestProjectRoot(rootHint, () =>
+          getStrataPrompt(request.params.name, request.params.arguments, rootHint, { allowGlobalFallback: false })
+        )
       )
     );
   });
@@ -460,9 +478,9 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
 
         const effectiveRoot =
           response?.projectRoot ?? explicitRoot ?? requestRootHint ?? sessionClientCwd;
-        const { projectRoot: _workerRoot, ...cleanResponse } = response;
-        const itemsFound = extractItemsFound(name, args, cleanResponse);
-        const sourceBytes = extractSourceBytes(name, args, cleanResponse, effectiveRoot);
+        const { projectRoot: _workerRoot, telemetry: telemetryHint, ...cleanResponse } = response;
+        const itemsFound = extractItemsFound(name, args, cleanResponse, telemetryHint);
+        const sourceBytes = extractSourceBytes(name, args, cleanResponse, effectiveRoot, telemetryHint);
         const isHandlerError = Boolean(cleanResponse?.isError);
 
         const transportResponse = (() => {

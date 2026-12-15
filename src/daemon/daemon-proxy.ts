@@ -39,30 +39,34 @@ function isPidAlive(pid: number): boolean {
 }
 
 function tryAcquireDaemonLock(lockPath: string): boolean {
-  try {
-    const fd = openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      writeFileSync(fd, JSON.stringify({ pid: process.pid, startedAt: Date.now() }));
-    } finally {
-      closeSync(fd);
-    }
-    return true;
-  } catch (err: any) {
-    if (err?.code !== 'EEXIST') return false;
-    try {
-      const raw = readFileSync(lockPath, 'utf8');
-      const parsed = JSON.parse(raw) as { pid?: number; startedAt?: number };
-      const staleByPid = typeof parsed.pid === 'number' && !isPidAlive(parsed.pid);
-      const staleByAge = typeof parsed.startedAt === 'number' && Date.now() - parsed.startedAt > LOCK_STALE_MS;
-      if (staleByPid || staleByAge) {
-        unlinkSync(lockPath);
-        return tryAcquireDaemonLock(lockPath);
+      const fd = openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+      try {
+        writeFileSync(fd, JSON.stringify({ pid: process.pid, startedAt: Date.now() }));
+      } finally {
+        closeSync(fd);
       }
-    } catch {
-      // Lock might be mid-write or already released.
+      return true;
+    } catch (err: any) {
+      if (err?.code !== 'EEXIST') return false;
+      let removedStale = false;
+      try {
+        const raw = readFileSync(lockPath, 'utf8');
+        const parsed = JSON.parse(raw) as { pid?: number; startedAt?: number };
+        const staleByPid = typeof parsed.pid === 'number' && !isPidAlive(parsed.pid);
+        const staleByAge = typeof parsed.startedAt === 'number' && Date.now() - parsed.startedAt > LOCK_STALE_MS;
+        if (staleByPid || staleByAge) {
+          unlinkSync(lockPath);
+          removedStale = true;
+        }
+      } catch {
+        // Lock might be mid-write or already released.
+      }
+      if (!removedStale) return false;
     }
-    return false;
   }
+  return false;
 }
 
 function releaseLock(lockPath: string): void {
@@ -301,6 +305,9 @@ export async function runStrataDaemonProxy(options: {
   let cachedInitLine: string | undefined;
   let cachedInitializedLine: string | undefined;
   let replayInitId: string | number | null | undefined = undefined;
+  let awaitingReplayInitAck = false;
+  let replayInitAckResolve: (() => void) | undefined;
+  let replayInitAckReject: ((err: Error) => void) | undefined;
   let pendingClientInitId: string | number | undefined = undefined;
 
   const inFlight = new Map<string | number, { rawLine: string; idempotent: boolean; retried: boolean }>();
@@ -333,6 +340,13 @@ export async function runStrataDaemonProxy(options: {
   const shutdown = (code = 0) => {
     if (stopping) return;
     stopping = true;
+    if (awaitingReplayInitAck) {
+      awaitingReplayInitAck = false;
+      const rejectAck = replayInitAckReject;
+      replayInitAckResolve = undefined;
+      replayInitAckReject = undefined;
+      rejectAck?.(new Error('Proxy shutting down before replay initialize ack.'));
+    }
     process.stdin.off('data', onStdinData);
     process.stdin.off('end', onStdinEnd);
     process.stdin.off('close', onStdinEnd);
@@ -366,6 +380,13 @@ export async function runStrataDaemonProxy(options: {
             const respId = parsed.id as string | number;
             if (replayInitId !== undefined && respId === replayInitId) {
               replayInitId = undefined;
+              if (awaitingReplayInitAck) {
+                awaitingReplayInitAck = false;
+                const resolveAck = replayInitAckResolve;
+                replayInitAckResolve = undefined;
+                replayInitAckReject = undefined;
+                resolveAck?.();
+              }
               continue;
             }
             if (pendingClientInitId !== undefined && respId === pendingClientInitId) {
@@ -396,6 +417,13 @@ export async function runStrataDaemonProxy(options: {
       if (stopping || stdinEnded) {
         shutdown(0);
         return;
+      }
+      if (awaitingReplayInitAck) {
+        awaitingReplayInitAck = false;
+        const rejectAck = replayInitAckReject;
+        replayInitAckResolve = undefined;
+        replayInitAckReject = undefined;
+        rejectAck?.(new Error('Daemon disconnected before replay initialize ack.'));
       }
       triggerReconnect();
     };
@@ -445,12 +473,65 @@ export async function runStrataDaemonProxy(options: {
             pendingClientInitId = cachedInitId;
             inFlight.delete(cachedInitId);
             replayInitId = undefined;
+            activeSocket.write(`${cachedInitLine}\n`);
+            if (cachedInitializedLine) {
+              activeSocket.write(`${cachedInitializedLine}\n`);
+            }
           } else {
             replayInitId = cachedInitId;
-          }
-          activeSocket.write(`${cachedInitLine}\n`);
-          if (cachedInitializedLine) {
-            activeSocket.write(`${cachedInitializedLine}\n`);
+            let ackPromise: Promise<void> | undefined;
+            if (replayInitId !== undefined) {
+              awaitingReplayInitAck = true;
+              ackPromise = new Promise<void>((resolve, reject) => {
+                const timer = setTimeout(() => {
+                  if (awaitingReplayInitAck) {
+                    awaitingReplayInitAck = false;
+                    replayInitAckResolve = undefined;
+                    replayInitAckReject = undefined;
+                    reject(new Error('Timed out waiting for daemon initialize ack on reconnect.'));
+                  }
+                }, 5000);
+                replayInitAckResolve = () => {
+                  clearTimeout(timer);
+                  resolve();
+                };
+                replayInitAckReject = (err: Error) => {
+                  clearTimeout(timer);
+                  reject(err);
+                };
+              });
+            }
+            activeSocket.write(`${cachedInitLine}\n`);
+            if (ackPromise) {
+              try {
+                await ackPromise;
+              } catch (ackErr) {
+                replayInitId = undefined;
+                awaitingReplayInitAck = false;
+                for (const [reqId] of [...inFlight.entries()]) {
+                  inFlight.delete(reqId);
+                  process.stdout.write(
+                    `${JSON.stringify({
+                      jsonrpc: '2.0',
+                      id: reqId,
+                      error: {
+                        code: -32000,
+                        message: ackErr instanceof Error ? ackErr.message : 'Strata daemon reconnect handshake failed.',
+                      },
+                    })}\n`
+                  );
+                }
+                pendingWhileReconnecting.length = 0;
+                reconnecting = false;
+                if (!stopping && !stdinEnded) {
+                  process.stdin.resume();
+                }
+                return;
+              }
+            }
+            if (cachedInitializedLine && !activeSocket.destroyed) {
+              activeSocket.write(`${cachedInitializedLine}\n`);
+            }
           }
         }
 

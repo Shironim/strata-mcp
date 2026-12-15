@@ -402,11 +402,11 @@ describe('strata-mcp P1 daemon & transport regressions', () => {
           const replayedInit = await reader.nextLine();
           expect(replayedInit.method).toBe('initialize');
           expect(replayedInit.id).toBe(1);
+          sock.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { swallowed: true } })}\n`);
           await reader.nextLine(); // notifications/initialized
 
           sock.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'roots/list', params: { seq: 2 } })}\n`);
           await new Promise((r) => setTimeout(r, 20));
-          sock.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { swallowed: true } })}\n`);
           const pingReq = await reader.nextLine();
           sock.write(`${JSON.stringify({ jsonrpc: '2.0', id: pingReq.id, result: { pong: true } })}\n`);
         }
@@ -614,8 +614,8 @@ describe('strata-mcp P1 daemon & transport regressions', () => {
         if (idx === 4) {
           const replayInit = await reader.nextLine();
           expect(replayInit.method).toBe('initialize');
-          await reader.nextLine(); // notifications/initialized
           sock.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { swallowedAfterInit: true } })}\n`);
+          await reader.nextLine(); // notifications/initialized
           const ping2 = await reader.nextLine();
           sock.write(`${JSON.stringify({ jsonrpc: '2.0', id: ping2.id, result: { step: 4 } })}\n`);
         }
@@ -666,5 +666,76 @@ describe('strata-mcp P1 daemon & transport regressions', () => {
     expect((initErr.error as { code: number }).code).toBe(-32000);
     expect(await failProxy.waitForExit()).toBe(1);
     expect(failProxy.lines().filter((m) => m.id === 1)).toHaveLength(1);
+  });
+
+  test('daemon proxy waits for initialize ack before replaying notifications/initialized and idempotent tools/call', async () => {
+    let connCount = 0;
+    const conn2Methods: string[] = [];
+    const { dir } = await listenUnixServer((sock) => {
+      cleanupSockets.push(sock);
+      const idx = ++connCount;
+
+      void (async () => {
+        const { rawLine, leftover } = await readHandshakeLine(sock, 3000);
+        const hello = JSON.parse(rawLine) as { version: string; buildHash: string };
+        const ack = JSON.stringify({
+          type: 'hello_ack',
+          daemonPid: process.pid,
+          version: hello.version,
+          buildHash: hello.buildHash,
+        });
+        sock.write(`${ack}\n`);
+        const reader = attachLineReader(sock, leftover);
+
+        if (idx === 1) {
+          const initReq = await reader.nextLine();
+          sock.write(`${JSON.stringify({ jsonrpc: '2.0', id: initReq.id, result: { ok: 'init-1' } })}\n`);
+          await reader.nextLine(); // notifications/initialized
+          const callReq = await reader.nextLine();
+          expect(callReq.method).toBe('tools/call');
+          // Kill daemon mid-request
+          sock.destroy();
+          return;
+        }
+
+        if (idx === 2) {
+          const replayInit = await reader.nextLine();
+          conn2Methods.push(String(replayInit.method));
+          // Hold initialize ack briefly; proxy must NOT send notifications/initialized or tools/call yet
+          await new Promise((r) => setTimeout(r, 40));
+          expect(conn2Methods).toEqual(['initialize']);
+          sock.write(`${JSON.stringify({ jsonrpc: '2.0', id: replayInit.id, result: { ok: 'init-2' } })}\n`);
+
+          const notif = await reader.nextLine();
+          conn2Methods.push(String(notif.method));
+          const replayedCall = await reader.nextLine();
+          conn2Methods.push(String(replayedCall.method));
+          sock.write(
+            `${JSON.stringify({
+              jsonrpc: '2.0',
+              id: replayedCall.id,
+              result: { content: [{ type: 'text', text: 'replayed-ok' }] },
+            })}\n`
+          );
+        }
+      })();
+    });
+
+    const proxy = spawnProxyProcess(dir);
+    proxy.proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })}\n`);
+    await proxy.waitForLine((m) => m.id === 1 && 'result' in m);
+    proxy.proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+    proxy.proc.stdin.write(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: 42,
+        method: 'tools/call',
+        params: { name: 'search_code', arguments: { root: '/tmp/x', query: 'foo' } },
+      })}\n`
+    );
+
+    const callResp = await proxy.waitForLine((m) => m.id === 42 && 'result' in m);
+    expect((callResp.result as { content: Array<{ text: string }> }).content[0]?.text).toBe('replayed-ok');
+    expect(conn2Methods).toEqual(['initialize', 'notifications/initialized', 'tools/call']);
   });
 });

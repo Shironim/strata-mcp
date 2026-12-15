@@ -20,7 +20,7 @@ import {
   getLastKnownProjectRoot,
   isBroadOrHomeDirectory,
 } from '../../engine/path-resolver';
-import type { McpToolDefinition, ToolCallResponse } from '../types';
+import type { McpToolDefinition, ToolCallResponse, ToolTelemetryHint } from '../types';
 import { V2_TOOL_CATALOG, type StrataToolName } from './catalog';
 import {
   fitEnvelopeResponseToBudget,
@@ -155,7 +155,13 @@ async function handleMapWorkspace(args: Record<string, unknown>): Promise<ToolCa
     if (view === 'health' && budgetOpts.maxBytes === undefined) {
       budgetOpts.maxBytes = DEFAULT_HEALTH_BUDGET_BYTES;
     }
-    return fitEnvelopeResponseToBudget(env, format, formatWorkspaceMapText, budgetOpts);
+    const itemsFound =
+      env.data.packages?.length ??
+      env.data.routes?.length ??
+      env.data.files?.length ??
+      env.data.flows?.length;
+    const response = fitEnvelopeResponseToBudget(env, format, formatWorkspaceMapText, budgetOpts);
+    return itemsFound !== undefined ? { ...response, telemetry: { itemsFound } } : response;
   } catch (err) {
     return formatToolError(err);
   }
@@ -173,12 +179,17 @@ async function handleInspectFile(args: Record<string, unknown>): Promise<ToolCal
       resolveTypes: typeof args.resolve_types === 'boolean' ? args.resolve_types : true,
       expectedRevision: resolveExpectedRevision(args),
     });
-    return fitEnvelopeResponseToBudget(
+    const response = fitEnvelopeResponseToBudget(
       env,
       format,
       formatFileInspectionText,
       resolveBudgetOptions(args, format, false)
     );
+    const telemetry: ToolTelemetryHint = {
+      ...(env.data.outline ? { itemsFound: env.data.outline.length } : {}),
+      ...(env.data.filePath ? { sourcePath: env.data.filePath } : {}),
+    };
+    return { ...response, telemetry };
   } catch (err) {
     return formatToolError(err);
   }
@@ -225,12 +236,16 @@ async function handleQueryGraph(args: Record<string, unknown>): Promise<ToolCall
       cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
       expectedRevision: resolveExpectedRevision(args),
     });
-    return fitEnvelopeResponseToBudget(
+    const response = fitEnvelopeResponseToBudget(
       env,
       format,
       formatGraphQueryText,
       resolveBudgetOptions(args, format, false)
     );
+    return {
+      ...response,
+      ...(env.data.items ? { telemetry: { itemsFound: env.data.items.length } } : {}),
+    };
   } catch (err) {
     return formatToolError(err);
   }
@@ -256,12 +271,19 @@ async function handleReadSlice(args: Record<string, unknown>): Promise<ToolCallR
       maxLines: typeof args.max_lines === 'number' ? args.max_lines : undefined,
       expectedRevision: resolveExpectedRevision(args),
     });
-    return fitEnvelopeResponseToBudget(
+    const response = fitEnvelopeResponseToBudget(
       env,
       format,
       formatSourceSliceText,
       resolveBudgetOptions(args, format, false)
     );
+    return {
+      ...response,
+      telemetry: {
+        itemsFound: typeof env.data.content === 'string' ? 1 : undefined,
+        sourcePath: env.data.filePath,
+      },
+    };
   } catch (err) {
     return formatToolError(err);
   }
@@ -287,12 +309,16 @@ async function handleSearchCode(args: Record<string, unknown>): Promise<ToolCall
       cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
       expectedRevision: resolveExpectedRevision(args),
     });
-    return fitEnvelopeResponseToBudget(
+    const response = fitEnvelopeResponseToBudget(
       env,
       format,
       formatCodeSearchText,
       resolveBudgetOptions(args, format, false)
     );
+    return {
+      ...response,
+      telemetry: { itemsFound: env.data.matches.length },
+    };
   } catch (err) {
     return formatToolError(err);
   }
