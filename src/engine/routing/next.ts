@@ -1,19 +1,22 @@
 import { nextAppFileType } from './next-app-file';
 import { parseTypeScript } from '../source-parser';
 import { readSourceFile } from '../source-file';
-import { basename, dirname, extname, normalize, relative } from 'node:path';
+import { dirname, normalize, relative } from 'node:path';
 import ts from 'typescript';
 import { unwrapExpression } from '../parsers/ts-syntax';
 import { collectFiles } from '../collector';
-import { contains } from '../project-ownership';
 import { deriveNextEffectiveConfig } from '../next-effective-config';
 import type { NextSegmentConfigContract, RouteInfo } from '../../types';
-import { extractRouteParams, extractApiHandlers } from './shared';
+import { collectLayoutChain, extractRouteParams, extractApiHandlers, type RouteScanDiagnostic } from './shared';
 
 /**
  * Extracts Next.js App Router segment configuration via TypeScript AST.
  */
-export function extractNextSegmentConfig(content: string): NextSegmentConfigContract | undefined {
+export function extractNextSegmentConfig(
+  content: string,
+  diagnostics?: RouteScanDiagnostic[],
+  filePath?: string
+): NextSegmentConfigContract | undefined {
   if (
     !content.includes('dynamic') &&
     !content.includes('revalidate') &&
@@ -32,7 +35,12 @@ export function extractNextSegmentConfig(content: string): NextSegmentConfigCont
   let sourceFile: ts.SourceFile;
   try {
     sourceFile = parseTypeScript('segment-config.ts', content, ts.ScriptKind.TSX);
-  } catch {
+  } catch (err) {
+    diagnostics?.push({
+      code: 'NEXT_SEGMENT_CONFIG_PARSE_FAILED',
+      reason: `Failed to parse Next.js segment config: ${err instanceof Error ? err.message : String(err)}`,
+      ...(filePath ? { filePath } : {}),
+    });
     return undefined;
   }
 
@@ -154,26 +162,15 @@ export function extractNextSegmentConfig(content: string): NextSegmentConfigCont
 export { nextAppFileType } from './next-app-file';
 
 /** Scans a Next.js App Router directory and builds its route manifest. */
-export async function scanNextAppRouter(baseDir: string): Promise<RouteInfo[]> {
+export async function scanNextAppRouter(
+  baseDir: string,
+  diagnostics?: RouteScanDiagnostic[]
+): Promise<RouteInfo[]> {
   const files = await collectFiles(baseDir);
   const routes: RouteInfo[] = [];
 
   // Index all layout files
   const layoutFiles = files.filter(file => nextAppFileType(file) === 'layout');
-
-  function getLayoutChain(fileDir: string): string[] {
-    const chain: string[] = [];
-    let cur = fileDir;
-    while (contains(baseDir, cur)) {
-      const match = layoutFiles.find((l) => dirname(l) === cur);
-      if (match) {
-        chain.unshift(normalize(match));
-      }
-      if (cur === baseDir) break;
-      cur = dirname(cur);
-    }
-    return chain;
-  }
 
   for (const file of files) {
     const routeType = nextAppFileType(file);
@@ -211,15 +208,19 @@ export async function scanNextAppRouter(baseDir: string): Promise<RouteInfo[]> {
 
     try {
       const content = await readSourceFile(file);
-      segmentConfig = extractNextSegmentConfig(content);
+      segmentConfig = extractNextSegmentConfig(content, diagnostics, file);
       if (routeType === 'api') {
-        handlers = await extractApiHandlers(file);
+        handlers = await extractApiHandlers(file, diagnostics);
       }
-    } catch {
-      // Ignore read errors
+    } catch (err) {
+      diagnostics?.push({
+        code: 'NEXT_ROUTE_READ_FAILED',
+        reason: `Failed to read Next.js route file: ${err instanceof Error ? err.message : String(err)}`,
+        filePath: file,
+      });
     }
 
-    const layouts = getLayoutChain(fileDir);
+    const layouts = collectLayoutChain(baseDir, fileDir, layoutFiles);
     const effective = ['page', 'layout', 'api'].includes(routeType)
       ? await deriveNextEffectiveConfig(routeType === 'api' ? [file] : [...layouts, file], extractNextSegmentConfig)
       : undefined;

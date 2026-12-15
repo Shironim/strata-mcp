@@ -56,3 +56,14 @@ export function collapseCompoundFamily(name: string): string {
   }
   return name;
 }
+
+const OVERLAY_ROOT_RE = /(?:Dialog|Modal|Sheet|Drawer)$/;
+
+/**
+ * Returns true when a rendered component represents an overlay/dialog root
+ * rather than a compound sub-part like `DialogContent` or `SheetHeader`.
+ */
+export function isOverlayRootComponent(name: string): boolean {
+  if (isCompoundSubPart(name)) return false;
+  return OVERLAY_ROOT_RE.test(name);
+}

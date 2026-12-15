@@ -1,10 +1,9 @@
 import { existsSync } from 'node:fs';
 import { readSourceFile } from '../source-file';
-import { basename, dirname, extname, join, normalize, relative, resolve } from 'node:path';
+import { basename, dirname, extname, normalize, relative, resolve } from 'node:path';
 import { collectFiles } from '../collector';
-import { contains } from '../project-ownership';
 import type { RouteInfo, RouteType } from '../../types';
-import { extractRouteParams, extractApiHandlers } from './shared';
+import { collectLayoutChain, extractRouteParams, extractApiHandlers } from './shared';
 
 /**
  * Scans an Astro src/pages directory and builds its route manifest.
@@ -53,20 +52,6 @@ export async function scanSvelteKitRoutes(baseDir: string): Promise<RouteInfo[]>
     return b.startsWith('+layout.') && (b.endsWith('.svelte') || b.endsWith('.ts') || b.endsWith('.js'));
   });
 
-  function getLayoutChain(fileDir: string): string[] {
-    const chain: string[] = [];
-    let cur = fileDir;
-    while (contains(baseDir, cur)) {
-      const match = layoutFiles.find((l) => dirname(l) === cur && basename(l).endsWith('.svelte'));
-      if (match) {
-        chain.unshift(normalize(match));
-      }
-      if (cur === baseDir) break;
-      cur = dirname(cur);
-    }
-    return chain;
-  }
-
   for (const file of files) {
     const b = basename(file);
     if (!b.startsWith('+page.') && !b.startsWith('+layout.') && !b.startsWith('+server.')) {
@@ -103,7 +88,10 @@ export async function scanSvelteKitRoutes(baseDir: string): Promise<RouteInfo[]>
       handlers = await extractApiHandlers(file);
     }
 
-    const layouts = routeType === 'page' ? getLayoutChain(fileDir) : undefined;
+    const layouts =
+      routeType === 'page'
+        ? collectLayoutChain(baseDir, fileDir, layoutFiles, (l) => basename(l).endsWith('.svelte'))
+        : undefined;
 
     routes.push({
       path: normalizedPath,
@@ -229,7 +217,10 @@ function extractInertiaPageLayouts(content: string, pageFile: string, baseDir: s
   return rawSpecs.map((spec) => resolveInertiaLayoutSpecifier(spec, pageFile, baseDir));
 }
 
-export async function scanInertiaPages(baseDir: string): Promise<RouteInfo[]> {
+export async function scanInertiaPages(
+  baseDir: string,
+  diagnostics?: Array<{ code: string; reason: string; filePath?: string }>
+): Promise<RouteInfo[]> {
   const files = await collectFiles(baseDir);
   const routes: RouteInfo[] = [];
 
@@ -285,8 +276,12 @@ export async function scanInertiaPages(baseDir: string): Promise<RouteInfo[]> {
     try {
       const content = await readSourceFile(file);
       layouts = extractInertiaPageLayouts(content, file, baseDir);
-    } catch {
-      // ignore
+    } catch (err) {
+      diagnostics?.push({
+        code: 'ROUTE_LAYOUT_READ_FAILED',
+        reason: `Failed to read Inertia page for layout extraction: ${err instanceof Error ? err.message : String(err)}`,
+        filePath: file,
+      });
     }
 
     routes.push({

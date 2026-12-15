@@ -3,6 +3,7 @@ import { dirname, normalize, resolve } from 'node:path';
 import ts from 'typescript';
 import type { RouteParam } from '../../types';
 import { canonicalizePath } from '../path-resolver';
+import { contains } from '../project-ownership';
 import { readSourceFile } from '../source-file';
 import { parseTypeScript } from '../source-parser';
 import {
@@ -50,10 +51,19 @@ export function extractRouteParams(routePath: string): RouteParam[] {
   return params;
 }
 
+export interface RouteScanDiagnostic {
+  code: string;
+  reason: string;
+  filePath?: string;
+}
+
 /**
  * Extracts exported HTTP methods (GET, POST, etc.) from an API route file.
  */
-export async function extractApiHandlers(filePath: string): Promise<string[]> {
+export async function extractApiHandlers(
+  filePath: string,
+  diagnostics?: RouteScanDiagnostic[]
+): Promise<string[]> {
   try {
     const content = await readSourceFile(filePath);
     const methods = new Set<string>();
@@ -73,14 +83,20 @@ export async function extractApiHandlers(filePath: string): Promise<string[]> {
     }
     const handlers = httpMethods.filter(method => methods.has(method));
     return handlers.length > 0 ? handlers : ['ALL'];
-  } catch {
+  } catch (err) {
+    diagnostics?.push({
+      code: 'ROUTE_HANDLER_READ_FAILED',
+      reason: `Failed to extract API handlers: ${err instanceof Error ? err.message : String(err)}`,
+      filePath,
+    });
     return [];
   }
 }
 
 export async function loadRouterConfigAst(
   routerConfigFile: string,
-  projectRoot?: string
+  projectRoot?: string,
+  diagnostics?: RouteScanDiagnostic[]
 ): Promise<{
   sf: ts.SourceFile;
   dir: string;
@@ -90,13 +106,23 @@ export async function loadRouterConfigAst(
   let content: string;
   try {
     content = await readSourceFile(routerConfigFile);
-  } catch {
+  } catch (err) {
+    diagnostics?.push({
+      code: 'ROUTER_CONFIG_READ_FAILED',
+      reason: `Failed to read router config: ${err instanceof Error ? err.message : String(err)}`,
+      filePath: routerConfigFile,
+    });
     return null;
   }
   let sf: ts.SourceFile;
   try {
     sf = parseTypeScript(routerConfigFile, content);
-  } catch {
+  } catch (err) {
+    diagnostics?.push({
+      code: 'ROUTER_CONFIG_PARSE_FAILED',
+      reason: `Failed to parse router config: ${err instanceof Error ? err.message : String(err)}`,
+      filePath: routerConfigFile,
+    });
     return null;
   }
   const dir = dirname(routerConfigFile);
@@ -169,4 +195,28 @@ export function findDynamicImportSpecifier(node: ts.Node): string | undefined {
   };
   walk(node);
   return found;
+}
+
+/**
+ * Walks up from `fileDir` to `baseDir`, collecting matching layout files ordered root-to-leaf.
+ */
+export function collectLayoutChain(
+  baseDir: string,
+  fileDir: string,
+  layoutFiles: string[],
+  matchLayout?: (layoutFile: string) => boolean
+): string[] {
+  const chain: string[] = [];
+  let cur = fileDir;
+  while (contains(baseDir, cur)) {
+    const match = layoutFiles.find(
+      (l) => dirname(l) === cur && (!matchLayout || matchLayout(l))
+    );
+    if (match) {
+      chain.unshift(normalize(match));
+    }
+    if (cur === baseDir) break;
+    cur = dirname(cur);
+  }
+  return chain;
 }

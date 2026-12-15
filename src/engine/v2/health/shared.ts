@@ -1,16 +1,5 @@
-import { collapseCompoundFamily, isCompoundSubPart } from '../../compound-family';
-export { collapseCompoundFamily, isCompoundSubPart };
-
-const OVERLAY_ROOT_RE = /(?:Dialog|Modal|Sheet|Drawer)$/;
-
-/**
- * Returns true when a rendered component represents an overlay/dialog root
- * rather than a compound sub-part like `DialogContent` or `SheetHeader`.
- */
-export function isOverlayRootComponent(name: string): boolean {
-  if (isCompoundSubPart(name)) return false;
-  return OVERLAY_ROOT_RE.test(name);
-}
+import { collapseCompoundFamily, isCompoundSubPart, isOverlayRootComponent } from '../../compound-family';
+export { collapseCompoundFamily, isCompoundSubPart, isOverlayRootComponent };
 
 /**
  * Normalizes a symbol source slice by stripping comments and collapsing whitespace

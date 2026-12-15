@@ -3,8 +3,7 @@ import { canonicalizePath } from '../path-resolver';
 import type { ServiceRuntimeOptions } from './contracts';
 import { StaleRevisionError } from './errors';
 import { getWorkspaceRevision, type FastSyncStats } from './fast-sync';
-import { defaultWarmDbPool } from './schema-v3';
-import { defaultSyncCoordinator } from './sync-coordinator';
+import { getActiveEngineRuntime } from './runtime-container';
 import { resolveMonorepoScope } from './workspace-packages';
 
 export interface ResolvedServiceWorkspace {
@@ -37,17 +36,19 @@ export async function openSyncedWorkspaceDb(
         impliedPackageKey: undefined,
       }
     : resolveMonorepoScope(workspaceRoot);
+  const runtime = getActiveEngineRuntime();
   const absRoot = monorepoScope.workspaceRoot;
   const effectivePackageKey = options.packageKey ?? monorepoScope.impliedPackageKey;
-  const db = options.db ?? defaultWarmDbPool.get(absRoot, { dbFilename: options.dbFilename });
+  const db = options.db ?? runtime.dbPool.get(absRoot, { dbFilename: options.dbFilename });
 
   let syncStats: FastSyncStats | undefined;
-  const coordinator = options.syncCoordinator ?? defaultSyncCoordinator;
+  const coordinator = options.syncCoordinator ?? runtime.syncCoordinator;
+  const semanticPool = options.semanticPool ?? runtime.semanticPool;
   if (!options.skipSync) {
     syncStats = await coordinator.ensureSynced(absRoot, {
       db,
       ...(options.dbFilename ? { dbFilename: options.dbFilename } : {}),
-      ...(options.semanticPool ? { semanticPool: options.semanticPool } : {}),
+      semanticPool,
       ...(options.syncPackageScoped ? { packageKey: effectivePackageKey } : {}),
       ...(options.forceSync ? { force: true } : {}),
     });
@@ -83,17 +84,8 @@ export function assertExpectedRevision(
   }
 }
 
-/**
- * Parses a nullable JSON string safely, returning `fallback` on null/empty/malformed input.
- */
-export function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
+import { safeJsonParse } from '../../utils/json';
+export { safeJsonParse };
 
 /**
  * Normalizes a relative path prefix to forward slashes without leading slashes.
