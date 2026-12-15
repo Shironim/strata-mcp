@@ -1,12 +1,20 @@
 import { extname } from 'node:path';
 import { parseAstro } from '../engine/astro-sfc';
-import { astroExpressionEnd } from '../engine/astro-template';
-import { blockLineCount as astroBlockLineCount } from '../engine/sfc-metrics';
+import { getOrParseSfcIr } from './sfc-ir-cache';
+import { scanRoutesAsEntries } from './route-adapter';
+import { astroExpressionEnd, astroOpeningTags } from '../engine/astro-template';
+import { blockLineCount as astroBlockLineCount, offsetSpanLines } from '../engine/sfc-metrics';
+import { isOverlayRootComponent } from '../engine/compound-family';
+import { lineStarts } from '../utils/source-position';
+import { classifyTagLandmark } from './template-outline-helpers';
 import { VirtualDocumentBuilder } from './virtual-doc';
 import type {
   FrameworkPlugin,
   ProjectionOmission,
+  SfcBlockKind,
   SfcBlockMetrics,
+  SfcTemplateAnalysis,
+  TemplateOutlineItem,
   Tier1FileFacts,
   Tier1TemplateComponentUsage,
   VirtualDocument,
@@ -33,7 +41,13 @@ function projectAstroFile(
   let hasClientIsland = false;
   let clientDirective: string | undefined;
 
-  const descriptor = parseAstro(content, filePath);
+  const descriptor = getOrParseSfcIr(
+    'astro',
+    filePath,
+    content,
+    () => parseAstro(content, filePath),
+    sourceHash
+  );
 
   if (descriptor.frontmatter) {
     builder
@@ -253,5 +267,88 @@ export const astroPlugin: FrameworkPlugin = {
   projectAndExtract(filePath: string, content: string, sourceHash: string) {
     const { doc, scan } = projectAstroFile(filePath, content, sourceHash);
     return { doc, facts: buildAstroTier1Facts(scan) };
+  },
+
+  locateBlock(raw: string, filePath: string, block: SfcBlockKind): { start: number; end: number } | null {
+    const desc = getOrParseSfcIr('astro', filePath, raw, () => parseAstro(raw, filePath));
+    if ((block === 'scriptSetup' || block === 'script') && desc.frontmatter) {
+      return { start: desc.frontmatter.loc.start.offset, end: desc.frontmatter.loc.end.offset };
+    }
+    if (block === 'template' && desc.template) {
+      return { start: desc.template.loc.start.offset, end: desc.template.loc.end.offset };
+    }
+    return null;
+  },
+
+  extractTemplateOutline(rawContent: string, filePath: string): SfcTemplateAnalysis {
+    const totalLines = rawContent.length === 0 ? 0 : rawContent.split('\n').length;
+    const descriptor = getOrParseSfcIr('astro', filePath, rawContent, () =>
+      parseAstro(rawContent, filePath)
+    );
+    const scriptSetupLines = astroBlockLineCount(descriptor.frontmatter);
+    const scriptLines = (descriptor.scripts ?? []).reduce((sum, s) => sum + astroBlockLineCount(s), 0);
+    const styleLines = (descriptor.styles ?? []).reduce((sum, s) => sum + astroBlockLineCount(s), 0);
+    const rawTplLines = astroBlockLineCount(descriptor.template);
+    const templateLines = Math.max(0, rawTplLines - scriptLines - styleLines);
+
+    const blockMetrics: SfcBlockMetrics = {
+      totalLines,
+      scriptLines,
+      scriptSetupLines,
+      templateLines,
+      styleLines,
+    };
+
+    const templateOutline: TemplateOutlineItem[] = [];
+    if (descriptor.template) {
+      const starts = lineStarts(rawContent);
+      const tplBase = descriptor.template.loc.start.offset;
+      const tpl = descriptor.template.content;
+      for (const openTag of astroOpeningTags(tpl)) {
+        if (tpl.slice(openTag.start, openTag.end).endsWith('/>')) continue;
+        const tag = openTag.name;
+        const isCandidate =
+          isOverlayRootComponent(tag) ||
+          tag === 'Tabs' ||
+          tag === 'TabsContent' ||
+          tag === 'form' ||
+          tag === 'Table' ||
+          tag === 'table' ||
+          tag === 'section' ||
+          tag === 'Card' ||
+          tag === 'aside' ||
+          tag === 'header' ||
+          tag === 'footer';
+        if (!isCandidate) continue;
+
+        const closeTag = `</${tag}>`;
+        const closeIdx = tpl.indexOf(closeTag, openTag.end);
+        if (closeIdx === -1) continue;
+        const span = offsetSpanLines(
+          starts,
+          rawContent.length,
+          tplBase + openTag.start,
+          tplBase + closeIdx + closeTag.length
+        );
+        const matchedKind = classifyTagLandmark(tag, span.lineCount, 1, false);
+        if (matchedKind) {
+          templateOutline.push({
+            kind: matchedKind,
+            tag,
+            startLine: span.startLine,
+            endLine: span.endLine,
+            lineCount: span.lineCount,
+            depth: 1,
+          });
+        }
+      }
+    }
+
+    templateOutline.sort((a, b) => a.startLine - b.startLine);
+    return { blockMetrics, templateOutline: templateOutline.slice(0, 40) };
+  },
+
+  async scanPackageRoutes(packageRoot: string) {
+    return scanRoutesAsEntries(packageRoot, 'astro');
   },
 };

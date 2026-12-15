@@ -11,7 +11,6 @@ import {
 } from './workspace-packages';
 import type {
   ExtractedEdge,
-  ExtractedEdgeKind,
   ExtractedSymbol,
   ExtractedSymbolKind,
   ImportBinding,

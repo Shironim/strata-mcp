@@ -4,6 +4,10 @@ import { VirtualDocumentBuilder } from './virtual-doc';
 import { extractPropsFromType } from './ts-prop-helpers';
 import { lineStarts } from '../utils/source-position';
 import { offsetSpanLines, parseSvelteLoose } from '../engine/sfc-metrics';
+import { parseSvelte } from '../engine/svelte-sfc';
+import { getOrParseSfcIr } from './sfc-ir-cache';
+import { scanRoutesAsEntries } from './route-adapter';
+import { classifyTagLandmark } from './template-outline-helpers';
 import {
   extractSvelteTemplateFingerprints,
   type TemplateSubtreeFingerprint,
@@ -12,7 +16,10 @@ import type {
   EnrichedComponentContract,
   FrameworkPlugin,
   ProjectionOmission,
+  SfcBlockKind,
   SfcBlockMetrics,
+  SfcTemplateAnalysis,
+  TemplateOutlineItem,
   Tier1FileFacts,
   Tier1TemplateComponentUsage,
   VirtualDocument,
@@ -46,7 +53,13 @@ function projectSvelteSfc(
 
   let ast: any;
   try {
-    ast = parseSvelteLoose(content);
+    ast = getOrParseSfcIr(
+      'svelte-loose',
+      filePath,
+      content,
+      () => parseSvelteLoose(content),
+      sourceHash
+    );
   } catch (err) {
     const om: ProjectionOmission = {
       code: 'PARSE_DIAGNOSTIC',
@@ -318,6 +331,123 @@ export const sveltePlugin: FrameworkPlugin = {
     return { doc, facts: buildSvelteTier1Facts(scan) };
   },
 
+  locateBlock(raw: string, filePath: string, block: SfcBlockKind): { start: number; end: number } | null {
+    const desc = getOrParseSfcIr('svelte-desc', filePath, raw, () => parseSvelte(raw, filePath));
+    if (block === 'script' && desc.module) {
+      return { start: desc.module.loc.start.offset, end: desc.module.loc.end.offset };
+    }
+    if ((block === 'scriptSetup' || block === 'script') && desc.instance) {
+      return { start: desc.instance.loc.start.offset, end: desc.instance.loc.end.offset };
+    }
+    if (block === 'template' && desc.template) {
+      return { start: desc.template.loc.start.offset, end: desc.template.loc.end.offset };
+    }
+    if (block === 'style' && desc.styles?.[0]) {
+      return { start: desc.styles[0].loc.start.offset, end: desc.styles[0].loc.end.offset };
+    }
+    return null;
+  },
+
+  extractTemplateOutline(rawContent: string, filePath: string): SfcTemplateAnalysis {
+    const totalLines = rawContent.length === 0 ? 0 : rawContent.split('\n').length;
+    const starts = lineStarts(rawContent);
+    let ast: any;
+    try {
+      ast = getOrParseSfcIr('svelte-loose', filePath, rawContent, () => parseSvelteLoose(rawContent));
+    } catch {
+      return {
+        blockMetrics: { totalLines, scriptLines: 0, scriptSetupLines: 0, templateLines: totalLines, styleLines: 0 },
+        templateOutline: [],
+      };
+    }
+
+    const scriptLines = offsetSpanLines(starts, rawContent.length, ast.module?.start, ast.module?.end).lineCount;
+    const scriptSetupLines = offsetSpanLines(starts, rawContent.length, ast.instance?.start, ast.instance?.end).lineCount;
+    const styleLines = offsetSpanLines(starts, rawContent.length, ast.css?.start, ast.css?.end).lineCount;
+    const templateLines = Math.max(0, totalLines - scriptLines - scriptSetupLines - styleLines);
+
+    const blockMetrics: SfcBlockMetrics = {
+      totalLines,
+      scriptLines,
+      scriptSetupLines,
+      templateLines,
+      styleLines,
+    };
+
+    const templateOutline: TemplateOutlineItem[] = [];
+    if (ast.fragment) {
+      const visit = (node: any, depth: number): void => {
+        if (!node || typeof node !== 'object') return;
+        if (Array.isArray(node)) {
+          for (const item of node) visit(item, depth);
+          return;
+        }
+
+        if (node.type === 'IfBlock') {
+          const span = offsetSpanLines(starts, rawContent.length, node.start, node.end);
+          if (span.lineCount >= 12 || (depth <= 3 && span.lineCount >= 8)) {
+            const condText =
+              typeof node.test?.start === 'number' && typeof node.test?.end === 'number'
+                ? `{#if ${rawContent.slice(node.test.start, node.test.end).trim().slice(0, 55)}}`
+                : '{#if ...}';
+            templateOutline.push({
+              kind: 'conditional',
+              tag: '#if',
+              condition: condText,
+              startLine: span.startLine,
+              endLine: span.endLine,
+              lineCount: span.lineCount,
+              depth,
+            });
+          }
+        } else if (node.type === 'Component' || node.type === 'RegularElement') {
+          const tag: string = node.name;
+          const span = offsetSpanLines(starts, rawContent.length, node.start, node.end);
+          let condition: string | undefined;
+          let label: string | undefined;
+          for (const attr of node.attributes ?? []) {
+            const attrName: string | undefined = attr.name;
+            if (!attrName) continue;
+            if (!condition && (attrName === 'open' || attrName === 'isOpen' || attrName === 'visible')) {
+              const snippet = rawContent.slice(attr.start, attr.end).trim().slice(0, 50);
+              if (snippet) condition = snippet;
+            } else if (!label && (attrName === 'value' || attrName === 'title' || attrName === 'id')) {
+              const snippet = rawContent.slice(attr.start, attr.end).trim().slice(0, 40);
+              if (snippet) label = snippet;
+            }
+          }
+          const matchedKind = classifyTagLandmark(tag, span.lineCount, depth, false);
+          if (matchedKind) {
+            templateOutline.push({
+              kind: matchedKind,
+              tag,
+              ...(condition ? { condition } : {}),
+              ...(label ? { label } : {}),
+              startLine: span.startLine,
+              endLine: span.endLine,
+              lineCount: span.lineCount,
+              depth,
+            });
+          }
+          for (const [k, v] of Object.entries(node)) {
+            if (k === 'attributes' || k === 'expression' || k === 'test' || k === 'metadata') continue;
+            if (v && typeof v === 'object') visit(v, depth + 1);
+          }
+          return;
+        }
+
+        for (const [k, v] of Object.entries(node)) {
+          if (k === 'attributes' || k === 'expression' || k === 'test' || k === 'metadata') continue;
+          if (v && typeof v === 'object') visit(v, depth);
+        }
+      };
+      visit(ast.fragment, 0);
+    }
+
+    templateOutline.sort((a, b) => a.startLine - b.startLine || a.depth - b.depth);
+    return { blockMetrics, templateOutline: templateOutline.slice(0, 40) };
+  },
+
   enrichContractWithTypes(
     _doc: VirtualDocument,
     checker: ts.TypeChecker,
@@ -354,5 +484,9 @@ export const sveltePlugin: FrameworkPlugin = {
       slots: baseFacts.slots,
       models: [],
     };
+  },
+
+  async scanPackageRoutes(packageRoot: string) {
+    return scanRoutesAsEntries(packageRoot, 'sveltekit');
   },
 };

@@ -1,15 +1,20 @@
 import { extname } from 'node:path';
 import ts from 'typescript';
+import { scanRoutesAsEntries } from './route-adapter';
 import { createIdentityVirtualDocument } from './virtual-doc';
 import { extractPropsFromType } from './ts-prop-helpers';
 import { extractJsxTemplateFingerprints } from '../engine/template-fingerprints';
-import { computeJsxBlockMetrics } from '../engine/sfc-metrics';
+import { computeJsxBlockMetrics, offsetSpanLines } from '../engine/sfc-metrics';
 import { parseTypeScript } from '../engine/source-parser';
+import { lineStarts } from '../utils/source-position';
+import { classifyTagLandmark } from './template-outline-helpers';
 import type {
   EnrichedComponentContract,
   FrameworkPlugin,
   ProjectionOmission,
   SfcBlockMetrics,
+  SfcTemplateAnalysis,
+  TemplateOutlineItem,
   Tier1FileFacts,
   Tier1TemplateComponentUsage,
   VirtualDocument,
@@ -145,6 +150,116 @@ export const reactPlugin: FrameworkPlugin = {
     return extractReactTier1Facts(doc.originalPath, rawContent);
   },
 
+  extractTemplateOutline(rawContent: string, filePath: string): SfcTemplateAnalysis | null {
+    const ext = extname(filePath).toLowerCase();
+    if (ext !== '.tsx' && ext !== '.jsx') return null;
+
+    const sf = parseTypeScript(filePath, rawContent, ts.ScriptKind.TSX);
+    const blockMetrics = computeJsxBlockMetrics(sf, rawContent);
+    const starts = lineStarts(rawContent);
+    const templateOutline: TemplateOutlineItem[] = [];
+
+    const getJsxAttrs = (attrs: ts.JsxAttributes): { condition?: string; label?: string } => {
+      let condition: string | undefined;
+      let label: string | undefined;
+      for (const prop of attrs.properties) {
+        if (!ts.isJsxAttribute(prop)) continue;
+        const name = prop.name.getText(sf);
+        if (!condition && (name === 'open' || name === 'isOpen' || name === 'visible') && prop.initializer) {
+          const val = ts.isJsxExpression(prop.initializer)
+            ? prop.initializer.expression?.getText(sf)?.trim()
+            : prop.initializer.getText(sf).trim();
+          if (val) condition = `${name}={${val.slice(0, 50)}}`;
+        } else if (!label && (name === 'value' || name === 'title' || name === 'id' || name === 'aria-label') && prop.initializer) {
+          const val = ts.isStringLiteral(prop.initializer)
+            ? prop.initializer.text
+            : prop.initializer.getText(sf).trim();
+          if (val) label = `${name}="${val.slice(0, 40)}"`;
+        }
+      }
+      return { condition, label };
+    };
+
+    const containsJsx = (node: ts.Node): boolean => {
+      let found = false;
+      const check = (n: ts.Node) => {
+        if (found) return;
+        if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxFragment(n)) {
+          found = true;
+          return;
+        }
+        ts.forEachChild(n, check);
+      };
+      check(node);
+      return found;
+    };
+
+    const visit = (node: ts.Node, jsxDepth: number): void => {
+      if (jsxDepth > 0 && ts.isJsxExpression(node) && node.expression) {
+        const expr = node.expression;
+        if (
+          ts.isBinaryExpression(expr) &&
+          expr.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+          containsJsx(expr.right)
+        ) {
+          const span = offsetSpanLines(starts, rawContent.length, node.getStart(sf), node.getEnd());
+          if (span.lineCount >= 12 || (jsxDepth <= 3 && span.lineCount >= 8)) {
+            templateOutline.push({
+              kind: 'conditional',
+              tag: 'jsx-branch',
+              condition: `${expr.left.getText(sf).trim().slice(0, 60)} && ...`,
+              startLine: span.startLine,
+              endLine: span.endLine,
+              lineCount: span.lineCount,
+              depth: jsxDepth,
+            });
+          }
+        } else if (ts.isConditionalExpression(expr) && (containsJsx(expr.whenTrue) || containsJsx(expr.whenFalse))) {
+          const span = offsetSpanLines(starts, rawContent.length, node.getStart(sf), node.getEnd());
+          if (span.lineCount >= 12 || (jsxDepth <= 3 && span.lineCount >= 8)) {
+            templateOutline.push({
+              kind: 'conditional',
+              tag: 'jsx-ternary',
+              condition: `${expr.condition.getText(sf).trim().slice(0, 60)} ? ...`,
+              startLine: span.startLine,
+              endLine: span.endLine,
+              lineCount: span.lineCount,
+              depth: jsxDepth,
+            });
+          }
+        }
+      }
+
+      if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+        const opening = ts.isJsxElement(node) ? node.openingElement : node;
+        const tag = opening.tagName.getText(sf);
+        const span = offsetSpanLines(starts, rawContent.length, node.getStart(sf), node.getEnd());
+        const { condition, label } = getJsxAttrs(opening.attributes);
+        const matchedKind = classifyTagLandmark(tag, span.lineCount, jsxDepth, false);
+        if (matchedKind) {
+          templateOutline.push({
+            kind: matchedKind,
+            tag,
+            ...(condition ? { condition } : {}),
+            ...(label ? { label } : {}),
+            startLine: span.startLine,
+            endLine: span.endLine,
+            lineCount: span.lineCount,
+            depth: jsxDepth,
+          });
+        }
+        ts.forEachChild(node, (child) => visit(child, jsxDepth + 1));
+        return;
+      }
+
+      ts.forEachChild(node, (child) => visit(child, jsxDepth));
+    };
+
+    visit(sf, 0);
+    templateOutline.sort((a, b) => a.startLine - b.startLine || a.depth - b.depth);
+    return { blockMetrics, templateOutline: templateOutline.slice(0, 40) };
+  },
+
   enrichContractWithTypes(
     _doc: VirtualDocument,
     checker: ts.TypeChecker,
@@ -222,5 +337,9 @@ export const reactPlugin: FrameworkPlugin = {
       slots: baseFacts.slots,
       models: [],
     };
+  },
+
+  async scanPackageRoutes(packageRoot: string) {
+    return scanRoutesAsEntries(packageRoot);
   },
 };

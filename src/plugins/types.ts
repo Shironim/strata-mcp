@@ -120,6 +120,26 @@ export interface RouteEntry {
   layoutChain?: string[];
 }
 
+export type SfcBlockKind = 'script' | 'scriptSetup' | 'template' | 'style';
+
+export type TemplateOutlineKind = 'overlay' | 'tabs' | 'conditional' | 'form' | 'table' | 'section';
+
+export interface TemplateOutlineItem {
+  kind: TemplateOutlineKind;
+  tag: string;
+  condition?: string;
+  label?: string;
+  startLine: number;
+  endLine: number;
+  lineCount: number;
+  depth: number;
+}
+
+export interface SfcTemplateAnalysis {
+  blockMetrics: SfcBlockMetrics;
+  templateOutline: TemplateOutlineItem[];
+}
+
 export interface FrameworkPlugin {
   readonly id: FrontendFrameworkId;
   readonly extensions: readonly string[];
@@ -157,4 +177,24 @@ export interface FrameworkPlugin {
     containingFile: string,
     packageRoot: string
   ): string | null;
+
+  /** Optional collector for package-level auto-imported components and symbols (e.g. .nuxt/*.d.ts). */
+  collectPackageAutoImports?(packageRoot: string): {
+    components: Map<string, string>;
+    imports: Map<string, { absPath: string; exportedName?: string }>;
+    diagnostics?: Array<{ code: string; message: string; filePath?: string }>;
+  };
+
+  /** Optional SFC block locator for bounded source slicing. */
+  locateBlock?(
+    raw: string,
+    filePath: string,
+    block: SfcBlockKind
+  ): { start: number; end: number } | null;
+
+  /** Optional SFC/JSX block metrics and structural template outline extractor. */
+  extractTemplateOutline?(
+    rawContent: string,
+    filePath: string
+  ): SfcTemplateAnalysis | null;
 }

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import ts from 'typescript';
 import { NodeTypes } from '@vue/compiler-dom';
 import { lineStarts, positionFromLineStarts } from '../utils/source-position';
-import { collapseCompoundFamily, isCompoundSubPart } from './compound-family';
+import { collapseCompoundFamily } from './compound-family';
 
 export interface TemplateSubtreeFingerprint {
   hash: string;

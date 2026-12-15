@@ -1,9 +1,3 @@
-import type {
-  FrontendFrameworkId,
-  ProjectionOmission,
-  SfcBlockMetrics,
-} from '../../../plugins/types';
-
 export type ExtractedSymbolKind =
   | 'component'
   | 'function'

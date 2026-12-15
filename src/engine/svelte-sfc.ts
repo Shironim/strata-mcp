@@ -187,7 +187,6 @@ export function parseSvelte(content: string, filename = 'component.svelte', capt
       const rawAttrs = match[1] ?? '';
       const body = match[2] ?? '';
       const fullStart = match.index;
-      const fullEnd = fullStart + match[0].length;
       const isModule = /\b(?:context=["']module["']|module\b)/i.test(rawAttrs);
       const langMatch = rawAttrs.match(/\blang=['"]([^'"]+)['"]/i);
       const lang = langMatch?.[1] ?? 'js';

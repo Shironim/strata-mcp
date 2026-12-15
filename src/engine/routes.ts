@@ -3,7 +3,7 @@ import { basename, dirname, extname, isAbsolute, join, normalize, relative, reso
 import { collectFiles } from './collector';
 import { resolveProjectOwnership } from './project-ownership';
 import type { ResolveRouteEntryResult, RouteFramework, RouteInfo, RouteManifestResult, ScanRoutesOptions } from '../types';
-import { extractRouteParams } from './routing/shared';
+import { extractRouteParams, type RouteScanDiagnostic } from './routing/shared';
 import { nextAppFileType, scanNextAppRouter } from './routing/next';
 import { scanNuxtPages, scanNuxtWorkspaceRoutes } from './routing/nuxt';
 import { scanAstroPages, scanSvelteKitRoutes, scanInertiaPages } from './routing/filesystem';
@@ -149,7 +149,7 @@ export async function detectRouteFramework(
   ];
   const routerConfigFile = routerConfigFiles.find((f) => existsSync(f));
   if (routerConfigFile) {
-    const isReactRouter = routerConfigFile.endsWith('.tsx') || routerConfigFile.endsWith('.jsx') || application === 'react';
+    const isReactRouter = routerConfigFile.endsWith('.tsx') || routerConfigFile.endsWith('.jsx');
     if (isReactRouter) {
       return { framework: 'react-router', baseDir: dirname(routerConfigFile) };
     }
@@ -328,19 +328,20 @@ export async function scanRoutes(options: ScanRoutesOptions): Promise<RouteManif
   }
 
   let routes: RouteInfo[] = [];
+  const routeDiagnostics: RouteScanDiagnostic[] = [];
   const unresolvedOwnedFramework = framework === 'unknown' && Boolean(projectContext.ownerRoot);
   if (unresolvedOwnedFramework) projectContext.diagnostics.push({ code: 'ROUTE_FRAMEWORK_UNVERIFIED',
     reason: 'No unambiguous supported router is established for this owner. Select a specific application package or provide an explicit parser framework hint; empty routes do not prove absence.' });
 
   if (!unresolvedOwnedFramework) switch (framework) {
     case 'next-app':
-      routes = await scanNextAppRouter(baseDir);
+      routes = await scanNextAppRouter(baseDir, routeDiagnostics);
       break;
     case 'nuxt': {
       if (baseDir === effectiveScanTarget && basename(baseDir) === 'pages') {
-        routes = await scanNuxtPages(baseDir, effectiveScanTarget);
+        routes = await scanNuxtPages(baseDir, effectiveScanTarget, [effectiveScanTarget], routeDiagnostics);
       } else {
-        routes = await scanNuxtWorkspaceRoutes(effectiveScanTarget);
+        routes = await scanNuxtWorkspaceRoutes(effectiveScanTarget, routeDiagnostics);
       }
       break;
     }
@@ -348,7 +349,7 @@ export async function scanRoutes(options: ScanRoutesOptions): Promise<RouteManif
       routes = await scanAstroPages(baseDir);
       break;
     case 'inertia':
-      routes = await scanInertiaPages(baseDir);
+      routes = await scanInertiaPages(baseDir, routeDiagnostics);
       break;
     case 'vue-router':
       routes = await scanVueRouterPages(baseDir, effectiveScanTarget);
@@ -402,6 +403,13 @@ export async function scanRoutes(options: ScanRoutesOptions): Promise<RouteManif
       }
       break;
     }
+  }
+
+  for (const diag of routeDiagnostics) {
+    projectContext.diagnostics.push({
+      code: diag.code,
+      reason: diag.filePath ? `${diag.reason} (${diag.filePath})` : diag.reason,
+    });
   }
 
   if (projectContext.ownerRoot) {

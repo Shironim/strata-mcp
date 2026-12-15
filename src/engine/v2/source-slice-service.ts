@@ -1,9 +1,7 @@
-import { existsSync, statSync } from 'node:fs';
-import { extname } from 'node:path';
-import { parseVueSource } from '../vue-parser';
-import { readSourceFileSync } from '../source-file';
-import { parseAstro } from '../astro-sfc';
-import { parseSvelte } from '../svelte-sfc';
+import { promises as fs } from 'node:fs';
+import { checkAnalysisCancelled } from '../analysis-context';
+import { defaultPluginRegistry } from '../../plugins';
+import { readSourceFile } from '../source-file';
 import { getSourcePosition } from '../../utils/source-position';
 import { canonicalizePath } from '../path-resolver';
 import {
@@ -13,7 +11,7 @@ import {
 } from './contracts';
 import { NotFoundError, StaleSourceError, ValidationError } from './errors';
 import { getWorkspaceRevision } from './fast-sync';
-import { defaultWarmDbPool } from './schema-v3';
+import { getActiveEngineRuntime } from './runtime-container';
 import { openSyncedWorkspaceDb } from './service-context';
 import {
   formatSourceRef,
@@ -48,12 +46,18 @@ export interface SourceSliceData {
   content: string;
 }
 
-function assertReadableRegularFile(filePath: string): void {
-  if (!existsSync(filePath)) {
-    throw new NotFoundError(`File not found: "${filePath}"`);
-  }
-  if (!statSync(filePath).isFile()) {
-    throw new ValidationError(`Expected a file path, got a directory or non-file: "${filePath}".`);
+async function assertReadableRegularFile(filePath: string): Promise<void> {
+  checkAnalysisCancelled();
+  try {
+    const st = await fs.stat(filePath);
+    if (!st.isFile()) {
+      throw new ValidationError(`Expected a file path, got a directory or non-file: "${filePath}".`);
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new NotFoundError(`File not found: "${filePath}"`);
+    }
+    throw err;
   }
 }
 
@@ -81,6 +85,8 @@ export async function readSlice(
   let explicitLines: [number, number] | null = null;
   let resolvedWorkspaceRevision: string | undefined;
   let revisionChecked = false;
+
+  let cachedRawContent: string | undefined;
 
   if (request.sourceRef) {
     const parsed = parseSourceRef(request.sourceRef);
@@ -151,8 +157,9 @@ export async function readSlice(
       startOffset = row.start_offset;
       endOffset = row.end_offset;
     } else if (request.block) {
-      assertReadableRegularFile(targetFile);
-      const raw = readSourceFileSync(targetFile);
+      await assertReadableRegularFile(targetFile);
+      const raw = await readSourceFile(targetFile);
+      cachedRawContent = raw;
       const blockRange = locateSfcBlock(targetFile, raw, request.block);
       if (!blockRange) {
         throw new NotFoundError(`Block "${request.block}" not found in "${targetFile}".`);
@@ -172,9 +179,9 @@ export async function readSlice(
     throw new ValidationError('Provide one of: source_ref, symbol_id, or path.');
   }
 
-  assertReadableRegularFile(targetFile);
+  await assertReadableRegularFile(targetFile);
 
-  const rawContent = readSourceFileSync(targetFile);
+  const rawContent = cachedRawContent ?? (await readSourceFile(targetFile));
   const currentHash = shortHash(rawContent);
 
   if (expectedHashPrefix && expectedHashPrefix !== currentHash) {
@@ -269,7 +276,7 @@ export async function readSlice(
   }
 
   const activeDb =
-    request.db ?? defaultWarmDbPool.getIfOpen(absRoot, { dbFilename: request.dbFilename });
+    request.db ?? getActiveEngineRuntime().dbPool.getIfOpen(absRoot, { dbFilename: request.dbFilename });
   const workspaceRevision =
     resolvedWorkspaceRevision ?? (activeDb ? getWorkspaceRevision(activeDb) : undefined);
 
@@ -296,50 +303,7 @@ function locateSfcBlock(
   raw: string,
   block: SourceBlockKind
 ): { start: number; end: number } | null {
-  const ext = extname(filePath).toLowerCase();
-  if (ext === '.vue') {
-    const { descriptor } = parseVueSource(raw, { filename: filePath, pad: false });
-    if (block === 'script' && descriptor.script) {
-      return { start: descriptor.script.loc.start.offset, end: descriptor.script.loc.end.offset };
-    }
-    if (block === 'scriptSetup' && descriptor.scriptSetup) {
-      return { start: descriptor.scriptSetup.loc.start.offset, end: descriptor.scriptSetup.loc.end.offset };
-    }
-    if (block === 'template' && descriptor.template) {
-      return { start: descriptor.template.loc.start.offset, end: descriptor.template.loc.end.offset };
-    }
-    if (block === 'style' && descriptor.styles[0]) {
-      return { start: descriptor.styles[0].loc.start.offset, end: descriptor.styles[0].loc.end.offset };
-    }
-    return null;
-  }
-  if (ext === '.svelte') {
-    const desc = parseSvelte(raw, filePath);
-    if (block === 'script' && desc.module) {
-      return { start: desc.module.loc.start.offset, end: desc.module.loc.end.offset };
-    }
-    if ((block === 'scriptSetup' || block === 'script') && desc.instance) {
-      return { start: desc.instance.loc.start.offset, end: desc.instance.loc.end.offset };
-    }
-    if (block === 'template' && desc.template) {
-      return { start: desc.template.loc.start.offset, end: desc.template.loc.end.offset };
-    }
-    if (block === 'style' && desc.styles?.[0]) {
-      return { start: desc.styles[0].loc.start.offset, end: desc.styles[0].loc.end.offset };
-    }
-    return null;
-  }
-  if (ext === '.astro') {
-    const desc = parseAstro(raw, filePath);
-    if ((block === 'scriptSetup' || block === 'script') && desc.frontmatter) {
-      return { start: desc.frontmatter.loc.start.offset, end: desc.frontmatter.loc.end.offset };
-    }
-    if (block === 'template' && desc.template) {
-      return { start: desc.template.loc.start.offset, end: desc.template.loc.end.offset };
-    }
-    return null;
-  }
-  return null;
+  return defaultPluginRegistry.resolveForFile(filePath)?.locateBlock?.(raw, filePath, block) ?? null;
 }
 
 function computeLineStartOffset(lines: readonly string[], line1Based: number): number {

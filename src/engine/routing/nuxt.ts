@@ -7,7 +7,7 @@ import { unwrapExpression, staticPropertyName } from '../parsers/ts-syntax';
 import { parseSfc } from '../splitter';
 import { collectFiles } from '../collector';
 import type { NuxtPageMetaContract, RouteInfo } from '../../types';
-import { extractRouteParams } from './shared';
+import { extractRouteParams, type RouteScanDiagnostic } from './shared';
 
 /**
  * Extracts definePageMeta configuration from a Nuxt page file via TypeScript AST.
@@ -70,7 +70,8 @@ export function extractNuxtPageMeta(content: string): NuxtPageMetaContract | und
 export async function scanNuxtPages(
   baseDir: string,
   projectRoot: string,
-  layoutRoots: readonly string[] = [projectRoot]
+  layoutRoots: readonly string[] = [projectRoot],
+  diagnostics?: RouteScanDiagnostic[]
 ): Promise<RouteInfo[]> {
   if (!existsSync(baseDir)) return [];
   const files = await collectFiles(baseDir);
@@ -123,8 +124,12 @@ export async function scanNuxtPages(
           }
         }
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      diagnostics?.push({
+        code: 'NUXT_PAGE_READ_FAILED',
+        reason: `Failed to read Nuxt page metadata: ${err instanceof Error ? err.message : String(err)}`,
+        filePath: file,
+      });
     }
 
     if (!pageLayouts && !explicitlyDisabledLayout && !pageMeta?.unresolvedFields?.some(item => item.field === 'layout' || item.field === '*') && hasDefaultLayout && defaultLayout) {
@@ -148,7 +153,10 @@ export async function scanNuxtPages(
 /**
  * Scans Nitro server API routes (server/api/** and server/routes/**).
  */
-export async function scanNuxtNitroRoutes(projectRoot: string): Promise<RouteInfo[]> {
+export async function scanNuxtNitroRoutes(
+  projectRoot: string,
+  diagnostics?: RouteScanDiagnostic[]
+): Promise<RouteInfo[]> {
   const routes: RouteInfo[] = [];
 
   const candidateDirs = [
@@ -199,8 +207,12 @@ export async function scanNuxtNitroRoutes(projectRoot: string): Promise<RouteInf
                 .filter((m): m is string => Boolean(m));
             }
           }
-        } catch {
-          // ignore
+        } catch (err) {
+          diagnostics?.push({
+            code: 'NUXT_NITRO_READ_FAILED',
+            reason: `Failed to read Nitro API handler: ${err instanceof Error ? err.message : String(err)}`,
+            filePath: file,
+          });
         }
         if (handlers.length === 0) {
           handlers = ['ALL'];
@@ -229,7 +241,10 @@ const NUXT_CONFIG_FILES = [
   'nuxt.config.cjs',
 ];
 
-function extractExtendsPathsFromConfig(projectRoot: string): string[] {
+function extractExtendsPathsFromConfig(
+  projectRoot: string,
+  diagnostics?: RouteScanDiagnostic[]
+): string[] {
   const configName = NUXT_CONFIG_FILES.find((f) => existsSync(join(projectRoot, f)));
   if (!configName) return [];
 
@@ -237,7 +252,12 @@ function extractExtendsPathsFromConfig(projectRoot: string): string[] {
   let content = '';
   try {
     content = readFileSync(configPath, 'utf8');
-  } catch {
+  } catch (err) {
+    diagnostics?.push({
+      code: 'NUXT_CONFIG_READ_FAILED',
+      reason: `Failed to read ${configName}: ${err instanceof Error ? err.message : String(err)}`,
+      filePath: configPath,
+    });
     return [];
   }
   if (!content.includes('extends')) return [];
@@ -272,7 +292,10 @@ function extractExtendsPathsFromConfig(projectRoot: string): string[] {
  * Discovers local Nuxt Layer root directories from `nuxt.config.*` `extends`
  * and Nuxt's auto-scanned `layers/*` convention.
  */
-export function discoverNuxtLayerRoots(projectRoot: string): string[] {
+export function discoverNuxtLayerRoots(
+  projectRoot: string,
+  diagnostics?: RouteScanDiagnostic[]
+): string[] {
   const normRoot = normalize(resolve(projectRoot));
   const seen = new Set<string>([normRoot]);
   const layers: string[] = [];
@@ -282,7 +305,12 @@ export function discoverNuxtLayerRoots(projectRoot: string): string[] {
     if (seen.has(resolved) || !existsSync(resolved)) return;
     try {
       if (!statSync(resolved).isDirectory()) return;
-    } catch {
+    } catch (err) {
+      diagnostics?.push({
+        code: 'NUXT_LAYER_STAT_FAILED',
+        reason: `Failed to stat Nuxt layer directory: ${err instanceof Error ? err.message : String(err)}`,
+        filePath: resolved,
+      });
       return;
     }
     seen.add(resolved);
@@ -290,7 +318,7 @@ export function discoverNuxtLayerRoots(projectRoot: string): string[] {
   };
 
   // 1. Explicit local layers from nuxt.config.* `extends`
-  for (const extEntry of extractExtendsPathsFromConfig(normRoot)) {
+  for (const extEntry of extractExtendsPathsFromConfig(normRoot, diagnostics)) {
     if (!extEntry || /^[a-z]+:/i.test(extEntry) || extEntry.startsWith('@')) continue;
     addCandidate(resolve(normRoot, extEntry));
   }
@@ -305,8 +333,12 @@ export function discoverNuxtLayerRoots(projectRoot: string): string[] {
       for (const entry of entries) {
         addCandidate(join(layersDir, entry.name));
       }
-    } catch {
-      // ignore unreadable layers directory
+    } catch (err) {
+      diagnostics?.push({
+        code: 'NUXT_LAYER_SCAN_FAILED',
+        reason: `Failed to read Nuxt layers directory: ${err instanceof Error ? err.message : String(err)}`,
+        filePath: layersDir,
+      });
     }
   }
 
@@ -317,9 +349,12 @@ export function discoverNuxtLayerRoots(projectRoot: string): string[] {
  * Scans all page and Nitro API routes across a Nuxt project root and its local Nuxt Layers.
  * Root project routes take precedence over layer routes when paths collide.
  */
-export async function scanNuxtWorkspaceRoutes(projectRoot: string): Promise<RouteInfo[]> {
+export async function scanNuxtWorkspaceRoutes(
+  projectRoot: string,
+  diagnostics?: RouteScanDiagnostic[]
+): Promise<RouteInfo[]> {
   const normRoot = normalize(resolve(projectRoot));
-  const layerRoots = discoverNuxtLayerRoots(normRoot);
+  const layerRoots = discoverNuxtLayerRoots(normRoot, diagnostics);
   const allRoots = [normRoot, ...layerRoots];
 
   const routes: RouteInfo[] = [];
@@ -343,9 +378,9 @@ export async function scanNuxtWorkspaceRoutes(projectRoot: string): Promise<Rout
     ];
     const pagesDir = pageDirCandidates.find((c) => existsSync(c));
     if (pagesDir) {
-      pushUnique(await scanNuxtPages(pagesDir, root, allRoots));
+      pushUnique(await scanNuxtPages(pagesDir, root, allRoots, diagnostics));
     }
-    pushUnique(await scanNuxtNitroRoutes(root));
+    pushUnique(await scanNuxtNitroRoutes(root, diagnostics));
   }
 
   return routes;

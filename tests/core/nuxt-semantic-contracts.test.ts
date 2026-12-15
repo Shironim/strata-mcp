@@ -281,7 +281,7 @@ function setTab(tab: string) {
 `
       );
 
-      const opts = { enableSemantic: false, maxIndexFiles: 100 };
+      const opts = { resolveTypes: false, maxIndexFiles: 100 };
       const flowsRes = await mapWorkspace({
         workspaceRoot: workDir,
         view: 'flows',
