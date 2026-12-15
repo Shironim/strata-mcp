@@ -6,7 +6,8 @@ import { stdin as input, stdout as output } from 'node:process';
 import { iterateFiles } from '../../engine/collector';
 import { defaultWarmDbPool, syncWorkspaceV3 } from '../../engine/v2';
 import { StrataTelemetry } from '../../engine/telemetry';
-import { setupHarnessConfigs, setupHarnessArtifacts, type AgentHarness } from '../mcp-configs';
+import { setupHarnessConfigs, setupHarnessArtifacts } from '../harness-configs';
+import type { AgentHarness } from '../mcp-configs';
 import { STRATA_VERSION } from '../../version';
 import {
   classifySyncError,

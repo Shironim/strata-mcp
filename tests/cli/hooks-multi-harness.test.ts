@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setupHarnessArtifacts, setupHarnessConfigs } from '../../src/cli/mcp-configs';
+import { setupHarnessArtifacts, setupHarnessConfigs } from '../../src/cli/harness-configs';
 import { detectExistingHarnesses, parseHarnessArg } from '../../src/cli/commands/init';
 import { STRATA_POST_WRITE_HOOK } from '../../src/cli/templates';
 import { V2_TOOL_CATALOG } from '../../src/tools/v2/catalog';
