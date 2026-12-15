@@ -5,6 +5,7 @@ import { basename, dirname, extname, normalize, relative } from 'node:path';
 import ts from 'typescript';
 import { unwrapExpression } from '../parsers/ts-syntax';
 import { collectFiles } from '../collector';
+import { contains } from '../project-ownership';
 import { deriveNextEffectiveConfig } from '../next-effective-config';
 import type { NextSegmentConfigContract, RouteInfo } from '../../types';
 import { extractRouteParams, extractApiHandlers } from './shared';
@@ -163,7 +164,7 @@ export async function scanNextAppRouter(baseDir: string): Promise<RouteInfo[]> {
   function getLayoutChain(fileDir: string): string[] {
     const chain: string[] = [];
     let cur = fileDir;
-    while (cur.startsWith(baseDir)) {
+    while (contains(baseDir, cur)) {
       const match = layoutFiles.find((l) => dirname(l) === cur);
       if (match) {
         chain.unshift(normalize(match));

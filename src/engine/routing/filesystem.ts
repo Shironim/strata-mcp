@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { readSourceFile } from '../source-file';
 import { basename, dirname, extname, join, normalize, relative, resolve } from 'node:path';
 import { collectFiles } from '../collector';
+import { contains } from '../project-ownership';
 import type { RouteInfo, RouteType } from '../../types';
 import { extractRouteParams, extractApiHandlers } from './shared';
 
@@ -55,7 +56,7 @@ export async function scanSvelteKitRoutes(baseDir: string): Promise<RouteInfo[]>
   function getLayoutChain(fileDir: string): string[] {
     const chain: string[] = [];
     let cur = fileDir;
-    while (cur.startsWith(baseDir)) {
+    while (contains(baseDir, cur)) {
       const match = layoutFiles.find((l) => dirname(l) === cur && basename(l).endsWith('.svelte'));
       if (match) {
         chain.unshift(normalize(match));

@@ -1,7 +1,7 @@
 import { extname } from 'node:path';
 import { parseAstro } from '../engine/astro-sfc';
 import { astroExpressionEnd } from '../engine/astro-template';
-import { blockLineCount as astroBlockLineCount } from '../engine/v2/sfc-metrics';
+import { blockLineCount as astroBlockLineCount } from '../engine/sfc-metrics';
 import { VirtualDocumentBuilder } from './virtual-doc';
 import type {
   FrameworkPlugin,
@@ -53,7 +53,10 @@ function projectAstroFile(
 
   if (descriptor.template) {
     const tplBase = descriptor.template.loc.start.offset;
-    const tpl = descriptor.template.content;
+    // Mask HTML comments with spaces (preserving newlines and character offsets)
+    const tpl = descriptor.template.content.replace(/<!--[\s\S]*?(?:-->|$)/g, (comment) =>
+      comment.replace(/[^\r\n]/g, ' ')
+    );
 
     builder.appendSynthetic('\nfunction __strata_template__() {\n');
 

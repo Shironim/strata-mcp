@@ -15,6 +15,7 @@ export function computeCircularDependencies(
     .query(
       `SELECT DISTINCT
          sp.package_key AS source_package,
+         tp.package_key AS target_package,
          sf.id AS source_id,
          sf.path AS source_path,
          sf.rel_path AS source_rel,
@@ -35,6 +36,7 @@ export function computeCircularDependencies(
     )
     .all(packageKey ?? null, packageKey ?? null, packageKey ?? null) as Array<{
     source_package: string;
+    target_package: string;
     source_id: number;
     source_path: string;
     source_rel: string;
@@ -83,7 +85,7 @@ export function computeCircularDependencies(
     if (!nodeMeta.has(r.target_id)) {
       nodeMeta.set(r.target_id, {
         id: r.target_id,
-        packageKey: r.source_package,
+        packageKey: r.target_package,
         filePath: r.target_path,
         relPath: r.target_rel,
       });

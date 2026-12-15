@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { defaultPluginRegistry, type VirtualDocument } from '../../../plugins';
 import { lineStarts } from '../../../utils/source-position';
 import { canonicalizePath } from '../../path-resolver';
+import { MAX_SOURCE_BYTES } from '../../source-file';
 
 interface CachedVirtualEntry {
   mtimeMs: number;
@@ -56,7 +57,7 @@ export class VirtualFileRegistry {
     let st;
     try {
       st = statSync(abs);
-      if (!st.isFile()) return null;
+      if (!st.isFile() || st.size > MAX_SOURCE_BYTES) return null;
     } catch {
       return null;
     }

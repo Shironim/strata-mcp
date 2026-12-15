@@ -1,6 +1,7 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { extname } from 'node:path';
-import { parse as parseVueSfc } from '@vue/compiler-sfc';
+import { parseVueSource } from '../vue-parser';
+import { readSourceFileSync } from '../source-file';
 import { parseAstro } from '../astro-sfc';
 import { parseSvelte } from '../svelte-sfc';
 import { getSourcePosition } from '../../utils/source-position';
@@ -151,7 +152,7 @@ export async function readSlice(
       endOffset = row.end_offset;
     } else if (request.block) {
       assertReadableRegularFile(targetFile);
-      const raw = readFileSync(targetFile, 'utf8');
+      const raw = readSourceFileSync(targetFile);
       const blockRange = locateSfcBlock(targetFile, raw, request.block);
       if (!blockRange) {
         throw new NotFoundError(`Block "${request.block}" not found in "${targetFile}".`);
@@ -173,7 +174,7 @@ export async function readSlice(
 
   assertReadableRegularFile(targetFile);
 
-  const rawContent = readFileSync(targetFile, 'utf8');
+  const rawContent = readSourceFileSync(targetFile);
   const currentHash = shortHash(rawContent);
 
   if (expectedHashPrefix && expectedHashPrefix !== currentHash) {
@@ -297,7 +298,7 @@ function locateSfcBlock(
 ): { start: number; end: number } | null {
   const ext = extname(filePath).toLowerCase();
   if (ext === '.vue') {
-    const { descriptor } = parseVueSfc(raw, { filename: filePath, pad: false });
+    const { descriptor } = parseVueSource(raw, { filename: filePath, pad: false });
     if (block === 'script' && descriptor.script) {
       return { start: descriptor.script.loc.start.offset, end: descriptor.script.loc.end.offset };
     }

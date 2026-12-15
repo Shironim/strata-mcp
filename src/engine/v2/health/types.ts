@@ -96,6 +96,26 @@ export interface StateCouplingHotspotItem {
   reasons: string[];
 }
 
+export interface UntypedVueScriptItem {
+  packageKey: string;
+  filePath: string;
+  relPath: string;
+  workspacePath?: string;
+  line: number;
+  reason: string;
+}
+
+export interface DirectStorageAccessItem {
+  packageKey: string;
+  filePath: string;
+  relPath: string;
+  workspacePath?: string;
+  storageKind: 'localStorage' | 'sessionStorage';
+  line: number;
+  snippet: string;
+  reason: string;
+}
+
 export type ExtractionSortBy = 'score' | 'lines' | 'templateLines' | 'fanOut';
 
 export interface HealthSignalOptions {

@@ -6,3 +6,4 @@ export * from './orphans';
 export * from './coupling';
 export * from './circular';
 export * from './state-coupling';
+export * from './hygiene';
