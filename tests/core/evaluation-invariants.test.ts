@@ -25,7 +25,7 @@ import {
   formatWorkspaceMapText,
 } from '../../src/tools/v2/formatter';
 import { handleStrataSync } from '../../src/cli/commands/sync';
-import { measureResponseBytes } from '../../src/engine/context-budget';
+import { measureResponseBytes } from '../../src/tools/context-budget';
 
 const tempDirs: string[] = [];
 

@@ -300,3 +300,175 @@ export function createCallerEndpointResolver(
     return results;
   };
 }
+
+export interface WrapperHttpFlowCandidate {
+  packageKey: string;
+  sourceFileId: number;
+  filePath: string;
+  relPath: string;
+  contentHash: string;
+  sourceSymbol: string | null;
+  client: string;
+  method: string;
+  url: string;
+  lineNumber: number;
+  startOffset: number;
+  endOffset: number;
+  backendTargetHint: MatchedApiRouteHint | undefined;
+}
+
+/**
+ * Resolves 1-hop and bounded 2-hop HTTP wrapper calls where a caller invokes a local, imported,
+ * or auto-imported function with a positional string/template URL argument (e.g.
+ * `apiRequest('/api/sales', { method: 'POST' })`) and the callee's file (or a 1-hop callee of it)
+ * contains an `outbound_http` call (e.g. `$fetch` or `fetch`).
+ */
+export function resolveWrapperHttpFlows(
+  db: Database,
+  matchApiRoute: (url: string, method: string) => MatchedApiRouteHint | undefined,
+  options?: {
+    packageKey?: string;
+    prefix?: string | null;
+    excludeMatcher?: (relPath: string) => boolean;
+  }
+): WrapperHttpFlowCandidate[] {
+  // 1. Identify all files that directly contain an outbound_http call and record their primary client
+  const httpFileClient = new Map<number, string>();
+  const httpRows = db
+    .query(
+      `SELECT source_file_id, payload_json
+       FROM symbol_edges
+       WHERE edge_kind = 'outbound_http'`
+    )
+    .all() as Array<{ source_file_id: number; payload_json: string | null }>;
+
+  if (httpRows.length === 0) return [];
+  for (const row of httpRows) {
+    if (httpFileClient.has(row.source_file_id)) continue;
+    let client = 'fetch';
+    if (row.payload_json) {
+      const parsed = safeJsonParse<OutboundHttpPayload>(row.payload_json, {});
+      if (parsed.client) client = parsed.client;
+    }
+    httpFileClient.set(row.source_file_id, client);
+  }
+
+  // 2. Build 1-hop file-level `calls` adjacency for bounded 2-hop wrapper resolution
+  const callsTargetsByFile = new Map<number, Set<number>>();
+  const allCallLinks = db
+    .query(
+      `SELECT DISTINCT source_file_id, target_file_id
+       FROM symbol_edges
+       WHERE edge_kind = 'calls'
+         AND target_file_id IS NOT NULL
+         AND target_file_id != source_file_id`
+    )
+    .all() as Array<{ source_file_id: number; target_file_id: number }>;
+
+  for (const link of allCallLinks) {
+    let set = callsTargetsByFile.get(link.source_file_id);
+    if (!set) {
+      set = new Set<number>();
+      callsTargetsByFile.set(link.source_file_id, set);
+    }
+    set.add(link.target_file_id);
+  }
+
+  const resolveUnderlyingClient = (targetFileId: number): string | null => {
+    const direct = httpFileClient.get(targetFileId);
+    if (direct) return direct;
+    // Bounded 2-hop: targetFileId calls another file that contains outbound_http
+    const nextTargets = callsTargetsByFile.get(targetFileId);
+    if (nextTargets) {
+      for (const hop2 of nextTargets) {
+        const hop2Client = httpFileClient.get(hop2);
+        if (hop2Client) return hop2Client;
+      }
+    }
+    return null;
+  };
+
+  // 3. Query caller `calls` edges carrying `positionalUrl`
+  const packageKey = options?.packageKey ?? null;
+  const prefix = options?.prefix ?? null;
+  const callerRows = db
+    .query(
+      `SELECT
+         p.package_key,
+         e.source_file_id,
+         e.target_file_id,
+         f.path AS file_path,
+         f.rel_path,
+         f.content_hash,
+         s.name AS source_symbol,
+         e.target_name,
+         e.line_number,
+         e.start_offset,
+         e.end_offset,
+         e.payload_json
+       FROM symbol_edges e
+       JOIN files f ON f.id = e.source_file_id
+       JOIN packages p ON p.id = f.package_id
+       LEFT JOIN symbols s ON s.id = e.source_symbol_id
+       WHERE e.edge_kind = 'calls'
+         AND e.target_file_id IS NOT NULL
+         AND e.payload_json LIKE '%positionalUrl%'
+         AND (? IS NULL OR p.package_key = ?)
+         AND (? IS NULL OR f.rel_path LIKE ? || '%' ESCAPE '!')
+       ORDER BY p.package_key ASC, f.rel_path ASC, e.line_number ASC, e.start_offset ASC`
+    )
+    .all(packageKey, packageKey, prefix, prefix) as Array<{
+    package_key: string;
+    source_file_id: number;
+    target_file_id: number;
+    file_path: string;
+    rel_path: string;
+    content_hash: string;
+    source_symbol: string | null;
+    target_name: string | null;
+    line_number: number;
+    start_offset: number;
+    end_offset: number;
+    payload_json: string | null;
+  }>;
+
+  const results: WrapperHttpFlowCandidate[] = [];
+  for (const r of callerRows) {
+    if (options?.excludeMatcher && options.excludeMatcher(r.rel_path)) continue;
+    if (!r.payload_json) continue;
+    const underlyingClient = resolveUnderlyingClient(r.target_file_id);
+    if (!underlyingClient) continue;
+
+    const parsed = safeJsonParse<{
+      positionalUrl?: string;
+      positionalMethod?: string;
+      isDynamicMethod?: boolean;
+    }>(r.payload_json, {});
+    if (!parsed.positionalUrl) continue;
+
+    const url = normalizeHttpUrl(parsed.positionalUrl);
+    const method = parsed.positionalMethod
+      ? parsed.positionalMethod.toUpperCase()
+      : parsed.isDynamicMethod
+        ? 'DYNAMIC'
+        : 'GET';
+    const calleeName = r.target_name ?? 'wrapper';
+    results.push({
+      packageKey: r.package_key,
+      sourceFileId: r.source_file_id,
+      filePath: r.file_path,
+      relPath: r.rel_path,
+      contentHash: r.content_hash,
+      sourceSymbol: r.source_symbol,
+      client: `${calleeName} -> ${underlyingClient}`,
+      method,
+      url,
+      lineNumber: r.line_number,
+      startOffset: r.start_offset,
+      endOffset: r.end_offset,
+      backendTargetHint: matchApiRoute(url, method),
+    });
+  }
+
+  return results;
+}

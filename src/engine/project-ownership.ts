@@ -21,7 +21,7 @@ function physicalPath(path: string): string {
   try { return resolve(realpathSync(current), ...suffix); } catch { return resolve(path); }
 }
 
-function contains(root: string, path: string): boolean {
+export function contains(root: string, path: string): boolean {
   const rel = relative(root, path);
   return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`));
 }
