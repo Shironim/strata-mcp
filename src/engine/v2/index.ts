@@ -17,4 +17,5 @@ export * from './file-inspection-service';
 export * from './graph-query-service';
 export * from './source-slice-service';
 export * from './code-search-service';
+export * from './runtime-container';
 export * from './engine';

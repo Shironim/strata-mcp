@@ -5,7 +5,8 @@ import { ANALYSIS_FINGERPRINT } from '../../version';
 import { defaultPluginRegistry } from '../../plugins';
 import { canonicalizePath } from '../path-resolver';
 import { iterateFiles } from '../collector';
-import { scanRoutes } from '../routes';
+import { scanPackageRouteManifest } from './sync/package-routes';
+import type { RouteManifestResult } from '../../types';
 import { defaultWarmDbPool } from './schema-v3';
 import { defaultSemanticPool } from './semantic';
 import {
@@ -58,8 +59,9 @@ export async function syncWorkspaceV3(
   const db = options.db ?? defaultWarmDbPool.get(absRoot, options);
 
   const engineChanged = getMeta(db, 'engine_fingerprint') !== ANALYSIS_FINGERPRINT;
-  const effectiveForce = Boolean(options.force) || engineChanged;
-  const effectivePackageKey = engineChanged ? undefined : options.packageKey;
+  const syncInProgress = getMeta(db, 'sync_state') === 'in_progress';
+  const effectiveForce = Boolean(options.force) || engineChanged || syncInProgress;
+  const effectivePackageKey = (engineChanged || syncInProgress) ? undefined : options.packageKey;
 
   const allPackages = discoverWorkspacePackages(absRoot);
   const targetPackages = effectivePackageKey
@@ -542,6 +544,7 @@ export async function syncWorkspaceV3(
   };
 
   if (useChunkedStreaming) {
+    setMeta(db, 'sync_state', 'in_progress');
     let chunkIndex = 0;
     for (let i = 0; i < toExtract.length; i += SYNC_CHUNK_SIZE) {
       await parseChunk(toExtract.slice(i, i + SYNC_CHUNK_SIZE), chunkIndex++);
@@ -563,7 +566,7 @@ export async function syncWorkspaceV3(
   const resolveStart = performance.now();
   emitProgress?.({ stage: 'resolve', status: 'start' });
 
-  const routesByPkg = new Map<number, Awaited<ReturnType<typeof scanRoutes>>>();
+  const routesByPkg = new Map<number, RouteManifestResult>();
   let totalRoutesResolved = 0;
   if (
     added > 0 ||
@@ -575,11 +578,15 @@ export async function syncWorkspaceV3(
     for (const pkg of targetPackages) {
       if (pkg.router && pkg.router !== 'none') {
         try {
-          const manifest = await scanRoutes({ targetPath: pkg.rootPath });
+          const manifest = await scanPackageRouteManifest(pkg);
           routesByPkg.set(pkgIdByKey.get(pkg.packageKey)!, manifest);
           totalRoutesResolved += manifest.routes.length;
-        } catch {
-          // non-fatal route scan failure
+        } catch (err) {
+          emitProgress?.({
+            stage: 'resolve',
+            status: 'done',
+            detail: `Route scan warning (${pkg.packageKey}): ${err instanceof Error ? err.message : String(err)}`,
+          });
         }
       }
     }
@@ -669,6 +676,7 @@ export async function syncWorkspaceV3(
 
     setMeta(db, 'packages_fingerprint', pkgFingerprint);
     setMeta(db, 'engine_fingerprint', ANALYSIS_FINGERPRINT);
+    setMeta(db, 'sync_state', 'clean');
     if (!effectivePackageKey) {
       if (gitState) setMeta(db, 'git_clean_head', gitState);
       else db.run("DELETE FROM meta WHERE key = 'git_clean_head'");

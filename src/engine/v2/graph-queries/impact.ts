@@ -17,7 +17,7 @@ export function executeImpactQuery(
   resolved: ResolvedTarget
 ): QueryEnvelope<GraphQueryData> {
   const { db, absRoot, request, semanticPool, limit, omissions, diagnostics, workspaceRevision } = ctx;
-  const { getFileMeta, getCachedFile, computeColumn, buildFromDescriptor } = ctx.builder;
+  const { getFileMeta, computeColumn, buildFromDescriptor } = ctx.builder;
 
   const member = request.target.member;
   const candidatePackages = findCandidatePackagesForTarget(db, resolved, request.scope?.packages);

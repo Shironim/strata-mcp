@@ -1,20 +1,30 @@
 import type { Database } from 'bun:sqlite';
-import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-
-export interface NuxtAutoImportEntry {
-  /** Normalized absolute path to the target file on disk (may omit extension for imports.d.ts). */
-  absPath: string;
-  /** Optional named export (e.g. 'useAuth' or 'default'). */
-  exportedName?: string;
-}
-
-export interface NuxtAutoImportMaps {
-  /** packageId -> componentName -> normalized absolute target path */
-  componentsByPkg: Map<number, Map<string, string>>;
-  /** packageId -> importName -> NuxtAutoImportEntry */
-  importsByPkg: Map<number, Map<string, NuxtAutoImportEntry>>;
-}
+export {
+  parseNuxtComponentsDts,
+  parseNuxtImportsDts,
+  type NuxtAutoImportEntry,
+} from '../../plugins/nuxt-auto-imports';
+import {
+  addTargetRef,
+  deriveComponentNames,
+  extractPayloadExportedName,
+  loadPluginAutoImports,
+  loadReexportsByFile,
+  pickSymbolInFile,
+  pickUnambiguousTarget,
+  resolveBarrelTarget,
+  stripLazyComponentPrefix,
+  type DerivedComponentNames,
+  type FileSymbolLookupRow,
+  type NuxtAutoImportMaps,
+  type TargetRef,
+} from './graph-linker-helpers';
+export {
+  deriveComponentNames,
+  stripLazyComponentPrefix,
+  type DerivedComponentNames,
+  type NuxtAutoImportMaps,
+};
 
 function normalizeAbsPath(p: string): string {
   return p.replace(/\\/g, '/').replace(/\/+$/, '');
@@ -22,172 +32,6 @@ function normalizeAbsPath(p: string): string {
 
 function stripTsJsExt(p: string): string {
   return p.replace(/\.(?:[cm]?[tj]sx?|vue|svelte|astro)$/i, '');
-}
-
-interface ReexportEntry {
-  targetFileId: number;
-  names: string[];
-  aliases: Record<string, string>;
-}
-
-function loadReexportsByFile(db: Database): Map<number, ReexportEntry[]> {
-  const reexportRows = db
-    .query(
-      `SELECT source_file_id, target_file_id, payload_json
-       FROM symbol_edges
-       WHERE edge_kind = 'reexports'
-         AND target_file_id IS NOT NULL`
-    )
-    .all() as Array<{
-    source_file_id: number;
-    target_file_id: number;
-    payload_json: string | null;
-  }>;
-
-  const reexportsByFile = new Map<number, ReexportEntry[]>();
-  for (const r of reexportRows) {
-    let names: string[] = ['*'];
-    let aliases: Record<string, string> = {};
-    if (r.payload_json) {
-      try {
-        const parsed = JSON.parse(r.payload_json) as {
-          names?: string[];
-          aliases?: Record<string, string>;
-        };
-        if (Array.isArray(parsed.names) && parsed.names.length > 0) {
-          names = parsed.names;
-        }
-        if (parsed.aliases && typeof parsed.aliases === 'object') {
-          aliases = parsed.aliases;
-        }
-      } catch {
-        // fallback to wildcard
-      }
-    }
-    let list = reexportsByFile.get(r.source_file_id);
-    if (!list) {
-      list = [];
-      reexportsByFile.set(r.source_file_id, list);
-    }
-    list.push({ targetFileId: r.target_file_id, names, aliases });
-  }
-  return reexportsByFile;
-}
-
-function resolveBarrelTarget(
-  startFileId: number,
-  targetName: string,
-  reexportsByFile: Map<number, ReexportEntry[]>,
-  pickSymbolId: (targetFileId: number, lookupName: string) => number | null,
-  maxHops = 3
-): { fileId: number; symbolId: number } | null {
-  const visited = new Set<number>([startFileId]);
-  let frontier: Array<{ fileId: number; lookupName: string }> = [
-    { fileId: startFileId, lookupName: targetName },
-  ];
-  for (let hop = 0; hop < maxHops && frontier.length > 0; hop++) {
-    const nextFrontier: Array<{ fileId: number; lookupName: string }> = [];
-    for (const item of frontier) {
-      const entries = reexportsByFile.get(item.fileId);
-      if (!entries) continue;
-      const namedMatches = entries.filter((ent) => ent.names.includes(item.lookupName));
-      const wildcardMatches = entries.filter((ent) => ent.names.includes('*'));
-      for (const ent of [...namedMatches, ...wildcardMatches]) {
-        const nextLookup = ent.aliases[item.lookupName] ?? item.lookupName;
-        const symbolId = pickSymbolId(ent.targetFileId, nextLookup);
-        if (symbolId !== null) {
-          return { fileId: ent.targetFileId, symbolId };
-        }
-        if (!visited.has(ent.targetFileId)) {
-          visited.add(ent.targetFileId);
-          nextFrontier.push({ fileId: ent.targetFileId, lookupName: nextLookup });
-        }
-      }
-    }
-    frontier = nextFrontier;
-  }
-  return null;
-}
-
-/**
- * Parses `.nuxt/components.d.ts` into a map of component name -> normalized absolute file path.
- */
-export function parseNuxtComponentsDts(content: string, nuxtDir: string): Map<string, string> {
-  const result = new Map<string, string>();
-  // Matches:
-  //   'StorageForm': typeof import("../app/components/storage/Form.vue")['default']
-  //   StorageForm: typeof import('../components/StorageForm.vue')['default']
-  //   export const StorageForm: typeof import("../components/StorageForm.vue")['default']
-  const pattern =
-    /(?:export\s+const\s+|['"]?)([A-Za-z_$][A-Za-z0-9_$-]*)['"]?\s*:\s*typeof\s+import\(\s*['"]([^'"]+)['"]\s*\)/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(content)) !== null) {
-    const compName = match[1]!;
-    const rawImport = match[2]!;
-    if (!rawImport.startsWith('.')) continue;
-    const absPath = normalizeAbsPath(resolve(nuxtDir, rawImport));
-    result.set(compName, absPath);
-  }
-  return result;
-}
-
-/**
- * Parses `.nuxt/imports.d.ts` into a map of auto-imported identifier -> target path & export name.
- */
-export function parseNuxtImportsDts(content: string, nuxtDir: string): Map<string, NuxtAutoImportEntry> {
-  const result = new Map<string, NuxtAutoImportEntry>();
-  // Matches:
-  //   const useAuth: typeof import('../app/composables/useAuth')['useAuth']
-  //   const formatCurrency: typeof import('../app/utils/format')['default']
-  const pattern =
-    /\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*typeof\s+import\(\s*['"]([^'"]+)['"]\s*\)(?:\s*\[\s*['"]([^'"]+)['"]\s*\])?/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(content)) !== null) {
-    const localName = match[1]!;
-    const rawImport = match[2]!;
-    const exportedName = match[3];
-    if (!rawImport.startsWith('.')) continue;
-    const absPath = normalizeAbsPath(resolve(nuxtDir, rawImport));
-    result.set(localName, {
-      absPath,
-      ...(exportedName ? { exportedName } : {}),
-    });
-  }
-  return result;
-}
-
-function loadNuxtAutoImports(db: Database): NuxtAutoImportMaps {
-  const componentsByPkg = new Map<number, Map<string, string>>();
-  const importsByPkg = new Map<number, Map<string, NuxtAutoImportEntry>>();
-
-  const pkgRows = db
-    .query('SELECT id, root_path FROM packages')
-    .all() as Array<{ id: number; root_path: string }>;
-
-  for (const pkg of pkgRows) {
-    const nuxtDir = join(pkg.root_path, '.nuxt');
-    const compDtsPath = join(nuxtDir, 'components.d.ts');
-    if (existsSync(compDtsPath)) {
-      try {
-        const parsed = parseNuxtComponentsDts(readFileSync(compDtsPath, 'utf8'), nuxtDir);
-        if (parsed.size > 0) componentsByPkg.set(pkg.id, parsed);
-      } catch {
-        // Ignore unreadable .nuxt/components.d.ts
-      }
-    }
-
-    const importsDtsPath = join(nuxtDir, 'imports.d.ts');
-    if (existsSync(importsDtsPath)) {
-      try {
-        const parsed = parseNuxtImportsDts(readFileSync(importsDtsPath, 'utf8'), nuxtDir);
-        if (parsed.size > 0) importsByPkg.set(pkg.id, parsed);
-      } catch {
-        // Ignore unreadable .nuxt/imports.d.ts
-      }
-    }
-  }
-
-  return { componentsByPkg, importsByPkg };
 }
 
 interface ComponentSymbolRow {
@@ -204,127 +48,6 @@ interface UnlinkedRenderEdgeRow {
   target_name: string;
 }
 
-interface TargetRef {
-  fileId: number;
-  symbolId: number;
-  relPath: string;
-}
-
-/**
- * Converts a kebab-case / snake_case / dot-separated path segment into PascalCase.
- */
-function toPascalCase(segment: string): string {
-  return segment
-    .split(/[^A-Za-z0-9]+/)
-    .filter(Boolean)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join('');
-}
-
-/**
- * Normalizes a component directory subpath into Nuxt's auto-imported PascalCase name,
- * deduplicating adjacent or prefix-overlapping segments (e.g. `home/HomeLogoCarousel` -> `HomeLogoCarousel`,
- * `home/LogoCarousel` -> `HomeLogoCarousel`, `ui/button/index` -> `UiButton`).
- */
-function buildPrefixedComponentName(segments: string[]): string {
-  const pascalParts = segments.map(toPascalCase).filter(Boolean);
-  if (pascalParts.length === 0) return '';
-
-  const deduped: string[] = [];
-  for (let i = 0; i < pascalParts.length; i++) {
-    const part = pascalParts[i]!;
-    const next = pascalParts[i + 1];
-    // Nuxt strips a directory segment if the next segment already starts with it (case-insensitive)
-    if (next && next.toLowerCase().startsWith(part.toLowerCase())) {
-      continue;
-    }
-    deduped.push(part);
-  }
-  return deduped.join('');
-}
-
-export interface DerivedComponentNames {
-  /** Primary canonical name (Nuxt path-prefixed if inside `components/`, else symbolName). */
-  primary: string;
-  /** Secondary fallback aliases (e.g. unprefixed basename when pathPrefix is disabled). */
-  fallbacks: string[];
-}
-
-/**
- * Derives auto-import component lookup names for a component symbol from its workspace-relative path.
- */
-export function deriveComponentNames(relPath: string, symbolName: string): DerivedComponentNames {
-  const norm = relPath.replace(/\\/g, '/');
-  const match = norm.match(/(?:^|\/)components\/(.+)\.(?:vue|tsx|jsx|svelte|astro)$/i);
-  if (!match) {
-    return { primary: symbolName, fallbacks: [] };
-  }
-
-  const subPath = match[1]!;
-  const rawSegments = subPath.split('/').filter(Boolean);
-  if (rawSegments.length === 0) {
-    return { primary: symbolName, fallbacks: [] };
-  }
-
-  const last = rawSegments[rawSegments.length - 1]!;
-  const isIndexFile = last.toLowerCase() === 'index' && rawSegments.length > 1;
-  const effectiveSegments = isIndexFile ? rawSegments.slice(0, -1) : rawSegments;
-
-  const primary = buildPrefixedComponentName(effectiveSegments) || symbolName;
-  const fallbackSet = new Set<string>();
-
-  if (symbolName && symbolName !== primary && symbolName.toLowerCase() !== 'index') {
-    fallbackSet.add(symbolName);
-  }
-
-  const leaf = toPascalCase(effectiveSegments[effectiveSegments.length - 1] ?? '');
-  if (leaf && leaf !== primary) {
-    fallbackSet.add(leaf);
-  }
-
-  return {
-    primary,
-    fallbacks: [...fallbackSet],
-  };
-}
-
-/**
- * Strips Nuxt's `Lazy` component prefix (e.g. `LazyDocsL10nEditor` -> `DocsL10nEditor`).
- */
-export function stripLazyComponentPrefix(name: string): string | null {
-  if (name.length > 4 && name.startsWith('Lazy') && /^[A-Z]/.test(name.charAt(4))) {
-    return name.slice(4);
-  }
-  return null;
-}
-
-function addTargetRef(map: Map<string, TargetRef[]>, key: string, ref: TargetRef): void {
-  const existing = map.get(key);
-  if (!existing) {
-    map.set(key, [ref]);
-    return;
-  }
-  if (!existing.some((item) => item.fileId === ref.fileId)) {
-    existing.push(ref);
-  }
-}
-
-/**
- * Picks a deterministic target when resolving an auto-imported component name:
- * - Unambiguous single match wins immediately.
- * - If multiple exist due to Nuxt layers (`layers/...` vs app root), prefer non-layer app component.
- * - Otherwise treat as ambiguous (null) to avoid false-positive cross-file edges.
- */
-function pickUnambiguousTarget(candidates: TargetRef[] | undefined): TargetRef | null {
-  if (!candidates || candidates.length === 0) return null;
-  if (candidates.length === 1) return candidates[0]!;
-
-  const nonLayer = candidates.filter((c) => !c.relPath.replace(/\\/g, '/').startsWith('layers/'));
-  if (nonLayer.length === 1) return nonLayer[0]!;
-
-  return null;
-}
-
 export interface LinkWorkspaceEdgesOptions {
   scopedSourceFileIds?: readonly number[];
 }
@@ -336,70 +59,6 @@ interface UnlinkedSymbolTargetRow {
   target_name: string;
   edge_kind: string;
   payload_json: string | null;
-}
-
-interface FileSymbolLookupRow {
-  id: number;
-  file_id: number;
-  name: string;
-  kind: string;
-  is_exported: number;
-  is_default: number;
-}
-
-function extractPayloadExportedName(payloadJson: string | null): string | undefined {
-  if (!payloadJson) return undefined;
-  try {
-    const parsed = JSON.parse(payloadJson) as { exportedName?: unknown };
-    return typeof parsed.exportedName === 'string' && parsed.exportedName.length > 0
-      ? parsed.exportedName
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function pickSymbolInFile(
-  fileSymbols: readonly FileSymbolLookupRow[] | undefined,
-  lookupName: string,
-  edgeKind: string
-): FileSymbolLookupRow | null {
-  if (!fileSymbols || fileSymbols.length === 0) return null;
-  const preferComponent = edgeKind === 'renders';
-
-  if (lookupName === 'default') {
-    const defaultMatches = fileSymbols.filter((s) => s.is_default === 1);
-    if (defaultMatches.length > 0) {
-      if (preferComponent) {
-        const comp = defaultMatches.find((s) => s.kind === 'component');
-        if (comp) return comp;
-      }
-      return defaultMatches[0]!;
-    }
-    const compSymbols = fileSymbols.filter((s) => s.kind === 'component');
-    if (compSymbols.length === 1) return compSymbols[0]!;
-    return null;
-  }
-
-  const nameMatches = fileSymbols.filter((s) => s.name === lookupName);
-  if (nameMatches.length === 0) return null;
-  if (nameMatches.length === 1) return nameMatches[0]!;
-
-  if (preferComponent) {
-    const comp =
-      nameMatches.find((s) => s.kind === 'component' && s.is_exported === 1) ??
-      nameMatches.find((s) => s.kind === 'component');
-    if (comp) return comp;
-  } else {
-    const callable =
-      nameMatches.find(
-        (s) => s.kind !== 'type' && s.kind !== 'interface' && s.kind !== 'enum' && s.is_exported === 1
-      ) ??
-      nameMatches.find((s) => s.kind !== 'type' && s.kind !== 'interface' && s.kind !== 'enum');
-    if (callable) return callable;
-  }
-
-  return nameMatches.find((s) => s.is_exported === 1) ?? nameMatches[0]!;
 }
 
 /**
@@ -510,7 +169,7 @@ export function linkWorkspaceEdges(
   }
 
   // Pass 3: Resolve global / auto-imported `renders` and composable/util calls (`target_file_id IS NULL`)
-  const nuxtAutoImports = loadNuxtAutoImports(db);
+  const nuxtAutoImports = loadPluginAutoImports(db);
   const hasNuxtImports = nuxtAutoImports.importsByPkg.size > 0;
 
   const unlinkedEdges = db

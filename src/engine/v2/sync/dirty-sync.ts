@@ -4,7 +4,8 @@ import { extname } from 'node:path';
 import { ANALYSIS_FINGERPRINT } from '../../../version';
 import { defaultPluginRegistry } from '../../../plugins';
 import { canonicalizePath } from '../../path-resolver';
-import { scanRoutes } from '../../routes';
+import { scanPackageRouteManifest } from './package-routes';
+import type { RouteManifestResult } from '../../../types';
 import { defaultWarmDbPool } from '../schema-v3';
 import { defaultSemanticPool } from '../semantic';
 import { extractTier1File } from '../symbol-extractor';
@@ -14,7 +15,7 @@ import {
   type WorkspacePackageInfo,
 } from '../workspace-packages';
 import { persistSyncBatch } from './db-writer';
-import { getMeta, getWorkspaceRevision, refreshWorkspaceRevision } from './revision';
+import { getMeta, getWorkspaceRevision, refreshWorkspaceRevision, type RevisionDeltaEntry } from './revision';
 import type {
   DirtySyncFileCache,
   ExtractedBatchItem,
@@ -89,6 +90,7 @@ export async function executeDirtySyncV3(
   );
 
   const deletedFileIds: number[] = [];
+  const deletedPaths: string[] = [];
   const affectedPkgIds = new Set<number>();
   const invalidatedFilePaths = new Set<string>();
   const toParse: Array<{
@@ -118,6 +120,7 @@ export async function executeDirtySyncV3(
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         if (prev) {
           deletedFileIds.push(prev.id);
+          deletedPaths.push(filePath);
           affectedPkgIds.add(prev.package_id);
           knownFiles.delete(filePath);
           fileIdByPath.delete(filePath);
@@ -155,6 +158,7 @@ export async function executeDirtySyncV3(
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         if (item.prev) {
           deletedFileIds.push(item.prev.id);
+          deletedPaths.push(item.filePath);
           affectedPkgIds.add(item.prev.package_id);
           knownFiles.delete(item.filePath);
           fileIdByPath.delete(item.filePath);
@@ -197,17 +201,19 @@ export async function executeDirtySyncV3(
     });
   }
 
-  const routesByPkg = new Map<number, Awaited<ReturnType<typeof scanRoutes>>>();
+  const routesByPkg = new Map<number, RouteManifestResult>();
   if (affectedPkgIds.size > 0) {
     for (const pkg of allPackages) {
       const pkgId = pkgIdByKey.get(pkg.packageKey);
       if (pkgId === undefined || !affectedPkgIds.has(pkgId)) continue;
       if (pkg.router && pkg.router !== 'none') {
         try {
-          const manifest = await scanRoutes({ targetPath: pkg.rootPath });
+          const manifest = await scanPackageRouteManifest(pkg);
           routesByPkg.set(pkgId, manifest);
-        } catch {
-          // non-fatal route scan failure
+        } catch (err) {
+          console.warn(
+            `[strata] Route scan failed for ${pkg.packageKey}: ${err instanceof Error ? err.message : String(err)}`
+          );
         }
       }
     }
@@ -264,7 +270,20 @@ export async function executeDirtySyncV3(
         db.run("DELETE FROM meta WHERE key = 'git_clean_head'");
       }
       if (extractedBatch.length > 0 || deletedFileIds.length > 0 || !workspaceRevision) {
-        workspaceRevision = refreshWorkspaceRevision(db, ANALYSIS_FINGERPRINT);
+        const deltaEntries: RevisionDeltaEntry[] = [
+          ...extractedBatch.map((b) => ({
+            path: b.result.filePath,
+            contentHash: b.result.contentHash,
+          })),
+          ...deletedPaths.map((p) => ({ path: p })),
+        ];
+        workspaceRevision = refreshWorkspaceRevision(
+          db,
+          ANALYSIS_FINGERPRINT,
+          undefined,
+          false,
+          deltaEntries
+        );
       }
     }).immediate();
   }

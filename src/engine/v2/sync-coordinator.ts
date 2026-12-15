@@ -1,8 +1,14 @@
-import { existsSync, readFileSync, watch, type FSWatcher } from 'node:fs';
+import { existsSync, watch, type FSWatcher } from 'node:fs';
 import { basename, extname, join } from 'node:path';
-import ignore, { type Ignore } from 'ignore';
+import type { Ignore } from 'ignore';
 import { defaultPluginRegistry } from '../../plugins';
-import { IGNORED_DIRS, isConfigFile } from '../collector';
+import {
+  isIgnoredDirName,
+  isWorkspaceConfigFile,
+  loadWorkspaceIgnoreMatcher,
+} from '../workspace-policy';
+
+export { loadWorkspaceIgnoreMatcher };
 import { canonicalizePath } from '../path-resolver';
 import {
   getWorkspaceRevision,
@@ -12,7 +18,7 @@ import {
   type FastSyncOptions,
   type FastSyncStats,
 } from './fast-sync';
-import { defaultWarmDbPool } from './schema-v3';
+import { defaultWarmDbPool, type WarmDatabasePool } from './schema-v3';
 import { defaultSemanticPool, type SemanticProjectPool } from './semantic';
 
 const MAX_DIRTY_QUEUE_SIZE = 100;
@@ -33,25 +39,12 @@ interface WatchedWorkspaceState {
   fileCache?: DirtySyncFileCache;
 }
 
-export function loadWorkspaceIgnoreMatcher(absRoot: string): Ignore {
-  const matcher = ignore();
-  for (const file of ['.gitignore', '.strataignore']) {
-    try {
-      const content = readFileSync(join(absRoot, file), 'utf8');
-      matcher.add(content.split('\n').filter((line) => line.trim() && !line.startsWith('#')));
-    } catch {
-      // Ignore missing or unreadable ignore files in watcher setup.
-    }
-  }
-  return matcher;
-}
-
 function hasIgnoredSegment(relPath: string): boolean {
   const parts = relPath.split(/[\\/]+/);
   for (let i = 0; i < parts.length; i++) {
     const seg = parts[i];
     if (!seg) continue;
-    if (IGNORED_DIRS.has(seg) || IGNORED_DIRS.has(seg.toLowerCase())) {
+    if (isIgnoredDirName(seg)) {
       return true;
     }
   }
@@ -59,12 +52,7 @@ function hasIgnoredSegment(relPath: string): boolean {
 }
 
 function isWorkspaceConfigTrigger(fileName: string): boolean {
-  return (
-    fileName === 'pnpm-workspace.yaml' ||
-    fileName === '.gitignore' ||
-    fileName === '.strataignore' ||
-    isConfigFile(fileName)
-  );
+  return isWorkspaceConfigFile(fileName);
 }
 
 /**
@@ -78,9 +66,14 @@ export class WorkspaceSyncCoordinator {
   private readonly pendingForce = new Map<string, Promise<FastSyncStats>>();
   private readonly watched = new Map<string, WatchedWorkspaceState>();
   private readonly semanticPool: SemanticProjectPool;
+  private readonly dbPool: WarmDatabasePool;
 
-  constructor(semanticPool: SemanticProjectPool = defaultSemanticPool) {
+  constructor(
+    semanticPool: SemanticProjectPool = defaultSemanticPool,
+    dbPool: WarmDatabasePool = defaultWarmDbPool
+  ) {
     this.semanticPool = semanticPool;
+    this.dbPool = dbPool;
   }
 
   private dbFlightKey(absRoot: string, options: FastSyncOptions): string {
@@ -319,7 +312,7 @@ export class WorkspaceSyncCoordinator {
       isDefaultDbFilename
     ) {
       if (!state.needsFullSync && state.dirtyFiles.size === 0) {
-        const db = options.db ?? defaultWarmDbPool.get(absRoot, options);
+        const db = options.db ?? this.dbPool.get(absRoot, options);
         const counts = db
           .query(
             'SELECT (SELECT count(*) FROM packages) AS p, (SELECT count(*) FROM files) AS f, (SELECT count(*) FROM symbols) AS s, (SELECT count(*) FROM symbol_edges) AS e'
@@ -344,7 +337,7 @@ export class WorkspaceSyncCoordinator {
         const batch = Array.from(state.dirtyFiles);
         state.dirtyFiles.clear();
         if (!state.fileCache) {
-          const db = options.db ?? defaultWarmDbPool.get(absRoot, options);
+          const db = options.db ?? this.dbPool.get(absRoot, options);
           const rows = db.query('SELECT id, path FROM files').all() as Array<{
             id: number;
             path: string;

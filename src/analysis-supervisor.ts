@@ -1,5 +1,9 @@
 import { findTool } from './tools';
-import { defaultWarmDbPool, defaultSemanticPool, defaultSyncCoordinator } from './engine/v2';
+import {
+  defaultEngineRuntime,
+  runWithEngineRuntime,
+  type EngineRuntimeContainer,
+} from './engine/v2/runtime-container';
 import {
   getLastKnownProjectRoot,
   runWithRequestProjectRoot,
@@ -59,6 +63,8 @@ interface Job {
 
 export interface SupervisorOptions {
   limits?: Partial<typeof ANALYSIS_LIMITS>;
+  runtime?: EngineRuntimeContainer;
+  ownsRuntime?: boolean;
 }
 
 export class AnalysisSupervisor {
@@ -68,10 +74,22 @@ export class AnalysisSupervisor {
   private closed = false;
   private idleWaiters: Array<() => void> = [];
   private readonly limits: typeof ANALYSIS_LIMITS;
+  private readonly runtime: EngineRuntimeContainer;
+  private readonly ownsRuntime: boolean;
   private activeControllers = new Set<AbortController>();
 
   constructor(options: SupervisorOptions = {}) {
     this.limits = { ...ANALYSIS_LIMITS, ...options.limits };
+    this.runtime = options.runtime ?? defaultEngineRuntime;
+    this.ownsRuntime = options.ownsRuntime ?? Boolean(options.runtime);
+  }
+
+  getStats(): { activeExclusive: boolean; activeFastCount: number; queuedCount: number } {
+    return {
+      activeExclusive: this.activeExclusive,
+      activeFastCount: this.activeFastCount,
+      queuedCount: this.queue.length,
+    };
   }
 
   run(
@@ -130,9 +148,9 @@ export class AnalysisSupervisor {
     if (this.activeExclusive || this.activeFastCount > 0) {
       await new Promise<void>((resolve) => this.idleWaiters.push(resolve));
     }
-    defaultSyncCoordinator.closeAll();
-    defaultSemanticPool.disposeAll();
-    defaultWarmDbPool.closeAll();
+    if (this.ownsRuntime) {
+      this.runtime.dispose();
+    }
   }
 
   private next(): void {
@@ -193,19 +211,21 @@ export class AnalysisSupervisor {
       job.rootHint ?? (typeof job.args.root === 'string' ? job.args.root : undefined);
 
     try {
-      const response = await runWithRequestProjectRoot(effectiveRoot, () =>
-        withAnalysisContext(async (): Promise<AnalysisResponse> => {
-          const tool = findTool(job.name);
-          if (!tool) throw new Error(`UNKNOWN_TOOL: ${job.name}`);
+      const response = await runWithEngineRuntime(this.runtime, () =>
+        runWithRequestProjectRoot(effectiveRoot, () =>
+          withAnalysisContext(async (): Promise<AnalysisResponse> => {
+            const tool = findTool(job.name);
+            if (!tool) throw new Error(`UNKNOWN_TOOL: ${job.name}`);
 
-          const response = await tool.handler(job.args);
-          const detectedRoot = !response.isError ? getLastKnownProjectRoot() : undefined;
+            const response = await tool.handler(job.args);
+            const detectedRoot = !response.isError ? getLastKnownProjectRoot() : undefined;
 
-          return {
-            ...response,
-            ...(detectedRoot ? { projectRoot: detectedRoot } : {}),
-          };
-        }, controller.signal, job.onProgress)
+            return {
+              ...response,
+              ...(detectedRoot ? { projectRoot: detectedRoot } : {}),
+            };
+          }, controller.signal, job.onProgress)
+        )
       );
       if (!controller.signal.aborted) job.resolve(response);
     } finally {

@@ -10,10 +10,9 @@ import {
   type InspectFileRequest,
 } from './file-inspection-service';
 import { queryGraph, type GraphQueryData, type GraphQueryRequest } from './graph-query-service';
-import { WarmDatabasePool } from './schema-v3';
-import { SemanticProjectPool, type SemanticPoolConfig } from './semantic';
+import { type SemanticPoolConfig } from './semantic';
+import { createEngineRuntimeContainer, runWithEngineRuntime } from './runtime-container';
 import { readSlice, type ReadSliceRequest, type SourceSliceData } from './source-slice-service';
-import { WorkspaceSyncCoordinator } from './sync-coordinator';
 import {
   mapWorkspace,
   type MapWorkspaceRequest,
@@ -103,9 +102,8 @@ export function createStrataEngine(options: StrataEngineOptions): StrataEngine {
   const impliedPackageKey = scope.impliedPackageKey;
   const dbFilename = options.dbFilename?.trim() || 'graph.db';
 
-  const dbPool = new WarmDatabasePool();
-  const semanticPool = new SemanticProjectPool(options.semanticPool);
-  const syncCoordinator = new WorkspaceSyncCoordinator(semanticPool);
+  const runtime = createEngineRuntimeContainer({ semanticPool: options.semanticPool });
+  const { dbPool, semanticPool, syncCoordinator } = runtime;
   const db = dbPool.get(workspaceRoot, { dbFilename });
 
   if (options.watch) {
@@ -156,52 +154,60 @@ export function createStrataEngine(options: StrataEngineOptions): StrataEngine {
 
     async mapWorkspace(request: EngineMapWorkspaceRequest = {}): Promise<QueryEnvelope<WorkspaceMapData>> {
       assertActive();
-      return await mapWorkspace({
-        ...request,
-        ...sharedRuntime(),
-        packageKey: request.packageKey ?? impliedPackageKey,
-      });
+      return await runWithEngineRuntime(runtime, () =>
+        mapWorkspace({
+          ...request,
+          ...sharedRuntime(),
+          packageKey: request.packageKey ?? impliedPackageKey,
+        })
+      );
     },
 
     async inspectFile(request: EngineInspectFileRequest): Promise<QueryEnvelope<FileInspectionData>> {
       assertActive();
-      return await inspectFile({
-        ...request,
-        ...sharedRuntime(),
-      });
+      return await runWithEngineRuntime(runtime, () =>
+        inspectFile({
+          ...request,
+          ...sharedRuntime(),
+        })
+      );
     },
 
     async queryGraph(request: EngineQueryGraphRequest): Promise<QueryEnvelope<GraphQueryData>> {
       assertActive();
-      return await queryGraph({
-        ...request,
-        ...sharedRuntime(),
-      });
+      return await runWithEngineRuntime(runtime, () =>
+        queryGraph({
+          ...request,
+          ...sharedRuntime(),
+        })
+      );
     },
 
     async readSlice(request: EngineReadSliceRequest): Promise<QueryEnvelope<SourceSliceData>> {
       assertActive();
-      return await readSlice({
-        ...request,
-        ...sharedRuntime(),
-      });
+      return await runWithEngineRuntime(runtime, () =>
+        readSlice({
+          ...request,
+          ...sharedRuntime(),
+        })
+      );
     },
 
     async searchCode(request: EngineSearchCodeRequest): Promise<QueryEnvelope<CodeSearchResultData>> {
       assertActive();
-      return await searchCode({
-        ...request,
-        ...sharedRuntime(),
-        packageKey: request.packageKey ?? impliedPackageKey,
-      });
+      return await runWithEngineRuntime(runtime, () =>
+        searchCode({
+          ...request,
+          ...sharedRuntime(),
+          packageKey: request.packageKey ?? impliedPackageKey,
+        })
+      );
     },
 
     dispose(): void {
       if (disposed) return;
       disposed = true;
-      syncCoordinator.closeAll();
-      semanticPool.disposeAll();
-      dbPool.closeAll();
+      runtime.dispose();
     },
   };
 }

@@ -22,7 +22,8 @@ import {
 } from './http-boundaries';
 import { openSyncedWorkspaceDb, safeJsonParse } from './service-context';
 import { parseTypeScript } from '../source-parser';
-import { defaultSemanticPool, type SemanticPropInfo } from './semantic';
+import { getActiveEngineRuntime } from './runtime-container';
+import type { SemanticPropInfo } from './semantic';
 import {
   formatSourceRef,
   resolveIndexedPathWithinWorkspace,
@@ -256,7 +257,7 @@ export async function inspectFile(
   const rawContent = readFileSync(targetFile, 'utf8');
   const hash8 = shortHashFromFull(fileRow.content_hash);
   const resolveTypes = request.resolveTypes !== false;
-  const semanticPool = request.semanticPool ?? defaultSemanticPool;
+  const semanticPool = request.semanticPool ?? getActiveEngineRuntime().semanticPool;
 
   let verification: VerificationTier = 'graph';
   const omissions: OmissionRecord[] = [];
@@ -582,7 +583,11 @@ export async function inspectFile(
           let defs;
           try {
             defs = semanticPool.getDefinitionsAtOffset(absRoot, targetFile, call.origOffset + 1);
-          } catch {
+          } catch (err) {
+            diagnostics.push({
+              code: 'SEMANTIC_BOUNDARY_DEF_FAILED',
+              message: `Failed to resolve semantic definitions for ${call.name} in ${targetFile}: ${err instanceof Error ? err.message : String(err)}`,
+            });
             continue;
           }
           for (const def of defs) {

@@ -2,7 +2,8 @@ import type { Database } from 'bun:sqlite';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { readSourceFileSync } from '../../source-file';
-import { safeJsonParse } from '../service-context';
+import type { DiagnosticRecord } from '../contracts';
+import { safeJsonParse } from '../../../utils/json';
 import { isFrameworkRootEntry } from './shared';
 import type { HealthSignalOptions, OrphanFileItem } from './types';
 
@@ -27,7 +28,11 @@ function collectExportTargetPaths(value: unknown, out: Set<string>): void {
   }
 }
 
-function collectBundlerEntrypointTargets(pkgRootPath: string | null, out: Set<string>): void {
+function collectBundlerEntrypointTargets(
+  pkgRootPath: string | null,
+  out: Set<string>,
+  onDiagnostic?: (diagnostic: DiagnosticRecord) => void
+): void {
   if (!pkgRootPath) return;
 
   for (const cfgName of ['vite.config.ts', 'vite.config.js', 'vite.config.mjs', 'vite.config.mts']) {
@@ -47,8 +52,11 @@ function collectBundlerEntrypointTargets(pkgRootPath: string | null, out: Set<st
           if (norm) out.add(norm);
         }
       }
-    } catch {
-      // ignore unreadable vite config
+    } catch (err) {
+      onDiagnostic?.({
+        code: 'HEALTH_BUNDLER_CONFIG_READ_FAILED',
+        message: `Failed to read ${cfgPath}: ${err instanceof Error ? err.message : String(err)}`,
+      });
     }
   }
 
@@ -62,8 +70,11 @@ function collectBundlerEntrypointTargets(pkgRootPath: string | null, out: Set<st
         const norm = normalizeEntryRel(m[1]!);
         if (norm && !/^https?:/i.test(norm)) out.add(norm);
       }
-    } catch {
-      // ignore unreadable index.html
+    } catch (err) {
+      onDiagnostic?.({
+        code: 'HEALTH_INDEX_HTML_READ_FAILED',
+        message: `Failed to read ${indexHtmlPath}: ${err instanceof Error ? err.message : String(err)}`,
+      });
     }
   }
 }
@@ -101,7 +112,7 @@ function isNonOrphanEntryOrConvention(relPath: string, exportTargets: ReadonlySe
 export function computeOrphanFiles(
   db: Database,
   packageKey?: string,
-  options?: Pick<HealthSignalOptions, 'excludeMatcher'>
+  options?: Pick<HealthSignalOptions, 'excludeMatcher' | 'onDiagnostic'>
 ): OrphanFileItem[] {
   const pkgRows = db
     .query(
@@ -120,7 +131,7 @@ export function computeOrphanFiles(
     if (p.exports_json) {
       collectExportTargetPaths(safeJsonParse<unknown>(p.exports_json, null), targets);
     }
-    collectBundlerEntrypointTargets(p.root_path, targets);
+    collectBundlerEntrypointTargets(p.root_path, targets, options?.onDiagnostic);
     exportTargetsByPkg.set(p.package_key, targets);
   }
 

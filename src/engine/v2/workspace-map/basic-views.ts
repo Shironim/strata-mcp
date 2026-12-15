@@ -1,8 +1,8 @@
 import type { Database } from 'bun:sqlite';
-import { existsSync } from 'node:fs';
 import { relative } from 'node:path';
+import { checkAnalysisCancelled } from '../../analysis-context';
 import { escapePathForSqlLike } from '../../path-resolver';
-import { readSourceFileSync } from '../../source-file';
+import { readSourceFile } from '../../source-file';
 import { createQueryEnvelope, paginateItems, type QueryEnvelope } from '../contracts';
 import {
   createApiRouteMatcher,
@@ -281,7 +281,7 @@ export function buildFilesView(ctx: BasicViewContext): QueryEnvelope<WorkspaceMa
   });
 }
 
-export function buildFlowsView(ctx: BasicViewContext): QueryEnvelope<WorkspaceMapData> {
+export async function buildFlowsView(ctx: BasicViewContext): Promise<QueryEnvelope<WorkspaceMapData>> {
   const {
     db,
     absRoot,
@@ -341,12 +341,26 @@ export function buildFlowsView(ctx: BasicViewContext): QueryEnvelope<WorkspaceMa
   const matchApiRoute = createApiRouteMatcher(db);
   const resolveDynamicUrlFromCallers = createCallerEndpointResolver(db, matchApiRoute);
   const fileContentCache = new Map<string, string>();
-  const readCached = (filePath: string): string => {
+  const omissions: QueryEnvelope<WorkspaceMapData>['omissions'] = [];
+  const readCached = async (filePath: string): Promise<string> => {
     let cached = fileContentCache.get(filePath);
     if (cached === undefined) {
       try {
-        cached = existsSync(filePath) ? readSourceFileSync(filePath) : '';
-      } catch {
+        cached = await readSourceFile(filePath);
+      } catch (err) {
+        checkAnalysisCancelled();
+        const reason = err instanceof Error ? err.message : String(err);
+        extraDiagnostics.push({
+          code: 'FLOW_SOURCE_READ_FAILED',
+          message: `Failed to read flow source "${filePath}": ${reason}`,
+        });
+        omissions.push({
+          code: 'FLOW_SOURCE_READ_FAILED',
+          filePath,
+          line: 0,
+          column: 0,
+          reason: `Unreadable flow source: ${reason}`,
+        });
         cached = '';
       }
       fileContentCache.set(filePath, cached);
@@ -357,11 +371,16 @@ export function buildFlowsView(ctx: BasicViewContext): QueryEnvelope<WorkspaceMa
   const seen = new Set<string>();
   const allFlows: WorkspaceFlowItem[] = [];
   for (const r of filteredRows) {
+    checkAnalysisCancelled();
     let payload: OutboundHttpPayload = {};
     if (r.payload_json) {
       try {
         payload = JSON.parse(r.payload_json) as OutboundHttpPayload;
-      } catch {
+      } catch (err) {
+        extraDiagnostics.push({
+          code: 'FLOW_PAYLOAD_PARSE_FAILED',
+          message: `Invalid flow payload JSON in "${r.file_path}:${r.line_number}": ${err instanceof Error ? err.message : String(err)}`,
+        });
         payload = {};
       }
     }
@@ -369,7 +388,7 @@ export function buildFlowsView(ctx: BasicViewContext): QueryEnvelope<WorkspaceMa
       ? payload.method.toUpperCase()
       : payload.isDynamicMethod
         ? 'DYNAMIC'
-        : extractHttpMethodFromCall(readCached(r.file_path), r.start_offset, r.end_offset);
+        : extractHttpMethodFromCall(await readCached(r.file_path), r.start_offset, r.end_offset);
     const url = normalizeHttpUrl(payload.url ?? r.target_name ?? '');
     const dedupeKey = `${r.file_path}:${r.line_number}:${method}:${url}`;
     if (seen.has(dedupeKey)) continue;
@@ -471,7 +490,7 @@ export function buildFlowsView(ctx: BasicViewContext): QueryEnvelope<WorkspaceMa
     ...(workspaceRevision ? { workspaceRevision } : {}),
     data: { view: 'flows', flows: page },
     pagination,
-    omissions: [],
+    omissions,
     diagnostics: extraDiagnostics,
   });
 }

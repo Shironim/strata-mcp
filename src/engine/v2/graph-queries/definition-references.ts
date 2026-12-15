@@ -15,8 +15,8 @@ export function executeDefinitionQuery(
   ctx: GraphQueryContext,
   resolved: ResolvedTarget
 ): QueryEnvelope<GraphQueryData> {
-  const { db, absRoot, request, semanticPool, omissions, diagnostics, workspaceRevision } = ctx;
-  const { computeColumn, toLocationItem } = ctx.builder;
+  const { db, absRoot, semanticPool, omissions, diagnostics, workspaceRevision } = ctx;
+  const { toLocationItem } = ctx.builder;
 
   const defs = semanticPool.getDefinitionsAtOffset(absRoot, resolved.filePath, resolved.offset);
   let verification: VerificationTier = 'semantic';
@@ -98,7 +98,7 @@ export function executeReferencesQuery(
   resolved: ResolvedTarget
 ): QueryEnvelope<GraphQueryData> {
   const { db, absRoot, request, semanticPool, limit, omissions, diagnostics, workspaceRevision } = ctx;
-  const { getFileMeta, computeColumn, buildFromDescriptor } = ctx.builder;
+  const { getFileMeta, buildFromDescriptor } = ctx.builder;
 
   const candidatePackages = findCandidatePackagesForTarget(db, resolved, request.scope?.packages);
   const refs = semanticPool.findReferencesAtOffset(

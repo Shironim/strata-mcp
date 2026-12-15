@@ -1,9 +1,10 @@
 import { existsSync, statSync } from 'node:fs';
-import { basename, dirname, extname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import ts from 'typescript';
 import { defaultPluginRegistry, type EnrichedComponentContract } from '../../../plugins';
 import { assertSafeOffset, positionFromLineStarts } from '../../../utils/source-position';
 import { canonicalizePath, isPathWithinPrefix } from '../../path-resolver';
+import { isWorkspaceConfigFile } from '../../workspace-policy';
 import {
   discoverWorkspacePackages,
   matchOwningPackage,
@@ -60,17 +61,24 @@ const DEFAULT_POOL_CONFIG: SemanticPoolConfig = {
   idleTtlMs: 10 * 60 * 1000,
 };
 
-function isManifestOrConfigFile(filePath: string): boolean {
-  const name = basename(filePath);
-  return (
-    name === 'package.json' ||
-    name === 'pnpm-workspace.yaml' ||
-    /^tsconfig(\..+)?\.json$/.test(name) ||
-    /^jsconfig(\..+)?\.json$/.test(name) ||
-    /^nuxt\.config\./.test(name) ||
-    /^vite\.config\./.test(name)
-  );
-}
+const FRAMEWORK_CONFIG_FILENAMES = [
+  'nuxt.config.ts',
+  'nuxt.config.js',
+  'nuxt.config.mjs',
+  'next.config.ts',
+  'next.config.js',
+  'next.config.mjs',
+  'astro.config.ts',
+  'astro.config.js',
+  'astro.config.mjs',
+  'svelte.config.ts',
+  'svelte.config.js',
+  'svelte.config.mjs',
+  'vite.config.ts',
+  'vite.config.js',
+  'vite.config.mts',
+  'vite.config.mjs',
+] as const;
 
 function collectManifestTrackedFiles(absRoot: string, pkgs: readonly WorkspacePackageInfo[]): string[] {
   const tracked = new Set<string>();
@@ -83,13 +91,7 @@ function collectManifestTrackedFiles(absRoot: string, pkgs: readonly WorkspacePa
     'pnpm-workspace.yaml',
     'tsconfig.json',
     'jsconfig.json',
-    'nuxt.config.ts',
-    'nuxt.config.js',
-    'nuxt.config.mjs',
-    'vite.config.ts',
-    'vite.config.js',
-    'vite.config.mts',
-    'vite.config.mjs',
+    ...FRAMEWORK_CONFIG_FILENAMES,
     'apps',
     'packages',
   ]) {
@@ -103,15 +105,7 @@ function collectManifestTrackedFiles(absRoot: string, pkgs: readonly WorkspacePa
     add(join(pkg.rootPath, 'jsconfig.json'));
     add(join(pkg.rootPath, '.nuxt', 'tsconfig.app.json'));
     add(join(pkg.rootPath, '.nuxt', 'tsconfig.json'));
-    for (const cfg of [
-      'nuxt.config.ts',
-      'nuxt.config.js',
-      'nuxt.config.mjs',
-      'vite.config.ts',
-      'vite.config.js',
-      'vite.config.mts',
-      'vite.config.mjs',
-    ]) {
+    for (const cfg of FRAMEWORK_CONFIG_FILENAMES) {
       add(join(pkg.rootPath, cfg));
     }
   }
@@ -481,7 +475,7 @@ export class SemanticProjectPool {
     const abs = canonicalizePath(stripVirtualTsxSuffix(filePath));
     this.virtualRegistry.invalidate(abs);
 
-    if (isManifestOrConfigFile(abs)) {
+    if (isWorkspaceConfigFile(abs)) {
       const dir = dirname(abs);
       for (const cachedRoot of [...this.packageCache.keys()]) {
         if (isPathWithinPrefix(abs, cachedRoot) || isPathWithinPrefix(cachedRoot, dir)) {

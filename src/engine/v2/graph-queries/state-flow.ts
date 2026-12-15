@@ -6,7 +6,7 @@ import type { GraphQueryContext, GraphQueryData, RawLocationDescriptor } from '.
 
 export function executeStateFlowQuery(ctx: GraphQueryContext): QueryEnvelope<GraphQueryData> {
   const { db, absRoot, requestedRoot, request, limit, omissions, diagnostics, workspaceRevision } = ctx;
-  const { computeColumn, buildFromDescriptor } = ctx.builder;
+  const { buildFromDescriptor } = ctx.builder;
 
   const stateName = request.target.symbol ?? request.target.member;
   if (!stateName) {

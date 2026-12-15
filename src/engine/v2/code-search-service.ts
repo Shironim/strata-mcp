@@ -1,6 +1,7 @@
 import { escapePathForSqlLike } from '../path-resolver';
-import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { checkAnalysisCancelled } from '../analysis-context';
+import { readSourceFile } from '../source-file';
 import { lineStarts, positionFromLineStarts } from '../../utils/source-position';
 import {
   createQueryEnvelope,
@@ -10,7 +11,7 @@ import {
   type ServiceRuntimeOptions,
 } from './contracts';
 import { ValidationError } from './errors';
-import { normalizeRelPrefix, openSyncedWorkspaceDb, safeJsonParse } from './service-context';
+import { normalizeRelPrefix, openSyncedWorkspaceDb } from './service-context';
 import { formatSourceRef, shortHashFromFull } from './source-ref';
 
 const TEXT_READ_BATCH_SIZE = 32;
@@ -137,6 +138,7 @@ function buildLowercaseOffsets(source: string): number[] {
 export async function searchCode(
   request: SearchCodeRequest
 ): Promise<QueryEnvelope<CodeSearchResultData>> {
+  checkAnalysisCancelled();
   const query = request.query?.trim();
   if (!query) {
     throw new ValidationError('searchCode requires a non-empty query string.');
@@ -397,10 +399,18 @@ export async function searchCode(
       diagnostics
     );
     const linesCache = new Map<string, { lines: string[]; starts: number[]; length: number }>();
-    const page: CodeSearchMatchItem[] = pagedRows.map((r) => {
+    const page: CodeSearchMatchItem[] = [];
+    for (const r of pagedRows) {
+      checkAnalysisCancelled();
       let cached = linesCache.get(r.file_path);
       if (!cached) {
-        const raw = existsSync(r.file_path) ? readFileSync(r.file_path, 'utf8') : '';
+        let raw = '';
+        try {
+          raw = await readSourceFile(r.file_path);
+        } catch (err) {
+          checkAnalysisCancelled();
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+        }
         cached = {
           lines: raw ? raw.split('\n') : [],
           starts: raw ? lineStarts(raw) : [0],
@@ -414,7 +424,7 @@ export async function searchCode(
         cached.length > 0 && r.start_offset >= 0 && r.start_offset <= cached.length
           ? positionFromLineStarts(cached.starts, r.start_offset).column
           : 1;
-      return {
+      page.push({
         packageKey: r.package_key,
         filePath: r.file_path,
         relPath: r.rel_path,
@@ -434,8 +444,8 @@ export async function searchCode(
           r.start_offset,
           r.end_offset
         ),
-      };
-    });
+      });
+    }
 
     return createQueryEnvelope({
       scope,

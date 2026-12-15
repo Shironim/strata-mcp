@@ -249,7 +249,7 @@ const data = await useOrdersApi();
       const results = await Promise.all([
         supervisor.run('map_workspace', { root, view: 'overview' }, root),
         supervisor.run('search_code', { root, kind: 'symbol', query: 'a' }, root),
-        supervisor.run('read_slice', { root, path: 'src/a.ts', lines: { start: 1, end: 1 } }, root),
+        supervisor.run('read_slice', { root, path: 'src/a.ts', lines: [1, 1] }, root),
         supervisor.run('query_graph', { root, query: 'state_flow', target: { symbol: 'missingStore' } }, root),
       ]);
       const elapsed = performance.now() - started;

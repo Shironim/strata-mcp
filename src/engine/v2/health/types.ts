@@ -1,3 +1,5 @@
+import type { DiagnosticRecord } from '../contracts';
+
 export interface HealthCandidateItem {
   packageKey: string;
   symbolId: string;
@@ -121,4 +123,5 @@ export type ExtractionSortBy = 'score' | 'lines' | 'templateLines' | 'fanOut';
 export interface HealthSignalOptions {
   excludeMatcher?: (relPath: string) => boolean;
   sortBy?: ExtractionSortBy;
+  onDiagnostic?: (diagnostic: DiagnosticRecord) => void;
 }

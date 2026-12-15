@@ -1,8 +1,9 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname, extname, join, resolve } from 'node:path';
+import { dirname, extname, join, relative } from 'node:path';
 import ts from 'typescript';
 import { defaultPluginRegistry } from '../../../plugins';
 import { canonicalizePath, isPathWithinPrefix } from '../../path-resolver';
+import { isIgnoredDirName, loadWorkspaceIgnoreMatcher } from '../../workspace-policy';
 import {
   resolvePackageAliasImport,
   resolveRelativeModuleFile,
@@ -42,7 +43,7 @@ const SFC_EXTENSIONS = new Set(['.vue', '.svelte', '.astro']);
 export function collectPackageSourceFiles(packageRoot: string, maxFiles = 4000): string[] {
   const supported = defaultPluginRegistry.supportedExtensions();
   const out: string[] = [];
-  const skip = new Set(['node_modules', '.git', 'dist', 'build', '.strata', '.next', '.output', 'coverage']);
+  const ignoreMatcher = loadWorkspaceIgnoreMatcher(packageRoot);
   const visitedDirs = new Set<string>();
 
   const walk = (dir: string) => {
@@ -64,11 +65,18 @@ export function collectPackageSourceFiles(packageRoot: string, maxFiles = 4000):
     }
     for (const entry of entries) {
       if (out.length >= maxFiles) return;
-      if (skip.has(entry)) continue;
-      // Allow .nuxt/*.d.ts for Nuxt auto-imports & global components
-      if (entry.startsWith('.') && entry !== '.nuxt') continue;
+      const isDotNuxt = entry === '.nuxt';
+      // Allow .nuxt/*.d.ts for Nuxt auto-imports & global components, even when .nuxt is in IGNORED_DIRS or .gitignore.
+      if (!isDotNuxt) {
+        if (isIgnoredDirName(entry) || entry.startsWith('.')) continue;
+      }
 
       const full = join(dir, entry);
+      const relPosix = relative(packageRoot, full).replace(/\\/g, '/');
+      if (relPosix && !relPosix.startsWith('.nuxt/') && relPosix !== '.nuxt') {
+        if (ignoreMatcher.ignores(relPosix)) continue;
+      }
+
       let st;
       try {
         st = statSync(full);
@@ -76,6 +84,9 @@ export function collectPackageSourceFiles(packageRoot: string, maxFiles = 4000):
         continue;
       }
       if (st.isDirectory()) {
+        if (!relPosix.startsWith('.nuxt/') && relPosix !== '.nuxt' && ignoreMatcher.ignores(`${relPosix}/`)) {
+          continue;
+        }
         walk(full);
       } else if (st.isFile()) {
         const ext = extname(entry).toLowerCase();

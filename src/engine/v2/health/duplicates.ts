@@ -34,7 +34,7 @@ interface SymbolOccurrence {
 export function computeDuplicateCandidates(
   db: Database,
   packageKey?: string,
-  options?: Pick<HealthSignalOptions, 'excludeMatcher'>
+  options?: Pick<HealthSignalOptions, 'excludeMatcher' | 'onDiagnostic'>
 ): DuplicateCandidateItem[] {
   const pkgCounts = db
     .query(
@@ -206,7 +206,11 @@ export function computeDuplicateCandidates(
     if (cached === undefined) {
       try {
         cached = existsSync(filePath) ? readSourceFileSync(filePath) : '';
-      } catch {
+      } catch (err) {
+        options?.onDiagnostic?.({
+          code: 'HEALTH_DUPLICATE_READ_FAILED',
+          message: `Failed to read ${filePath}: ${err instanceof Error ? err.message : String(err)}`,
+        });
         cached = '';
       }
       fileContentCache.set(filePath, cached);

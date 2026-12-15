@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite';
-import { safeJsonParse } from '../service-context';
+import { safeJsonParse } from '../../../utils/json';
 import type { CircularDependencyItem, HealthSignalOptions } from './types';
 
 /**

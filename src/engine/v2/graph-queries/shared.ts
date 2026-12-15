@@ -5,7 +5,6 @@ import { NotFoundError, ValidationError } from '../errors';
 import {
   formatSourceRef,
   resolveIndexedPathWithinWorkspace,
-  resolvePathWithinWorkspace,
   shortHash,
   shortHashFromFull,
 } from '../source-ref';

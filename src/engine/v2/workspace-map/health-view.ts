@@ -1,5 +1,5 @@
 import { relative } from 'node:path';
-import { createQueryEnvelope, paginateItems, type QueryEnvelope } from '../contracts';
+import { createQueryEnvelope, paginateItems, type DiagnosticRecord, type QueryEnvelope } from '../contracts';
 import {
   computeCircularDependencies,
   computeCouplingHotspots,
@@ -26,12 +26,13 @@ import type {
   HealthPackageSummaryItem,
   WorkspaceMapData,
 } from '../workspace-map-service';
+import { getActiveEngineRuntime } from '../runtime-container';
 import type { BasicViewContext } from './basic-views';
 
 const MAX_HEALTH_CACHE_ENTRIES = 16;
-const healthViewCache = new Map<string, QueryEnvelope<WorkspaceMapData>>();
 
 function getCachedHealthEnvelope(key: string): QueryEnvelope<WorkspaceMapData> | undefined {
+  const healthViewCache = getActiveEngineRuntime().healthCache;
   const hit = healthViewCache.get(key);
   if (!hit) return undefined;
   healthViewCache.delete(key);
@@ -40,6 +41,7 @@ function getCachedHealthEnvelope(key: string): QueryEnvelope<WorkspaceMapData> |
 }
 
 function setCachedHealthEnvelope(key: string, value: QueryEnvelope<WorkspaceMapData>): void {
+  const healthViewCache = getActiveEngineRuntime().healthCache;
   if (healthViewCache.has(key)) {
     healthViewCache.delete(key);
   } else if (healthViewCache.size >= MAX_HEALTH_CACHE_ENTRIES) {
@@ -81,6 +83,7 @@ export function buildHealthView(ctx: BasicViewContext): QueryEnvelope<WorkspaceM
   const healthCacheKey = canUseHealthCache
     ? [
         absRoot,
+        request.dbFilename ?? 'graph.db',
         workspaceRevision,
         effectivePackageKey ?? '',
         selectedCats ? [...selectedCats].sort().join(',') : '*',
@@ -176,8 +179,13 @@ export function buildHealthView(ctx: BasicViewContext): QueryEnvelope<WorkspaceM
     extraDiagnostics
   );
 
+  const signalDiagnostics: DiagnosticRecord[] = [];
+  const onDiagnostic = (diag: DiagnosticRecord): void => {
+    signalDiagnostics.push(diag);
+  };
+
   const orphanFiles = (wantsCat('orphanFiles')
-    ? computeOrphanFiles(db, effectivePackageKey, { excludeMatcher: healthExcludeMatcher })
+    ? computeOrphanFiles(db, effectivePackageKey, { excludeMatcher: healthExcludeMatcher, onDiagnostic })
     : []
   ).map((o) => ({ ...o, workspacePath: toWsPath(o.filePath) }));
   const couplingHotspots = (wantsCat('couplingHotspots')
@@ -204,6 +212,7 @@ export function buildHealthView(ctx: BasicViewContext): QueryEnvelope<WorkspaceM
   const duplicateCandidates = (wantsCat('duplicateCandidates')
     ? computeDuplicateCandidates(db, effectivePackageKey, {
         excludeMatcher: healthExcludeMatcher,
+        onDiagnostic,
       })
     : []
   ).map((d) => ({
@@ -218,12 +227,14 @@ export function buildHealthView(ctx: BasicViewContext): QueryEnvelope<WorkspaceM
   const untypedVueScripts = (wantsCat('untypedVueScripts')
     ? computeUntypedVueScripts(db, effectivePackageKey, {
         excludeMatcher: healthExcludeMatcher,
+        onDiagnostic,
       })
     : []
   ).map((item) => ({ ...item, workspacePath: toWsPath(item.filePath) }));
   const directStorageAccess = (wantsCat('directStorageAccess')
     ? computeDirectStorageAccess(db, effectivePackageKey, {
         excludeMatcher: healthExcludeMatcher,
+        onDiagnostic,
       })
     : []
   ).map((item) => ({ ...item, workspacePath: toWsPath(item.filePath) }));
@@ -317,7 +328,7 @@ export function buildHealthView(ctx: BasicViewContext): QueryEnvelope<WorkspaceM
     });
   }
 
-  const healthDiagnostics = [...extraDiagnostics];
+  const healthDiagnostics = [...extraDiagnostics, ...signalDiagnostics];
   if (
     unusedComponents.length > 0 ||
     orphanFiles.length > 0 ||

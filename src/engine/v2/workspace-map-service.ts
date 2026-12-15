@@ -4,7 +4,7 @@ import {
 } from './contracts';
 import { ValidationError } from './errors';
 import { type BoundaryBackendTargetHint } from './http-boundaries';
-import { normalizeRelPrefix, openSyncedWorkspaceDb } from './service-context';
+import { openSyncedWorkspaceDb } from './service-context';
 import {
   buildFilesView,
   buildFlowsView,
@@ -319,8 +319,74 @@ export async function mapWorkspace(
   }
 
   if (view === 'flows') {
-    return buildFlowsView(basicCtx);
+    return await buildFlowsView(basicCtx);
   }
 
   return buildHealthView(basicCtx);
+}
+
+export interface ComponentIndexEntry {
+  symbolId: string;
+  name: string;
+  packageKey: string;
+  relPath: string;
+  filePath: string;
+  framework: string;
+  isPage: boolean;
+  isLayout: boolean;
+}
+
+export interface ComponentsIndexResult {
+  workspaceRoot: string;
+  workspaceRevision: string | undefined;
+  totalComponents: number;
+  components: ComponentIndexEntry[];
+}
+
+export async function listComponentsIndex(
+  workspaceRoot: string,
+  limit = 150
+): Promise<ComponentsIndexResult> {
+  const { absRoot, db, workspaceRevision } = await openSyncedWorkspaceDb(workspaceRoot);
+  const rows = db
+    .query(
+      `SELECT s.symbol_uid AS symbolId, s.name, p.package_key AS packageKey,
+              f.rel_path AS relPath, f.path AS filePath, f.framework,
+              f.is_page AS isPage, f.is_layout AS isLayout
+       FROM symbols s
+       JOIN files f ON f.id = s.file_id
+       JOIN packages p ON p.id = s.package_id
+       WHERE s.kind = 'component'
+       ORDER BY p.package_key ASC, f.rel_path ASC, s.name ASC
+       LIMIT ?`
+    )
+    .all(limit) as Array<{
+    symbolId: string;
+    name: string;
+    packageKey: string;
+    relPath: string;
+    filePath: string;
+    framework: string;
+    isPage: number;
+    isLayout: number;
+  }>;
+  const totalRow = db
+    .query(`SELECT count(*) AS cnt FROM symbols WHERE kind = 'component'`)
+    .get() as { cnt?: number } | undefined;
+
+  return {
+    workspaceRoot: absRoot,
+    workspaceRevision,
+    totalComponents: Number(totalRow?.cnt ?? rows.length),
+    components: rows.map((r) => ({
+      symbolId: r.symbolId,
+      name: r.name,
+      packageKey: r.packageKey,
+      relPath: r.relPath,
+      filePath: r.filePath,
+      framework: r.framework,
+      isPage: r.isPage === 1,
+      isLayout: r.isLayout === 1,
+    })),
+  };
 }

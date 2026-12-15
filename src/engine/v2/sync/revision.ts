@@ -23,31 +23,59 @@ export function getWorkspaceRevision(db: Database): string | undefined {
   return getMeta(db, 'workspace_revision') ?? undefined;
 }
 
+export interface RevisionDeltaEntry {
+  path: string;
+  contentHash?: string;
+}
+
 export function refreshWorkspaceRevision(
   db: Database,
   engineFingerprint: string,
   pkgFingerprint?: string,
-  forceAdvance = false
+  forceAdvance = false,
+  deltaEntries?: RevisionDeltaEntry[]
 ): string {
   const effectivePkgFp = pkgFingerprint ?? getMeta(db, 'packages_fingerprint') ?? '';
-  const fileRows = db
-    .query('SELECT path, content_hash FROM files ORDER BY path ASC')
-    .all() as Array<{ path: string; content_hash: string }>;
-
-  const hasher = createHash('sha256');
-  hasher.update(engineFingerprint);
-  hasher.update('\0');
-  hasher.update(effectivePkgFp);
-  for (const r of fileRows) {
-    hasher.update('\0');
-    hasher.update(r.path);
-    hasher.update(':');
-    hasher.update(r.content_hash);
-  }
-  const digest = hasher.digest('hex');
-
   const prevDigest = getMeta(db, 'workspace_digest');
   const existingRev = getMeta(db, 'workspace_revision');
+
+  let digest: string;
+  if (deltaEntries && prevDigest && existingRev) {
+    if (!forceAdvance && deltaEntries.length === 0) {
+      return existingRev;
+    }
+    const sorted = [...deltaEntries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    const hasher = createHash('sha256');
+    hasher.update(prevDigest);
+    hasher.update('\0');
+    hasher.update(engineFingerprint);
+    hasher.update('\0');
+    hasher.update(effectivePkgFp);
+    for (const entry of sorted) {
+      hasher.update('\0');
+      hasher.update(entry.path);
+      hasher.update(':');
+      hasher.update(entry.contentHash ?? 'DELETED');
+    }
+    digest = hasher.digest('hex');
+  } else {
+    const fileRows = db
+      .query('SELECT path, content_hash FROM files ORDER BY path ASC')
+      .all() as Array<{ path: string; content_hash: string }>;
+
+    const hasher = createHash('sha256');
+    hasher.update(engineFingerprint);
+    hasher.update('\0');
+    hasher.update(effectivePkgFp);
+    for (const r of fileRows) {
+      hasher.update('\0');
+      hasher.update(r.path);
+      hasher.update(':');
+      hasher.update(r.content_hash);
+    }
+    digest = hasher.digest('hex');
+  }
+
   if (!forceAdvance && prevDigest === digest && existingRev) {
     return existingRev;
   }

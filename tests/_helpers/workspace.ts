@@ -1,7 +1,7 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { closeAllDatabases } from '../../src/engine/database';
+import { defaultSemanticPool, defaultWarmDbPool } from '../../src/engine/v2';
 
 const FIXTURES_SOURCE_DIR = join(import.meta.dir, '../fixtures');
 
@@ -37,7 +37,8 @@ export function createWorkspaceTracker() {
     },
 
     cleanupAll(): void {
-      closeAllDatabases();
+      defaultSemanticPool.disposeAll();
+      defaultWarmDbPool.closeAll();
       for (const root of roots.splice(0)) {
         if (existsSync(root)) {
           rmSync(root, { recursive: true, force: true });

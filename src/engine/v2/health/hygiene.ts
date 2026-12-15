@@ -100,7 +100,11 @@ export function computeUntypedVueScripts(
     let content: string;
     try {
       content = readSourceFileSync(row.file_path);
-    } catch {
+    } catch (err) {
+      options?.onDiagnostic?.({
+        code: 'HEALTH_VUE_SCRIPT_READ_FAILED',
+        message: `Failed to read ${row.file_path}: ${err instanceof Error ? err.message : String(err)}`,
+      });
       continue;
     }
 
@@ -160,7 +164,11 @@ export function computeDirectStorageAccess(
     let content: string;
     try {
       content = readSourceFileSync(row.file_path);
-    } catch {
+    } catch (err) {
+      options?.onDiagnostic?.({
+        code: 'HEALTH_STORAGE_SCAN_READ_FAILED',
+        message: `Failed to read ${row.file_path}: ${err instanceof Error ? err.message : String(err)}`,
+      });
       continue;
     }
     if (!content.includes('localStorage') && !content.includes('sessionStorage')) continue;

@@ -5,7 +5,7 @@ import {
   type QueryEnvelope,
 } from './contracts';
 import { ValidationError } from './errors';
-import { defaultSemanticPool } from './semantic';
+import { getActiveEngineRuntime } from './runtime-container';
 import { openSyncedWorkspaceDb } from './service-context';
 import { executeCallHierarchyQuery } from './graph-queries/call-hierarchy';
 import { executeComponentTreeQuery } from './graph-queries/component-tree';
@@ -73,7 +73,7 @@ export async function queryGraph(
     absRoot,
     requestedRoot,
     request,
-    semanticPool: request.semanticPool ?? defaultSemanticPool,
+    semanticPool: request.semanticPool ?? getActiveEngineRuntime().semanticPool,
     limit: request.limit ?? 30,
     omissions,
     diagnostics,

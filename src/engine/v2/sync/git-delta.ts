@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { isCriticalConfigPath } from '../../workspace-policy';
 
 const execFileAsync = promisify(execFile);
 
@@ -9,29 +10,8 @@ const DEFAULT_MAX_DELTA_FILES = 2000;
 const DEFAULT_GIT_TIMEOUT_MS = 3000;
 const GIT_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
 
-const CRITICAL_CONFIG_FILES = new Set([
-  'package.json',
-  'pnpm-workspace.yaml',
-  'pnpm-lock.yaml',
-  'package-lock.json',
-  'yarn.lock',
-  'bun.lock',
-  'bun.lockb',
-  '.gitignore',
-  'septum.yaml',
-  '.septum.yaml',
-  'go.mod',
-  'cargo.toml',
-  'composer.json',
-]);
-
 export function isCriticalWorkspaceConfigPath(relPath: string): boolean {
-  const normalized = relPath.replace(/\\/g, '/').toLowerCase();
-  const base = basename(normalized);
-  if (CRITICAL_CONFIG_FILES.has(base)) return true;
-  if (/^tsconfig(?:\.[^/]+)?\.json$/.test(base)) return true;
-  if (/^(?:nuxt|vite|next|svelte|astro|strata|septum)\.config\.[^/]+$/.test(base)) return true;
-  return false;
+  return isCriticalConfigPath(relPath);
 }
 
 export type GitDeltaResult =
@@ -125,7 +105,7 @@ export async function resolveGitDelta(
         deleted.add(oldPath);
         changed.add(newPath);
       } else if (status.startsWith('C')) {
-        const _oldPath = diffTokens[++i];
+        i++; // skip oldPath
         const newPath = diffTokens[++i];
         if (!newPath) return { ok: false, reason: 'malformed_diff_copy' };
         changed.add(newPath);

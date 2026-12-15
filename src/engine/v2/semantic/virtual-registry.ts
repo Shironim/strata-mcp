@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { defaultPluginRegistry, type VirtualDocument } from '../../../plugins';
 import { lineStarts } from '../../../utils/source-position';
-import { canonicalizePath } from '../../path-resolver';
+import { canonicalizePath, isPathWithinPrefix } from '../../path-resolver';
 import { MAX_SOURCE_BYTES } from '../../source-file';
 
 interface CachedVirtualEntry {
@@ -116,9 +116,8 @@ export class VirtualFileRegistry {
   }
 
   evictPrefix(rootPath: string): void {
-    const prefix = canonicalizePath(rootPath).replace(/\/+$/, '') + '/';
     for (const [origPath, entry] of this.byOriginal.entries()) {
-      if (origPath.startsWith(prefix)) {
+      if (isPathWithinPrefix(origPath, rootPath)) {
         this.originalByVirtual.delete(entry.doc.virtualPath);
         this.byOriginal.delete(origPath);
       }
