@@ -1,9 +1,12 @@
 import { extname } from 'node:path';
 import ts from 'typescript';
 import { createIdentityVirtualDocument } from './virtual-doc';
-import { extractJsxTemplateFingerprints } from '../engine/v2/template-clones';
-import { computeJsxBlockMetrics } from '../engine/v2/template-outline';
+import { extractPropsFromType } from './ts-prop-helpers';
+import { extractJsxTemplateFingerprints } from '../engine/template-fingerprints';
+import { computeJsxBlockMetrics } from '../engine/sfc-metrics';
+import { parseTypeScript } from '../engine/source-parser';
 import type {
+  EnrichedComponentContract,
   FrameworkPlugin,
   ProjectionOmission,
   SfcBlockMetrics,
@@ -21,11 +24,9 @@ function isCustomJsxTag(tagName: string): boolean {
 function extractReactTier1Facts(filePath: string, rawContent: string): Tier1FileFacts {
   const ext = extname(filePath).toLowerCase();
   const isJsx = ext === '.tsx' || ext === '.jsx';
-  const sf = ts.createSourceFile(
+  const sf = parseTypeScript(
     filePath,
     rawContent,
-    ts.ScriptTarget.Latest,
-    false,
     isJsx ? ts.ScriptKind.TSX : ts.ScriptKind.TS
   );
 
@@ -142,5 +143,84 @@ export const reactPlugin: FrameworkPlugin = {
 
   extractTier1Facts(doc: VirtualDocument, rawContent: string): Tier1FileFacts {
     return extractReactTier1Facts(doc.originalPath, rawContent);
+  },
+
+  enrichContractWithTypes(
+    _doc: VirtualDocument,
+    checker: ts.TypeChecker,
+    sf: ts.SourceFile,
+    baseFacts: Tier1FileFacts
+  ): EnrichedComponentContract {
+    let propsType: ts.Type | undefined;
+
+    const resolveReactWrapperPropsType = (expr: ts.Expression): ts.Type | undefined => {
+      if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
+        if (expr.parameters.length > 0) {
+          const firstParam = expr.parameters[0]!;
+          return firstParam.type
+            ? checker.getTypeFromTypeNode(firstParam.type)
+            : checker.getTypeAtLocation(firstParam);
+        }
+        return undefined;
+      }
+      if (ts.isCallExpression(expr)) {
+        const calleeName = ts.isIdentifier(expr.expression)
+          ? expr.expression.text
+          : ts.isPropertyAccessExpression(expr.expression)
+            ? expr.expression.name.text
+            : '';
+        if (calleeName === 'forwardRef') {
+          if (expr.typeArguments && expr.typeArguments.length >= 2) {
+            return checker.getTypeFromTypeNode(expr.typeArguments[1]!);
+          }
+          if (expr.arguments.length > 0) {
+            return resolveReactWrapperPropsType(expr.arguments[0]!);
+          }
+        } else if (calleeName === 'memo') {
+          if (expr.typeArguments && expr.typeArguments.length >= 1) {
+            return checker.getTypeFromTypeNode(expr.typeArguments[0]!);
+          }
+          if (expr.arguments.length > 0) {
+            return resolveReactWrapperPropsType(expr.arguments[0]!);
+          }
+        }
+      }
+      return undefined;
+    };
+
+    for (const stmt of sf.statements) {
+      if (propsType) break;
+      if (
+        ts.isFunctionDeclaration(stmt) &&
+        stmt.name &&
+        /^[A-Z]/.test(stmt.name.text) &&
+        stmt.parameters.length > 0
+      ) {
+        const firstParam = stmt.parameters[0]!;
+        propsType = firstParam.type
+          ? checker.getTypeFromTypeNode(firstParam.type)
+          : checker.getTypeAtLocation(firstParam);
+      } else if (ts.isVariableStatement(stmt)) {
+        for (const decl of stmt.declarationList.declarations) {
+          if (
+            ts.isIdentifier(decl.name) &&
+            /^[A-Z]/.test(decl.name.text) &&
+            decl.initializer
+          ) {
+            propsType = resolveReactWrapperPropsType(decl.initializer);
+            if (propsType) break;
+          }
+        }
+      } else if (ts.isExportAssignment(stmt) && !stmt.isExportEquals) {
+        propsType = resolveReactWrapperPropsType(stmt.expression);
+      }
+    }
+
+    return {
+      props: propsType ? extractPropsFromType(checker, sf, propsType) : [],
+      emits: [],
+      slots: baseFacts.slots,
+      models: [],
+    };
   },
 };

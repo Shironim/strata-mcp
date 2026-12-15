@@ -1,6 +1,7 @@
 import { existsSync, statSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
 import ts from 'typescript';
+import { defaultPluginRegistry, type EnrichedComponentContract } from '../../../plugins';
 import { assertSafeOffset, positionFromLineStarts } from '../../../utils/source-position';
 import { canonicalizePath, isPathWithinPrefix } from '../../path-resolver';
 import {
@@ -189,18 +190,23 @@ export class SemanticProjectPool {
       }
     }
 
-    // 2. LRU eviction when exceeding maxActiveProjects or memory soft-cap
-    const rssMb = process.memoryUsage().rss / (1024 * 1024);
-    const overMem = rssMb > this.config.maxMemoryMb;
-    while (
-      this.active.size > this.config.maxActiveProjects ||
-      (overMem && this.active.size > 1)
-    ) {
+    // 2. LRU eviction when exceeding maxActiveProjects
+    while (this.active.size > this.config.maxActiveProjects) {
       const oldestKey = this.active.keys().next().value;
       if (!oldestKey) break;
       const oldestProj = this.active.get(oldestKey);
       if (oldestProj) this.disposeProjectEntry(oldestKey, oldestProj);
-      if (this.active.size <= 1) break;
+    }
+
+    // 3. Memory soft-cap: evict at most 1 LRU entry per cycle so Bun/V8 GC can reclaim
+    // disposed LanguageService heaps without thrashing the pool down to 1 project.
+    const rssMb = process.memoryUsage().rss / (1024 * 1024);
+    if (rssMb > this.config.maxMemoryMb && this.active.size > 1) {
+      const oldestKey = this.active.keys().next().value;
+      const oldestProj = oldestKey ? this.active.get(oldestKey) : undefined;
+      if (oldestKey && oldestProj) {
+        this.disposeProjectEntry(oldestKey, oldestProj);
+      }
     }
   }
 
@@ -410,431 +416,46 @@ export class SemanticProjectPool {
   }
 
   /**
-   * Expands component props using TypeScript's TypeChecker:
-   * - Vue: `defineProps<T>()` / `withDefaults(defineProps<T>(), ...)`
-   * - React: exported PascalCase function component's first parameter type
-   * - Svelte: `$props<T>()` or destructured `$props()` type annotation
+   * Delegates TypeScript TypeChecker enrichment of component contracts (props, emits, slots)
+   * to the owning `FrameworkPlugin.enrichContractWithTypes()` hook.
    */
-  expandComponentProps(workspaceRoot: string, filePath: string): SemanticPropInfo[] {
+  enrichComponentContract(workspaceRoot: string, filePath: string): EnrichedComponentContract | null {
     const absFile = canonicalizePath(filePath);
+    const plugin = defaultPluginRegistry.resolveForFile(absFile);
+    if (!plugin?.enrichContractWithTypes) return null;
+
     const project = this.acquireProject(workspaceRoot, absFile);
-    if (!project) return [];
+    if (!project) return null;
 
     const entry = this.virtualRegistry.getForOriginal(absFile);
-    if (!entry) return [];
+    if (!entry) return null;
 
     const program = project.languageService.getProgram();
-    if (!program) return [];
+    if (!program) return null;
     const sf = program.getSourceFile(entry.doc.virtualPath);
-    if (!sf) return [];
+    if (!sf) return null;
 
     const checker = program.getTypeChecker();
-    const ext = extname(absFile).toLowerCase();
-
-    const formatReadableType = (type: ts.Type): string => {
-      if (type.isUnion() && type.types.length <= 12) {
-        const allLiteralOrPrimitive = type.types.every(
-          (t) =>
-            (t.flags &
-              (ts.TypeFlags.StringLiteral |
-                ts.TypeFlags.NumberLiteral |
-                ts.TypeFlags.BooleanLiteral |
-                ts.TypeFlags.Undefined |
-                ts.TypeFlags.Null)) !==
-            0
-        );
-        if (allLiteralOrPrimitive) {
-          return type.types
-            .map((t) => checker.typeToString(t, sf, ts.TypeFormatFlags.NoTruncation))
-            .join(' | ');
-        }
-      }
-      return checker
-        .typeToString(type, sf, ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseAliasDefinedOutsideCurrentScope)
-        .replace(/import\([^)]+\)\./g, '');
-    };
-
-    const extractPropsFromType = (type: ts.Type): SemanticPropInfo[] => {
-      if (type.isUnion()) {
-        const nonNullishMembers = type.types.filter(
-          (t) => (t.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Never)) === 0
-        );
-        const hasNullish = nonNullishMembers.length < type.types.length;
-        if (nonNullishMembers.length >= 2) {
-          const merged = new Map<
-            string,
-            { types: Set<string>; seenCount: number; requiredInAll: boolean }
-          >();
-          for (const member of nonNullishMembers) {
-            const seenInMember = new Set<string>();
-            for (const sym of checker.getPropertiesOfType(member)) {
-              const name = sym.getName();
-              if (seenInMember.has(name)) continue;
-              seenInMember.add(name);
-              const propType = checker.getTypeOfSymbolAtLocation(sym, sf);
-              const isOptional = (sym.flags & ts.SymbolFlags.Optional) !== 0;
-              const typeStr = formatReadableType(propType);
-              let entry = merged.get(name);
-              if (!entry) {
-                entry = { types: new Set<string>(), seenCount: 0, requiredInAll: true };
-                merged.set(name, entry);
-              }
-              entry.types.add(typeStr);
-              entry.seenCount += 1;
-              if (isOptional) entry.requiredInAll = false;
-            }
-          }
-          if (merged.size > 0) {
-            const dedupeTopLevelUnion = (typeStrings: Set<string>): string => {
-              const parts: string[] = [];
-              const seen = new Set<string>();
-              for (const raw of typeStrings) {
-                let depth = 0;
-                let start = 0;
-                const pushPart = (seg: string) => {
-                  const trimmed = seg.trim();
-                  if (trimmed && !seen.has(trimmed)) {
-                    seen.add(trimmed);
-                    parts.push(trimmed);
-                  }
-                };
-                for (let i = 0; i < raw.length; i++) {
-                  const ch = raw[i];
-                  if (ch === '(' || ch === '<' || ch === '{' || ch === '[') depth++;
-                  else if (ch === ')' || ch === '>' || ch === '}' || ch === ']') depth = Math.max(0, depth - 1);
-                  else if (ch === '|' && depth === 0) {
-                    pushPart(raw.slice(start, i));
-                    start = i + 1;
-                  }
-                }
-                pushPart(raw.slice(start));
-              }
-              return parts.join(' | ');
-            };
-
-            const props: SemanticPropInfo[] = [];
-            for (const [name, entry] of merged) {
-              props.push({
-                name,
-                type: dedupeTopLevelUnion(entry.types),
-                required:
-                  !hasNullish &&
-                  entry.seenCount === nonNullishMembers.length &&
-                  entry.requiredInAll,
-              });
-            }
-            return props;
-          }
-        }
-      }
-
-      const props: SemanticPropInfo[] = [];
-      for (const sym of checker.getPropertiesOfType(type)) {
-        const propType = checker.getTypeOfSymbolAtLocation(sym, sf);
-        const isOptional = (sym.flags & ts.SymbolFlags.Optional) !== 0;
-        props.push({
-          name: sym.getName(),
-          type: formatReadableType(propType),
-          required: !isOptional,
-        });
-      }
-      return props;
-    };
-
-    const mapVueRuntimeType = (expr: ts.Expression): string => {
-      if (
-        (ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr)) &&
-        ts.isTypeReferenceNode(expr.type) &&
-        ts.isIdentifier(expr.type.typeName) &&
-        expr.type.typeName.text === 'PropType' &&
-        expr.type.typeArguments?.length
-      ) {
-        return formatReadableType(checker.getTypeFromTypeNode(expr.type.typeArguments[0]!));
-      }
-
-      let cur: ts.Expression = expr;
-      while (
-        ts.isAsExpression(cur) ||
-        ts.isSatisfiesExpression(cur) ||
-        ts.isParenthesizedExpression(cur)
-      ) {
-        cur = cur.expression;
-      }
-
-      if (cur.kind === ts.SyntaxKind.NullKeyword) return 'any';
-      if (ts.isIdentifier(cur)) {
-        switch (cur.text) {
-          case 'String':
-            return 'string';
-          case 'Number':
-            return 'number';
-          case 'Boolean':
-            return 'boolean';
-          case 'Array':
-            return 'unknown[]';
-          case 'Object':
-            return 'Record<string, unknown>';
-          case 'Function':
-            return '(...args: any[]) => any';
-          case 'Date':
-            return 'Date';
-          case 'Symbol':
-            return 'symbol';
-          default:
-            return cur.text;
-        }
-      }
-      if (ts.isArrayLiteralExpression(cur)) {
-        const mapped = Array.from(
-          new Set(cur.elements.map((el) => mapVueRuntimeType(el)).filter(Boolean))
-        );
-        return mapped.length > 0 ? mapped.join(' | ') : 'unknown';
-      }
-      return formatReadableType(checker.getTypeAtLocation(cur));
-    };
-
-    const extractVueRuntimeProps = (arg: ts.Expression): SemanticPropInfo[] => {
-      const unwrapped = ts.isParenthesizedExpression(arg) ? arg.expression : arg;
-      if (ts.isArrayLiteralExpression(unwrapped)) {
-        const list: SemanticPropInfo[] = [];
-        for (const el of unwrapped.elements) {
-          if (ts.isStringLiteralLike(el) && el.text.trim()) {
-            list.push({ name: el.text, type: 'any', required: false });
-          }
-        }
-        return list;
-      }
-      if (!ts.isObjectLiteralExpression(unwrapped)) return [];
-
-      const props: SemanticPropInfo[] = [];
-      for (const prop of unwrapped.properties) {
-        if (!ts.isPropertyAssignment(prop)) continue;
-        const propName =
-          ts.isIdentifier(prop.name) || ts.isStringLiteralLike(prop.name)
-            ? prop.name.text
-            : null;
-        if (!propName) continue;
-
-        let init = prop.initializer;
-        while (ts.isParenthesizedExpression(init)) {
-          init = init.expression;
-        }
-
-        if (ts.isObjectLiteralExpression(init)) {
-          let propType = 'any';
-          let required = false;
-          let hasExplicitType = false;
-          let defaultLiteralType: string | null = null;
-
-          for (const opt of init.properties) {
-            if (!ts.isPropertyAssignment(opt)) continue;
-            const optName =
-              ts.isIdentifier(opt.name) || ts.isStringLiteralLike(opt.name)
-                ? opt.name.text
-                : null;
-            if (!optName) continue;
-
-            if (optName === 'type') {
-              propType = mapVueRuntimeType(opt.initializer);
-              hasExplicitType = true;
-            } else if (optName === 'required') {
-              required = opt.initializer.kind === ts.SyntaxKind.TrueKeyword;
-            } else if (optName === 'default') {
-              if (ts.isStringLiteralLike(opt.initializer)) defaultLiteralType = 'string';
-              else if (ts.isNumericLiteral(opt.initializer)) defaultLiteralType = 'number';
-              else if (
-                opt.initializer.kind === ts.SyntaxKind.TrueKeyword ||
-                opt.initializer.kind === ts.SyntaxKind.FalseKeyword
-              ) {
-                defaultLiteralType = 'boolean';
-              }
-            }
-          }
-
-          if (!hasExplicitType && defaultLiteralType) {
-            propType = defaultLiteralType;
-          }
-          props.push({ name: propName, type: propType, required });
-        } else {
-          props.push({
-            name: propName,
-            type: mapVueRuntimeType(init),
-            required: false,
-          });
-        }
-      }
-      return props;
-    };
-
-    let propsType: ts.Type | undefined;
-    let runtimeVueProps: SemanticPropInfo[] | null = null;
-
-    if (ext === '.vue') {
-      const visit = (node: ts.Node) => {
-        if (propsType || runtimeVueProps) return;
-        if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
-          if (node.expression.text === 'defineProps') {
-            const firstTypeArg = node.typeArguments?.[0];
-            if (firstTypeArg) {
-              propsType = checker.getTypeFromTypeNode(firstTypeArg);
-              return;
-            }
-            if (node.arguments.length > 0) {
-              const parsed = extractVueRuntimeProps(node.arguments[0]!);
-              if (parsed.length > 0) {
-                runtimeVueProps = parsed;
-                return;
-              }
-            }
-            propsType = checker.getTypeAtLocation(node);
-            return;
-          }
-        }
-        ts.forEachChild(node, visit);
-      };
-      visit(sf);
-    } else if (ext === '.tsx' || ext === '.jsx') {
-      const resolveReactWrapperPropsType = (expr: ts.Expression): ts.Type | undefined => {
-        if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
-          if (expr.parameters.length > 0) {
-            const firstParam = expr.parameters[0]!;
-            return firstParam.type
-              ? checker.getTypeFromTypeNode(firstParam.type)
-              : checker.getTypeAtLocation(firstParam);
-          }
-          return undefined;
-        }
-        if (ts.isCallExpression(expr)) {
-          const calleeName = ts.isIdentifier(expr.expression)
-            ? expr.expression.text
-            : ts.isPropertyAccessExpression(expr.expression)
-              ? expr.expression.name.text
-              : '';
-          if (calleeName === 'forwardRef') {
-            if (expr.typeArguments && expr.typeArguments.length >= 2) {
-              return checker.getTypeFromTypeNode(expr.typeArguments[1]!);
-            }
-            if (expr.arguments.length > 0) {
-              return resolveReactWrapperPropsType(expr.arguments[0]!);
-            }
-          } else if (calleeName === 'memo') {
-            if (expr.typeArguments && expr.typeArguments.length >= 1) {
-              return checker.getTypeFromTypeNode(expr.typeArguments[0]!);
-            }
-            if (expr.arguments.length > 0) {
-              return resolveReactWrapperPropsType(expr.arguments[0]!);
-            }
-          }
-        }
-        return undefined;
-      };
-
-      for (const stmt of sf.statements) {
-        if (propsType) break;
-        if (
-          ts.isFunctionDeclaration(stmt) &&
-          stmt.name &&
-          /^[A-Z]/.test(stmt.name.text) &&
-          stmt.parameters.length > 0
-        ) {
-          const firstParam = stmt.parameters[0]!;
-          propsType = firstParam.type
-            ? checker.getTypeFromTypeNode(firstParam.type)
-            : checker.getTypeAtLocation(firstParam);
-        } else if (ts.isVariableStatement(stmt)) {
-          for (const decl of stmt.declarationList.declarations) {
-            if (
-              ts.isIdentifier(decl.name) &&
-              /^[A-Z]/.test(decl.name.text) &&
-              decl.initializer
-            ) {
-              propsType = resolveReactWrapperPropsType(decl.initializer);
-              if (propsType) break;
-            }
-          }
-        } else if (ts.isExportAssignment(stmt) && !stmt.isExportEquals) {
-          propsType = resolveReactWrapperPropsType(stmt.expression);
-        }
-      }
-    } else if (ext === '.svelte') {
-      const visit = (node: ts.Node) => {
-        if (propsType) return;
-        if (
-          ts.isVariableDeclaration(node) &&
-          node.initializer &&
-          ts.isCallExpression(node.initializer) &&
-          ts.isIdentifier(node.initializer.expression) &&
-          node.initializer.expression.text === '$props'
-        ) {
-          if (node.type) {
-            propsType = checker.getTypeFromTypeNode(node.type);
-            return;
-          }
-          const firstTypeArg = node.initializer.typeArguments?.[0];
-          if (firstTypeArg) {
-            propsType = checker.getTypeFromTypeNode(firstTypeArg);
-            return;
-          }
-        }
-        ts.forEachChild(node, visit);
-      };
-      visit(sf);
-    }
-
-    if (runtimeVueProps) return runtimeVueProps;
-    if (!propsType) return [];
-    return extractPropsFromType(propsType);
+    const baseFacts = plugin.extractTier1Facts(entry.doc, entry.rawContent);
+    return plugin.enrichContractWithTypes(entry.doc, checker, sf, baseFacts);
   }
 
   /**
-   * Expands Vue `defineEmits<T>()` event names using TypeScript's TypeChecker,
-   * supporting imported interfaces and type aliases.
+   * Expands component props using TypeScript's TypeChecker via `FrameworkPlugin.enrichContractWithTypes()`.
+   */
+  expandComponentProps(workspaceRoot: string, filePath: string): SemanticPropInfo[] {
+    const contract = this.enrichComponentContract(workspaceRoot, filePath);
+    if (!contract) return [];
+    return contract.props.map(({ name, type, required }) => ({ name, type, required }));
+  }
+
+  /**
+   * Expands component emit event names using TypeScript's TypeChecker via `FrameworkPlugin.enrichContractWithTypes()`.
    */
   expandComponentEmits(workspaceRoot: string, filePath: string): string[] {
-    const absFile = canonicalizePath(filePath);
-    if (extname(absFile).toLowerCase() !== '.vue') return [];
-
-    const project = this.acquireProject(workspaceRoot, absFile);
-    if (!project) return [];
-    const entry = this.virtualRegistry.getForOriginal(absFile);
-    if (!entry) return [];
-    const program = project.languageService.getProgram();
-    if (!program) return [];
-    const sf = program.getSourceFile(entry.doc.virtualPath);
-    if (!sf) return [];
-
-    const checker = program.getTypeChecker();
-    const emits = new Set<string>();
-
-    const visit = (node: ts.Node): void => {
-      if (
-        ts.isCallExpression(node) &&
-        ts.isIdentifier(node.expression) &&
-        node.expression.text === 'defineEmits' &&
-        node.typeArguments?.length
-      ) {
-        const emitsType = checker.getTypeFromTypeNode(node.typeArguments[0]!);
-        for (const prop of checker.getPropertiesOfType(emitsType)) {
-          emits.add(prop.getName());
-        }
-        for (const sig of emitsType.getCallSignatures()) {
-          const firstParam = sig.getParameters()[0];
-          if (firstParam) {
-            const paramType = checker.getTypeOfSymbolAtLocation(firstParam, sf);
-            if (paramType.isStringLiteral()) {
-              emits.add(paramType.value);
-            } else if (paramType.isUnion()) {
-              for (const t of paramType.types) {
-                if (t.isStringLiteral()) emits.add(t.value);
-              }
-            }
-          }
-        }
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(sf);
-    return [...emits];
+    const contract = this.enrichComponentContract(workspaceRoot, filePath);
+    if (!contract) return [];
+    return contract.emits.map((e) => e.name);
   }
 
   /**

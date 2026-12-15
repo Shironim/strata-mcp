@@ -149,6 +149,16 @@ export interface CreateLanguageHostParams {
   virtualRegistry: VirtualFileRegistry;
 }
 
+export function hasHoistedNodeModule(startDir: string, moduleName: string): boolean {
+  let cur = startDir;
+  while (true) {
+    if (existsSync(join(cur, 'node_modules', moduleName))) return true;
+    const parent = dirname(cur);
+    if (parent === cur) return false;
+    cur = parent;
+  }
+}
+
 export function createStrataLanguageServiceHost(params: CreateLanguageHostParams): {
   host: ts.LanguageServiceHost;
   compilerOptions: ts.CompilerOptions;
@@ -161,7 +171,16 @@ export function createStrataLanguageServiceHost(params: CreateLanguageHostParams
   const configRootFilesSet = new Set(configRootFiles);
   const ambientMacrosPath = join(pkg.rootPath, AMBIENT_MACROS_FILENAME);
 
-  const hasVueRuntimeTypes = existsSync(join(pkg.rootPath, 'node_modules', '@vue', 'runtime-core'));
+  const hasVueRuntimeTypes =
+    hasHoistedNodeModule(pkg.rootPath, '@vue/runtime-core') ||
+    Boolean(
+      ts.resolveModuleName(
+        '@vue/runtime-core',
+        join(pkg.rootPath, '__strata_probe__.ts'),
+        compilerOptions,
+        ts.sys
+      ).resolvedModule
+    );
 
   // Build initial root script file names, projecting SFCs to their virtualPath
   const rawFiles = new Set<string>(configRootFiles);

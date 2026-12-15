@@ -1,12 +1,15 @@
 import { extname } from 'node:path';
+import ts from 'typescript';
 import { VirtualDocumentBuilder } from './virtual-doc';
+import { extractPropsFromType } from './ts-prop-helpers';
 import { lineStarts } from '../utils/source-position';
-import { offsetSpanLines, parseSvelteLoose } from '../engine/v2/sfc-metrics';
+import { offsetSpanLines, parseSvelteLoose } from '../engine/sfc-metrics';
 import {
   extractSvelteTemplateFingerprints,
   type TemplateSubtreeFingerprint,
-} from '../engine/v2/template-clones';
+} from '../engine/template-fingerprints';
 import type {
+  EnrichedComponentContract,
   FrameworkPlugin,
   ProjectionOmission,
   SfcBlockMetrics,
@@ -313,5 +316,43 @@ export const sveltePlugin: FrameworkPlugin = {
   projectAndExtract(filePath: string, content: string, sourceHash: string) {
     const { doc, scan } = projectSvelteSfc(filePath, content, sourceHash);
     return { doc, facts: buildSvelteTier1Facts(scan) };
+  },
+
+  enrichContractWithTypes(
+    _doc: VirtualDocument,
+    checker: ts.TypeChecker,
+    sf: ts.SourceFile,
+    baseFacts: Tier1FileFacts
+  ): EnrichedComponentContract {
+    let propsType: ts.Type | undefined;
+    const visit = (node: ts.Node) => {
+      if (propsType) return;
+      if (
+        ts.isVariableDeclaration(node) &&
+        node.initializer &&
+        ts.isCallExpression(node.initializer) &&
+        ts.isIdentifier(node.initializer.expression) &&
+        node.initializer.expression.text === '$props'
+      ) {
+        if (node.type) {
+          propsType = checker.getTypeFromTypeNode(node.type);
+          return;
+        }
+        const firstTypeArg = node.initializer.typeArguments?.[0];
+        if (firstTypeArg) {
+          propsType = checker.getTypeFromTypeNode(firstTypeArg);
+          return;
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+
+    return {
+      props: propsType ? extractPropsFromType(checker, sf, propsType) : [],
+      emits: [],
+      slots: baseFacts.slots,
+      models: [],
+    };
   },
 };

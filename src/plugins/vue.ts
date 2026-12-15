@@ -1,13 +1,17 @@
 import { extname } from 'node:path';
+import ts from 'typescript';
 import { NodeTypes, parse as parseVueDom } from '@vue/compiler-dom';
 import { parseVueSource } from '../engine/vue-parser';
+import { extractPropsFromType, formatReadableType } from './ts-prop-helpers';
 import { VirtualDocumentBuilder } from './virtual-doc';
-import { blockLineCount } from '../engine/v2/sfc-metrics';
+import { blockLineCount } from '../engine/sfc-metrics';
 import {
   extractVueTemplateFingerprints,
   type TemplateSubtreeFingerprint,
-} from '../engine/v2/template-clones';
+} from '../engine/template-fingerprints';
 import type {
+  EnrichedComponentContract,
+  EnrichedPropInfo,
   FrameworkPlugin,
   ProjectionOmission,
   SfcBlockMetrics,
@@ -431,5 +435,174 @@ export const vuePlugin: FrameworkPlugin = {
   projectAndExtract(filePath: string, content: string, sourceHash: string) {
     const { doc, scan } = projectVueSfc(filePath, content, sourceHash);
     return { doc, facts: buildVueTier1Facts(scan) };
+  },
+
+  enrichContractWithTypes(
+    _doc: VirtualDocument,
+    checker: ts.TypeChecker,
+    sf: ts.SourceFile,
+    baseFacts: Tier1FileFacts
+  ): EnrichedComponentContract {
+    const mapVueRuntimeType = (expr: ts.Expression): string => {
+      if (
+        (ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr)) &&
+        ts.isTypeReferenceNode(expr.type) &&
+        ts.isIdentifier(expr.type.typeName) &&
+        expr.type.typeName.text === 'PropType' &&
+        expr.type.typeArguments?.length
+      ) {
+        return formatReadableType(checker, sf, checker.getTypeFromTypeNode(expr.type.typeArguments[0]!));
+      }
+
+      let cur: ts.Expression = expr;
+      while (
+        ts.isAsExpression(cur) ||
+        ts.isSatisfiesExpression(cur) ||
+        ts.isParenthesizedExpression(cur)
+      ) {
+        cur = cur.expression;
+      }
+
+      if (cur.kind === ts.SyntaxKind.NullKeyword) return 'any';
+      if (ts.isIdentifier(cur)) {
+        switch (cur.text) {
+          case 'String': return 'string';
+          case 'Number': return 'number';
+          case 'Boolean': return 'boolean';
+          case 'Array': return 'unknown[]';
+          case 'Object': return 'Record<string, unknown>';
+          case 'Function': return '(...args: any[]) => any';
+          case 'Date': return 'Date';
+          case 'Symbol': return 'symbol';
+          default: return cur.text;
+        }
+      }
+      if (ts.isArrayLiteralExpression(cur)) {
+        const mapped = Array.from(
+          new Set(cur.elements.map((el) => mapVueRuntimeType(el)).filter(Boolean))
+        );
+        return mapped.length > 0 ? mapped.join(' | ') : 'unknown';
+      }
+      return formatReadableType(checker, sf, checker.getTypeAtLocation(cur));
+    };
+
+    const extractVueRuntimeProps = (arg: ts.Expression): EnrichedPropInfo[] => {
+      const unwrapped = ts.isParenthesizedExpression(arg) ? arg.expression : arg;
+      if (ts.isArrayLiteralExpression(unwrapped)) {
+        const list: EnrichedPropInfo[] = [];
+        for (const el of unwrapped.elements) {
+          if (ts.isStringLiteralLike(el) && el.text.trim()) {
+            list.push({ name: el.text, type: 'any', required: false });
+          }
+        }
+        return list;
+      }
+      if (!ts.isObjectLiteralExpression(unwrapped)) return [];
+
+      const props: EnrichedPropInfo[] = [];
+      for (const prop of unwrapped.properties) {
+        if (!ts.isPropertyAssignment(prop)) continue;
+        const propName =
+          ts.isIdentifier(prop.name) || ts.isStringLiteralLike(prop.name)
+            ? prop.name.text
+            : null;
+        if (!propName) continue;
+
+        let init = prop.initializer;
+        while (ts.isParenthesizedExpression(init)) init = init.expression;
+
+        if (ts.isObjectLiteralExpression(init)) {
+          let propType = 'any';
+          let required = false;
+          let hasExplicitType = false;
+          let defaultLiteralType: string | null = null;
+
+          for (const opt of init.properties) {
+            if (!ts.isPropertyAssignment(opt)) continue;
+            const optName =
+              ts.isIdentifier(opt.name) || ts.isStringLiteralLike(opt.name)
+                ? opt.name.text
+                : null;
+            if (!optName) continue;
+
+            if (optName === 'type') {
+              propType = mapVueRuntimeType(opt.initializer);
+              hasExplicitType = true;
+            } else if (optName === 'required') {
+              required = opt.initializer.kind === ts.SyntaxKind.TrueKeyword;
+            } else if (optName === 'default') {
+              if (ts.isStringLiteralLike(opt.initializer)) defaultLiteralType = 'string';
+              else if (ts.isNumericLiteral(opt.initializer)) defaultLiteralType = 'number';
+              else if (
+                opt.initializer.kind === ts.SyntaxKind.TrueKeyword ||
+                opt.initializer.kind === ts.SyntaxKind.FalseKeyword
+              ) {
+                defaultLiteralType = 'boolean';
+              }
+            }
+          }
+
+          if (!hasExplicitType && defaultLiteralType) propType = defaultLiteralType;
+          props.push({ name: propName, type: propType, required });
+        } else {
+          props.push({ name: propName, type: mapVueRuntimeType(init), required: false });
+        }
+      }
+      return props;
+    };
+
+    let propsType: ts.Type | undefined;
+    let runtimeVueProps: EnrichedPropInfo[] | null = null;
+    const emits = new Set<string>();
+
+    const visit = (node: ts.Node) => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+        if (node.expression.text === 'defineProps' && !propsType && !runtimeVueProps) {
+          const firstTypeArg = node.typeArguments?.[0];
+          if (firstTypeArg) {
+            propsType = checker.getTypeFromTypeNode(firstTypeArg);
+          } else if (node.arguments.length > 0) {
+            const parsed = extractVueRuntimeProps(node.arguments[0]!);
+            if (parsed.length > 0) runtimeVueProps = parsed;
+            else propsType = checker.getTypeAtLocation(node);
+          } else {
+            propsType = checker.getTypeAtLocation(node);
+          }
+        } else if (node.expression.text === 'defineEmits' && node.typeArguments?.length) {
+          const emitsType = checker.getTypeFromTypeNode(node.typeArguments[0]!);
+          for (const prop of checker.getPropertiesOfType(emitsType)) {
+            emits.add(prop.getName());
+          }
+          for (const sig of emitsType.getCallSignatures()) {
+            const firstParam = sig.getParameters()[0];
+            if (firstParam) {
+              const pType = checker.getTypeOfSymbolAtLocation(firstParam, node);
+              if (pType.isStringLiteral()) {
+                emits.add(pType.value);
+              } else if (pType.isUnion()) {
+                for (const u of pType.types) {
+                  if (u.isStringLiteral()) emits.add(u.value);
+                }
+              }
+            }
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+
+    const props = runtimeVueProps
+      ? runtimeVueProps
+      : propsType
+        ? extractPropsFromType(checker, sf, propsType)
+        : [];
+
+    return {
+      props,
+      emits: [...emits].map((name) => ({ name })),
+      slots: baseFacts.slots,
+      models: [],
+    };
   },
 };
