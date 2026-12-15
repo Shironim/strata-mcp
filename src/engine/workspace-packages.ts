@@ -1,15 +1,21 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
-import ts from 'typescript';
-import { canonicalizePath, getRequestAllowedRoot, isBroadOrHomeDirectory } from './path-resolver';
-import { parseTypeScript } from './source-parser';
+import { dirname, extname, join, relative, resolve } from 'node:path';
+import {
+  canonicalizePath,
+  getRequestAllowedRoot,
+  isBroadOrHomeDirectory,
+  isPathWithinPrefix,
+  resolveRealOrExistingAncestor,
+} from './path-resolver';
+import {
+  extractTsconfigAliases,
+  findPackageTsconfig,
+  type PathAliasSource,
+} from './workspace-aliases';
 import type { FrontendFrameworkId } from '../plugins/types';
 
-export interface PathAliasSource {
-  baseUrl: string;
-  paths: Record<string, string[]>;
-}
+export type { PathAliasSource };
 
 export interface WorkspacePackageInfo {
   packageKey: string;            // e.g. "apps/web", "packages/ui", "."
@@ -367,330 +373,6 @@ function detectPackageFrameworkAndRouter(
   return { framework: 'ts', router: 'none' };
 }
 
-function findPackageTsconfig(pkgRoot: string): string | null {
-  for (const name of ['tsconfig.json', 'jsconfig.json']) {
-    const candidate = join(pkgRoot, name);
-    if (existsSync(candidate)) return canonicalizePath(candidate);
-  }
-  return null;
-}
-
-function readSingleTsconfigAliases(
-  tsconfigFile: string
-): {
-  source?: PathAliasSource;
-  baseUrl?: string;
-  references: string[];
-  rawText: string;
-} {
-  if (!existsSync(tsconfigFile)) {
-    return { references: [], rawText: '' };
-  }
-  const rawText = (() => {
-    try {
-      return readFileSync(tsconfigFile, 'utf8');
-    } catch {
-      return '';
-    }
-  })();
-  try {
-    const readRes = ts.readConfigFile(tsconfigFile, (p) =>
-      p === tsconfigFile ? rawText : ts.sys.readFile(p)
-    );
-    if (readRes.error || !readRes.config) {
-      return { references: [], rawText };
-    }
-    const configDir = dirname(tsconfigFile);
-    const references: string[] = [];
-    if (Array.isArray(readRes.config.references)) {
-      for (const ref of readRes.config.references) {
-        if (!ref || typeof ref !== 'object' || typeof ref.path !== 'string') continue;
-        const resolvedRef = resolve(configDir, ref.path);
-        const candidate = resolvedRef.endsWith('.json')
-          ? resolvedRef
-          : join(resolvedRef, 'tsconfig.json');
-        if (existsSync(candidate)) {
-          references.push(canonicalizePath(candidate));
-        }
-      }
-    }
-
-    // Use a non-scanning ParseConfigHost so TypeScript resolves extends/paths/baseUrl without walking the repo tree.
-    const noScanHost: ts.ParseConfigHost = {
-      useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
-      readDirectory: () => [],
-      fileExists: ts.sys.fileExists,
-      readFile: (p) => (p === tsconfigFile ? rawText : ts.sys.readFile(p)),
-    };
-    const parsed = ts.parseJsonConfigFileContent(
-      readRes.config,
-      noScanHost,
-      configDir,
-      undefined,
-      tsconfigFile
-    );
-    const paths = parsed.options.paths;
-    const baseUrl = parsed.options.baseUrl
-      ? canonicalizePath(resolve(configDir, parsed.options.baseUrl))
-      : canonicalizePath(configDir);
-
-    if (!paths || Object.keys(paths).length === 0) {
-      return {
-        baseUrl: parsed.options.baseUrl ? baseUrl : undefined,
-        references,
-        rawText,
-      };
-    }
-
-    const cleanPaths: Record<string, string[]> = {};
-    for (const [k, v] of Object.entries(paths)) {
-      if (Array.isArray(v)) cleanPaths[k] = v.filter((x): x is string => typeof x === 'string');
-    }
-    return {
-      source: { baseUrl, paths: cleanPaths },
-      baseUrl,
-      references,
-      rawText,
-    };
-  } catch {
-    return { references: [], rawText };
-  }
-}
-
-function extractViteAliasTarget(expr: ts.Expression, pkgRoot: string): string | null {
-  const unwrapped = ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) ? expr.expression : expr;
-
-  if (ts.isStringLiteralLike(unwrapped)) {
-    const raw = unwrapped.text.trim();
-    if (!raw) return null;
-    const normalized = raw.startsWith('/') ? raw.slice(1) : raw;
-    return relative(pkgRoot, resolve(pkgRoot, normalized)).replace(/\\/g, '/') || '.';
-  }
-
-  if (ts.isNewExpression(unwrapped) && ts.isIdentifier(unwrapped.expression) && unwrapped.expression.text === 'URL') {
-    const firstArg = unwrapped.arguments?.[0];
-    if (firstArg && ts.isStringLiteralLike(firstArg)) {
-      const target = resolve(pkgRoot, firstArg.text.trim());
-      return relative(pkgRoot, target).replace(/\\/g, '/') || '.';
-    }
-    return null;
-  }
-
-  if (ts.isCallExpression(unwrapped)) {
-    const calleeName = ts.isIdentifier(unwrapped.expression)
-      ? unwrapped.expression.text
-      : ts.isPropertyAccessExpression(unwrapped.expression)
-        ? unwrapped.expression.name.text
-        : '';
-
-    if (calleeName === 'fileURLToPath' && unwrapped.arguments[0]) {
-      return extractViteAliasTarget(unwrapped.arguments[0], pkgRoot);
-    }
-
-    if (calleeName === 'resolve' || calleeName === 'join') {
-      const parts: string[] = [];
-      for (const arg of unwrapped.arguments) {
-        if (ts.isStringLiteralLike(arg)) {
-          parts.push(arg.text);
-        }
-      }
-      if (parts.length > 0) {
-        return relative(pkgRoot, resolve(pkgRoot, ...parts)).replace(/\\/g, '/') || '.';
-      }
-    }
-  }
-
-  return null;
-}
-
-function addViteAliasEntry(
-  paths: Record<string, string[]>,
-  aliasKey: string,
-  relTarget: string
-): void {
-  const cleanKey = aliasKey.replace(/\/+$/, '');
-  const cleanTarget = relTarget.replace(/\/+$/, '') || '.';
-  if (!cleanKey) return;
-
-  const wildcardPattern = `${cleanKey}/*`;
-  const wildcardTarget = cleanTarget === '.' ? './*' : `${cleanTarget}/*`;
-  if (!paths[wildcardPattern]) paths[wildcardPattern] = [];
-  if (!paths[wildcardPattern].includes(wildcardTarget)) {
-    paths[wildcardPattern].push(wildcardTarget);
-  }
-
-  if (!aliasKey.endsWith('/')) {
-    if (!paths[cleanKey]) paths[cleanKey] = [];
-    if (!paths[cleanKey].includes(cleanTarget)) {
-      paths[cleanKey].push(cleanTarget);
-    }
-  }
-}
-
-function readViteConfigAliases(pkgRoot: string): {
-  source?: PathAliasSource;
-  rawText?: string;
-} {
-  const candidates = ['vite.config.ts', 'vite.config.js', 'vite.config.mts', 'vite.config.mjs'];
-  let configPath: string | null = null;
-  for (const name of candidates) {
-    const full = join(pkgRoot, name);
-    if (existsSync(full)) {
-      configPath = full;
-      break;
-    }
-  }
-  if (!configPath) return {};
-
-  let rawText = '';
-  try {
-    rawText = readFileSync(configPath, 'utf8');
-  } catch {
-    return {};
-  }
-
-  const sf = parseTypeScript(configPath, rawText, ts.ScriptKind.TS);
-  const paths: Record<string, string[]> = {};
-
-  const collectAliasValue = (expr: ts.Expression) => {
-    const targetExpr = ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) ? expr.expression : expr;
-    if (ts.isObjectLiteralExpression(targetExpr)) {
-      for (const prop of targetExpr.properties) {
-        if (!ts.isPropertyAssignment(prop)) continue;
-        const key = ts.isStringLiteralLike(prop.name) || ts.isIdentifier(prop.name) ? prop.name.text : null;
-        if (!key) continue;
-        const relTarget = extractViteAliasTarget(prop.initializer, pkgRoot);
-        if (relTarget) {
-          addViteAliasEntry(paths, key, relTarget);
-        }
-      }
-      return;
-    }
-    if (ts.isArrayLiteralExpression(targetExpr)) {
-      for (const elem of targetExpr.elements) {
-        if (!ts.isObjectLiteralExpression(elem)) continue;
-        let findKey: string | null = null;
-        let replacementExpr: ts.Expression | null = null;
-        for (const prop of elem.properties) {
-          if (!ts.isPropertyAssignment(prop)) continue;
-          const propName = ts.isIdentifier(prop.name) || ts.isStringLiteralLike(prop.name) ? prop.name.text : null;
-          if (propName === 'find' && ts.isStringLiteralLike(prop.initializer)) {
-            findKey = prop.initializer.text;
-          } else if (propName === 'replacement') {
-            replacementExpr = prop.initializer;
-          }
-        }
-        if (findKey && replacementExpr) {
-          const relTarget = extractViteAliasTarget(replacementExpr, pkgRoot);
-          if (relTarget) {
-            addViteAliasEntry(paths, findKey, relTarget);
-          }
-        }
-      }
-    }
-  };
-
-  const visit = (node: ts.Node) => {
-    if (ts.isPropertyAssignment(node)) {
-      const propName = ts.isIdentifier(node.name) || ts.isStringLiteralLike(node.name) ? node.name.text : null;
-      if (propName === 'alias') {
-        collectAliasValue(node.initializer);
-      }
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
-
-  return {
-    rawText,
-    ...(Object.keys(paths).length > 0 ? { source: { baseUrl: pkgRoot, paths } } : {}),
-  };
-}
-
-function extractTsconfigAliases(
-  pkgRoot: string,
-  tsconfigPath: string | null,
-  framework: FrontendFrameworkId | 'unknown'
-): {
-  aliasBaseUrl?: string;
-  pathAliases?: Record<string, string[]>;
-  pathAliasSources?: PathAliasSource[];
-  extraManifestTexts: string[];
-} {
-  const candidateFiles: string[] = [];
-  const seen = new Set<string>();
-  const addCandidate = (p: string | null) => {
-    if (!p) return;
-    const canon = canonicalizePath(p);
-    if (!seen.has(canon) && existsSync(canon)) {
-      seen.add(canon);
-      candidateFiles.push(canon);
-    }
-  };
-
-  addCandidate(tsconfigPath);
-
-  const sources: PathAliasSource[] = [];
-  const extraManifestTexts: string[] = [];
-  let primaryBaseUrl: string | undefined;
-
-  for (let i = 0; i < candidateFiles.length; i++) {
-    const file = candidateFiles[i]!;
-    const res = readSingleTsconfigAliases(file);
-    if (i > 0 && res.rawText) {
-      extraManifestTexts.push(res.rawText);
-    }
-    if (!primaryBaseUrl && res.baseUrl) {
-      primaryBaseUrl = res.baseUrl;
-    }
-    if (res.source) {
-      sources.push(res.source);
-    }
-    // Follow project references (e.g. Nuxt 4 tsconfig.json -> ./.nuxt/tsconfig.app.json)
-    for (const refPath of res.references) {
-      addCandidate(refPath);
-    }
-  }
-
-  // Fallback: inspect Nuxt generated tsconfig files even if root tsconfig.json omits references/extends
-  if (framework === 'nuxt' || existsSync(join(pkgRoot, '.nuxt'))) {
-    for (const nuxtCfg of [
-      join(pkgRoot, '.nuxt', 'tsconfig.app.json'),
-      join(pkgRoot, '.nuxt', 'tsconfig.json'),
-    ]) {
-      const canon = canonicalizePath(nuxtCfg);
-      if (seen.has(canon) || !existsSync(canon)) continue;
-      seen.add(canon);
-      const res = readSingleTsconfigAliases(canon);
-      if (res.rawText) extraManifestTexts.push(res.rawText);
-      if (!primaryBaseUrl && res.baseUrl) primaryBaseUrl = res.baseUrl;
-      if (res.source) sources.push(res.source);
-    }
-  }
-
-  const viteAlias = readViteConfigAliases(pkgRoot);
-  if (viteAlias.rawText) {
-    extraManifestTexts.push(viteAlias.rawText);
-  }
-  if (viteAlias.source) {
-    sources.push(viteAlias.source);
-  }
-
-  if (sources.length === 0) {
-    return {
-      ...(primaryBaseUrl ? { aliasBaseUrl: primaryBaseUrl } : {}),
-      extraManifestTexts,
-    };
-  }
-
-  return {
-    aliasBaseUrl: sources[0]!.baseUrl || primaryBaseUrl || pkgRoot,
-    pathAliases: sources[0]!.paths,
-    pathAliasSources: sources,
-    extraManifestTexts,
-  };
-}
-
 function buildPackageInfo(workspaceRoot: string, pkgRoot: string): WorkspacePackageInfo {
   const canonicalPkgRoot = canonicalizePath(pkgRoot);
   const rel = relative(workspaceRoot, canonicalPkgRoot).replace(/\\/g, '/');
@@ -881,152 +563,12 @@ export function discoverWorkspacePackages(workspaceRoot: string): WorkspacePacka
   return packages;
 }
 
-const RESOLVE_FILE_EXTS = ['', '.ts', '.tsx', '.vue', '.svelte', '.astro', '.js', '.jsx'] as const;
-const KNOWN_SOURCE_EXTS = new Set<string>(['.ts', '.tsx', '.vue', '.svelte', '.astro', '.js', '.jsx', '.mjs', '.cjs', '.json']);
-const RESOLVE_INDEX_EXTS = ['.ts', '.tsx', '.js', '.jsx', '.vue'] as const;
-
-function tryResolveCandidateFile(candidate: string, fileSet?: ReadonlySet<string>): string | null {
-  const canonBase = canonicalizePath(candidate);
-  const existingExt = extname(canonBase).toLowerCase();
-  const exts = KNOWN_SOURCE_EXTS.has(existingExt) ? ([''] as const) : RESOLVE_FILE_EXTS;
-  if (fileSet) {
-    for (const ext of exts) {
-      const full = canonBase + ext;
-      if (fileSet.has(full)) return full;
-    }
-    for (const ext of RESOLVE_INDEX_EXTS) {
-      const idx = join(canonBase, `index${ext}`);
-      if (fileSet.has(idx)) return idx;
-    }
-    return null;
-  }
-  for (const ext of exts) {
-    const full = canonBase + ext;
-    if (existsSync(full) && statSync(full).isFile()) return full;
-  }
-  for (const ext of RESOLVE_INDEX_EXTS) {
-    const idx = join(canonBase, `index${ext}`);
-    if (existsSync(idx) && statSync(idx).isFile()) return idx;
-  }
-  return null;
-}
-
-const packageByNameCache = new WeakMap<
-  readonly WorkspacePackageInfo[],
-  Map<string, WorkspacePackageInfo>
->();
-
-function getPackageByNameMap(
-  packages: readonly WorkspacePackageInfo[]
-): Map<string, WorkspacePackageInfo> {
-  let map = packageByNameCache.get(packages);
-  if (!map) {
-    map = new Map<string, WorkspacePackageInfo>();
-    for (const pkg of packages) {
-      if (pkg.name && !map.has(pkg.name)) {
-        map.set(pkg.name, pkg);
-      }
-    }
-    packageByNameCache.set(packages, map);
-  }
-  return map;
-}
-
-function extractPackageNameFromSpecifier(specifier: string): string | null {
-  if (!specifier || specifier.startsWith('.') || specifier.startsWith('/')) return null;
-  if (specifier.startsWith('@')) {
-    const firstSlash = specifier.indexOf('/');
-    if (firstSlash === -1) return null;
-    const secondSlash = specifier.indexOf('/', firstSlash + 1);
-    return secondSlash === -1 ? specifier : specifier.slice(0, secondSlash);
-  }
-  const firstSlash = specifier.indexOf('/');
-  return firstSlash === -1 ? specifier : specifier.slice(0, firstSlash);
-}
-
-/**
- * Resolves a workspace package import (e.g. "@acme/ui" or "@acme/ui/BaseButton.vue")
- * directly to its canonical source file path.
- * When `fileSet` is provided, uses O(1) in-memory Set lookups instead of filesystem stat syscalls.
- */
-export function resolveWorkspacePackageImport(
-  specifier: string,
-  packages: readonly WorkspacePackageInfo[],
-  fileSet?: ReadonlySet<string>
-): string | null {
-  const pkgName = extractPackageNameFromSpecifier(specifier);
-  if (!pkgName) return null;
-
-  const pkg = getPackageByNameMap(packages).get(pkgName);
-  if (!pkg || !pkg.name) return null;
-
-  if (specifier === pkg.name) {
-    const target = pkg.exportsMap['.'];
-    if (target) {
-      const hit = tryResolveCandidateFile(resolve(pkg.rootPath, target), fileSet);
-      if (hit) return hit;
-    }
-    return tryResolveCandidateFile(join(pkg.rootPath, 'src', 'index'), fileSet);
-  }
-  if (specifier.startsWith(`${pkg.name}/`)) {
-    const subpath = `./${specifier.slice(pkg.name.length + 1)}`;
-    const exact = pkg.exportsMap[subpath];
-    if (exact) {
-      const hit = tryResolveCandidateFile(resolve(pkg.rootPath, exact), fileSet);
-      if (hit) return hit;
-    }
-    // Wildcard export e.g. "./*": "./src/*"
-    for (const [expKey, expVal] of Object.entries(pkg.exportsMap)) {
-      if (expKey.endsWith('/*') && expVal.endsWith('/*')) {
-        const prefix = expKey.slice(0, -1);
-        if (subpath.startsWith(prefix)) {
-          const rest = subpath.slice(prefix.length);
-          const hit = tryResolveCandidateFile(resolve(pkg.rootPath, expVal.slice(0, -1) + rest), fileSet);
-          if (hit) return hit;
-        }
-      }
-    }
-    // Fallback: package root or src/
-    const direct =
-      tryResolveCandidateFile(resolve(pkg.rootPath, subpath), fileSet) ??
-      tryResolveCandidateFile(resolve(pkg.rootPath, 'src', subpath.slice(2)), fileSet);
-    if (direct) return direct;
-  }
-  return null;
-}
-
-/**
- * Finds the most specific owning package for a file path (longest rootPath match).
- */
-export function matchOwningPackage(
-  filePath: string,
-  packages: readonly WorkspacePackageInfo[]
-): WorkspacePackageInfo | null {
-  const abs = canonicalizePath(filePath);
-  let best: WorkspacePackageInfo | null = null;
-  for (const pkg of packages) {
-    if (abs === pkg.rootPath || abs.startsWith(pkg.rootPath + '/') || abs.startsWith(pkg.rootPath + '\\')) {
-      if (!best || pkg.rootPath.length > best.rootPath.length) {
-        best = pkg;
-      }
-    }
-  }
-  return best;
-}
-
-/**
- * Resolves a relative import specifier from `containingFile` to a canonical file path.
- * When `fileSet` is provided, uses O(1) in-memory Set lookups instead of filesystem stat syscalls.
- */
-export function resolveRelativeModuleFile(
-  containingFile: string,
-  specifier: string,
-  fileSet?: ReadonlySet<string>
-): string | null {
-  if (!specifier.startsWith('.')) return null;
-  const base = resolve(dirname(containingFile), specifier);
-  return tryResolveCandidateFile(base, fileSet);
-}
+export {
+  matchOwningPackage,
+  resolvePackageAliasImport,
+  resolveRelativeModuleFile,
+  resolveWorkspacePackageImport,
+} from './workspace-resolution';
 
 /**
  * Resolves a requested directory against any enclosing monorepo root (pnpm-workspace.yaml or
@@ -1040,17 +582,16 @@ export function resolveMonorepoScope(requestedRoot: string, allowedRootOverride?
     return { workspaceRoot: absRequested, requestedRoot: absRequested };
   }
   const rawAllowed = allowedRootOverride?.trim() || getRequestAllowedRoot() || process.env.STRATA_ALLOWED_ROOT?.trim();
-  const absAllowed = rawAllowed ? canonicalizePath(rawAllowed) : undefined;
+  const absAllowed = rawAllowed ? resolveRealOrExistingAncestor(rawAllowed) : undefined;
   const isWithinAllowed = (dir: string): boolean => {
     if (!absAllowed) return true;
-    const rel = relative(absAllowed, dir);
-    return rel === '' || (rel !== '..' && !rel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) && !isAbsolute(rel));
+    return isPathWithinPrefix(resolveRealOrExistingAncestor(dir), absAllowed);
   };
 
   let current = dirname(absRequested);
   while (current && current !== dirname(current)) {
     if (isBroadOrHomeDirectory(current)) break;
-    if (!isWithinAllowed(canonicalizePath(current))) break;
+    if (!isWithinAllowed(current)) break;
 
     const patterns = new Set<string>([
       ...parsePnpmWorkspacePatterns(current),
@@ -1087,86 +628,4 @@ export function resolveMonorepoScope(requestedRoot: string, allowedRootOverride?
     workspaceRoot: absRequested,
     requestedRoot: absRequested,
   };
-}
-
-/**
- * SSOT alias resolver for tsconfig/jsconfig `compilerOptions.paths` (including Nuxt 4
- * `.nuxt/tsconfig.app.json` project references) and common bundler/Nuxt prefixes
- * (`@/...`, `~/...`, `@@/...`, `~~/...`, `#shared/...`) within a workspace package.
- * Handles extensionless imports, `.vue`/`.svelte`/`.astro`/`.ts`/`.tsx` targets, and `/index.*`.
- */
-export function resolvePackageAliasImport(
-  specifier: string,
-  pkg: WorkspacePackageInfo,
-  fileSet?: ReadonlySet<string>
-): string | null {
-  const aliasSources: PathAliasSource[] =
-    pkg.pathAliasSources && pkg.pathAliasSources.length > 0
-      ? pkg.pathAliasSources
-      : pkg.pathAliases
-        ? [{ baseUrl: pkg.aliasBaseUrl ?? pkg.rootPath, paths: pkg.pathAliases }]
-        : [];
-
-  for (const source of aliasSources) {
-    const base = source.baseUrl || pkg.rootPath;
-    for (const [pattern, targets] of Object.entries(source.paths)) {
-      if (pattern === specifier) {
-        for (const t of targets) {
-          const hit = tryResolveCandidateFile(resolve(base, t), fileSet);
-          if (hit) return hit;
-        }
-      } else if (pattern.includes('*')) {
-        const starIdx = pattern.indexOf('*');
-        const prefix = pattern.slice(0, starIdx);
-        const suffix = pattern.slice(starIdx + 1);
-        if (specifier.startsWith(prefix) && specifier.endsWith(suffix)) {
-          const matched = specifier.slice(prefix.length, specifier.length - suffix.length);
-          for (const t of targets) {
-            const candidate = t.includes('*') ? t.replace('*', matched) : t + matched;
-            const hit = tryResolveCandidateFile(resolve(base, candidate), fileSet);
-            if (hit) return hit;
-          }
-        }
-      }
-    }
-  }
-
-  // Fallback for Nuxt rootDir aliases (`@@/`, `~~/`)
-  if (specifier.startsWith('@@/') || specifier.startsWith('~~/')) {
-    const rest = specifier.slice(3);
-    const hit = tryResolveCandidateFile(resolve(pkg.rootPath, rest), fileSet);
-    if (hit) return hit;
-  }
-
-  // Fallback for SvelteKit `$lib/` alias when .svelte-kit/tsconfig.json has not been generated yet
-  if (specifier.startsWith('$lib/')) {
-    const rest = specifier.slice('$lib/'.length);
-    const hit = tryResolveCandidateFile(resolve(pkg.rootPath, 'src', 'lib', rest), fileSet);
-    if (hit) return hit;
-  }
-
-  // Fallback for Nuxt 4 `#shared/` alias
-  if (specifier.startsWith('#shared/')) {
-    const rest = specifier.slice('#shared/'.length);
-    const hit = tryResolveCandidateFile(resolve(pkg.rootPath, 'shared', rest), fileSet);
-    if (hit) return hit;
-  }
-
-  // Fallback for Nuxt 4 (`app/`), Vite/Webpack (`src/`), Laravel Vite (`resources/js/`, `resources/ts/`), and Nuxt 3 / root-level `@/` or `~/` aliases
-  if (specifier.startsWith('@/') || specifier.startsWith('~/')) {
-    const rest = specifier.slice(2);
-    const candidates = [
-      resolve(pkg.rootPath, 'app', rest),
-      resolve(pkg.rootPath, 'src', rest),
-      resolve(pkg.rootPath, 'resources', 'js', rest),
-      resolve(pkg.rootPath, 'resources', 'ts', rest),
-      resolve(pkg.rootPath, rest),
-    ];
-    for (const candidate of candidates) {
-      const hit = tryResolveCandidateFile(candidate, fileSet);
-      if (hit) return hit;
-    }
-  }
-
-  return null;
 }

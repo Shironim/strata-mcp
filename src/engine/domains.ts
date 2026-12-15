@@ -1,5 +1,5 @@
 import { promises as fs, existsSync, statSync } from 'node:fs';
-import { basename, dirname, extname, join, normalize, relative, resolve } from 'node:path';
+import { extname, join, normalize, relative, resolve } from 'node:path';
 import { findProjectRoot } from './path-resolver';
 
 /**

@@ -2,7 +2,7 @@ import { promises as fs, statSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { checkAnalysisCancelled } from './analysis-context';
-import type { SourceLineRange, SourcePosition, SourceRef, SourceSnapshot } from '../types';
+import type { SourceLineRange, SourceRef, SourceSnapshot } from '../types';
 
 export const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
 

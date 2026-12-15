@@ -2,102 +2,19 @@ import { promises as fs, type Dirent } from 'node:fs';
 import ignore, { type Ignore } from 'ignore';
 import { findProjectRoot } from './path-resolver';
 import { extname, join, relative, resolve, dirname, sep } from 'node:path';
-import { NON_DOMAIN_DIRS, detectCodeDomains, isNonDomainFile } from './domains';
+import { detectCodeDomains, isNonDomainFile } from './domains';
 
 export const SUPPORTED_SCRIPT_EXTENSIONS = new Set(['.ts', '.js', '.tsx', '.jsx', '.mjs', '.cjs']);
 export const SUPPORTED_SFC_EXTENSIONS = new Set(['.vue', '.astro', '.svelte']);
 export const SUPPORTED_FRONTEND_EXTENSIONS = new Set([...SUPPORTED_SFC_EXTENSIONS, ...SUPPORTED_SCRIPT_EXTENSIONS]);
 
-export const IGNORED_DIRS = new Set([
-  // Version Control & IDEs
-  '.git',
-  '.svn',
-  '.hg',
-  '.idea',
-  '.vscode',
-  '.fleet',
+import {
+  IGNORED_DIRS,
+  INDEX_CONFIG_FILES,
+  isWorkspaceConfigFile,
+} from './workspace-policy';
 
-  // Package Managers & Dependencies
-  'node_modules',
-  'vendor',
-  '.bundle',
-  'deps',
-
-  // Frontend Virtual & Output
-  'dist',
-  'build',
-  '.output',
-  '.nuxt',
-  '.next',
-  '.astro',
-  '.svelte-kit',
-  'out',
-  '.open-next',
-
-  // Backend & Fullstack Hybrid Artifacts
-  'storage',
-  'public',
-  'target',
-  '__pycache__',
-  '.venv',
-  'venv',
-  'env',
-  '_build',
-  'bin',
-  'pkg',
-
-  // Cache, Bundlers & Test Tooling
-  'coverage',
-  '.nyc_output',
-  '.bun',
-  '.turbo',
-  '.cache',
-  '.parcel-cache',
-  'playwright-report',
-  'test-results',
-  '.playwright',
-  'storybook-static',
-
-  // AI Agent Harnesses & Indexer Caches
-  '.agents',
-  '.gemini',
-  '.claude',
-  '.codex',
-  '.codex-evidence',
-  '.codegraph',
-  '.opencode',
-  'opencode',
-  '.strata',
-  '.toolbench',
-  '.vue-ast',
-
-  // Documentation & Non-Code Folders
-  'docs',
-  'doc',
-  'documentation',
-
-  // Tooling, Scripts & Harness
-  'scripts',
-
-  // Test Suites, Fixtures & Mocks (Non-domain test code)
-  'tests',
-  'test',
-  '__tests__',
-  'spec',
-  'specs',
-  'e2e',
-  'cypress',
-  'fixtures',
-  'mocks',
-
-  // Logs & Runtime Artifacts
-  'logs',
-  'tmp',
-  'temp',
-  'artifacts',
-  'benchmarks',
-  'benchmark',
-]);
+export { IGNORED_DIRS, INDEX_CONFIG_FILES, isWorkspaceConfigFile as isConfigFile };
 
 export interface CollectOptions {
   excludeDirs?: string[];
@@ -127,8 +44,6 @@ export interface CollectFilesReport {
   files: string[];
   excludedDirs: ExcludedDirectoryReport[];
 }
-
-export const INDEX_CONFIG_FILES = new Set(['package.json', 'tsconfig.json', 'jsconfig.json', '.gitignore', '.strataignore', 'nuxt.config.mjs', 'next.config.mjs', 'astro.config.mjs']);
 
 const DOC_DIR_NAMES = new Set(['docs', 'doc', 'documentation']);
 const CODE_DOMAIN_PARENTS = new Set([
@@ -167,16 +82,7 @@ function isCodeDomainDocsDir(scanRoot: string, relativePath: string): boolean {
   return false;
 }
 
-/**
- * Returns true if the file is a project configuration file affecting build,
- * path aliases (e.g. tsconfig.*.json, jsconfig.*.json), or framework setup.
- */
-export function isConfigFile(fileName: string): boolean {
-  if (INDEX_CONFIG_FILES.has(fileName)) return true;
-  if (/^(tsconfig|jsconfig)(\..+)?\.json$/i.test(fileName)) return true;
-  if (/^(nuxt|next|astro|svelte|vite)\.config\.(ts|js|mjs|cjs|mts)$/i.test(fileName)) return true;
-  return false;
-}
+const isConfigFile = isWorkspaceConfigFile;
 
 /**
  * Loads ignore rules from .strataignore or .gitignore in the target directory.

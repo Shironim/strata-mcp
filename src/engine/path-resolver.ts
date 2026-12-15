@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { existsSync, promises as fs, statSync, readFileSync } from 'node:fs';
+import { existsSync, statSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, normalize, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
 
 /** Escapes path metacharacters for SQL LIKE clauses using ESCAPE '!'. */
 export function escapePathForSqlLike(path: string | null): string | null {
@@ -106,6 +106,27 @@ export function isPathWithinPrefix(candidate: string, base: string): boolean {
     return cmpCandidate.startsWith(cmpBase);
   }
   return cmpCandidate.startsWith(`${cmpBase}/`) || cmpCandidate.startsWith(`${cmpBase}\\`);
+}
+
+/**
+ * Resolves symlinks on an existing path or on its nearest existing ancestor so containment
+ * checks cannot be bypassed by symlinks pointing outside the allowed boundary.
+ */
+export function resolveRealOrExistingAncestor(targetPath: string): string {
+  const canonical = canonicalizePath(targetPath);
+  if (existsSync(canonical)) {
+    return canonicalizePath(realpathSync(canonical));
+  }
+  const trailingSegments: string[] = [];
+  let cursor = canonical;
+  while (cursor && !existsSync(cursor)) {
+    const parent = dirname(cursor);
+    if (parent === cursor) break;
+    trailingSegments.unshift(relative(parent, cursor));
+    cursor = parent;
+  }
+  const realBase = existsSync(cursor) ? canonicalizePath(realpathSync(cursor)) : cursor;
+  return trailingSegments.length > 0 ? canonicalizePath(join(realBase, ...trailingSegments)) : realBase;
 }
 
 /**
@@ -266,7 +287,6 @@ export function resolveWorkspacePath(rawPath: string, rootHint?: string): string
 
   // Helper to check if a path is truly an absolute path with drive or UNC on Windows
   const isWindowsAbsolute = /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith('\\\\');
-  const isPosixAbsolute = trimmed.startsWith('/') && !process.platform.startsWith('win');
 
   // Helper to determine if path is genuinely a system root absolute path
   const isSystemRootAbsolute =
