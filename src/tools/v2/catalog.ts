@@ -118,6 +118,8 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
               'extractionCandidates',
               'duplicateCandidates',
               'templateClones',
+              'untypedVueScripts',
+              'directStorageAccess',
             ],
           },
           description:

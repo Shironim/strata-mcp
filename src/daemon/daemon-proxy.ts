@@ -4,6 +4,7 @@ import { closeSync, constants, existsSync, openSync, readFileSync, unlinkSync, w
 import { createConnection, type Socket } from 'node:net';
 import { resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { V2_TOOL_CATALOG } from '../tools/v2/catalog';
 import { STRATA_VERSION } from '../version';
 import type { StrataHelloMessage, StrataHelloResponse } from './daemon-server';
 import {
@@ -230,6 +231,12 @@ async function acquireConnectedDaemon(
   throw new Error('Unable to connect or spawn Strata shared daemon.');
 }
 
+const IDEMPOTENT_TOOL_NAMES = new Set<string>(
+  V2_TOOL_CATALOG.filter(
+    (spec) => spec.annotations?.readOnlyHint === true || spec.annotations?.idempotentHint === true
+  ).map((spec) => spec.name)
+);
+
 function isIdempotentMethodOrTool(msg: Record<string, unknown>): boolean {
   const method = msg.method;
   if (
@@ -245,13 +252,7 @@ function isIdempotentMethodOrTool(msg: Record<string, unknown>): boolean {
   if (method === 'tools/call') {
     const params = msg.params as Record<string, unknown> | undefined;
     const toolName = params?.name;
-    return (
-      toolName === 'map_workspace' ||
-      toolName === 'inspect_file' ||
-      toolName === 'query_graph' ||
-      toolName === 'read_slice' ||
-      toolName === 'search_code'
-    );
+    return typeof toolName === 'string' && IDEMPOTENT_TOOL_NAMES.has(toolName);
   }
   return false;
 }

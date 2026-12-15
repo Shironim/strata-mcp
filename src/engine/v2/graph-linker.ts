@@ -1,4 +1,194 @@
 import type { Database } from 'bun:sqlite';
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+export interface NuxtAutoImportEntry {
+  /** Normalized absolute path to the target file on disk (may omit extension for imports.d.ts). */
+  absPath: string;
+  /** Optional named export (e.g. 'useAuth' or 'default'). */
+  exportedName?: string;
+}
+
+export interface NuxtAutoImportMaps {
+  /** packageId -> componentName -> normalized absolute target path */
+  componentsByPkg: Map<number, Map<string, string>>;
+  /** packageId -> importName -> NuxtAutoImportEntry */
+  importsByPkg: Map<number, Map<string, NuxtAutoImportEntry>>;
+}
+
+function normalizeAbsPath(p: string): string {
+  return p.replace(/\\/g, '/').replace(/\/+$/, '');
+}
+
+function stripTsJsExt(p: string): string {
+  return p.replace(/\.(?:[cm]?[tj]sx?|vue|svelte|astro)$/i, '');
+}
+
+interface ReexportEntry {
+  targetFileId: number;
+  names: string[];
+  aliases: Record<string, string>;
+}
+
+function loadReexportsByFile(db: Database): Map<number, ReexportEntry[]> {
+  const reexportRows = db
+    .query(
+      `SELECT source_file_id, target_file_id, payload_json
+       FROM symbol_edges
+       WHERE edge_kind = 'reexports'
+         AND target_file_id IS NOT NULL`
+    )
+    .all() as Array<{
+    source_file_id: number;
+    target_file_id: number;
+    payload_json: string | null;
+  }>;
+
+  const reexportsByFile = new Map<number, ReexportEntry[]>();
+  for (const r of reexportRows) {
+    let names: string[] = ['*'];
+    let aliases: Record<string, string> = {};
+    if (r.payload_json) {
+      try {
+        const parsed = JSON.parse(r.payload_json) as {
+          names?: string[];
+          aliases?: Record<string, string>;
+        };
+        if (Array.isArray(parsed.names) && parsed.names.length > 0) {
+          names = parsed.names;
+        }
+        if (parsed.aliases && typeof parsed.aliases === 'object') {
+          aliases = parsed.aliases;
+        }
+      } catch {
+        // fallback to wildcard
+      }
+    }
+    let list = reexportsByFile.get(r.source_file_id);
+    if (!list) {
+      list = [];
+      reexportsByFile.set(r.source_file_id, list);
+    }
+    list.push({ targetFileId: r.target_file_id, names, aliases });
+  }
+  return reexportsByFile;
+}
+
+function resolveBarrelTarget(
+  startFileId: number,
+  targetName: string,
+  reexportsByFile: Map<number, ReexportEntry[]>,
+  pickSymbolId: (targetFileId: number, lookupName: string) => number | null,
+  maxHops = 3
+): { fileId: number; symbolId: number } | null {
+  const visited = new Set<number>([startFileId]);
+  let frontier: Array<{ fileId: number; lookupName: string }> = [
+    { fileId: startFileId, lookupName: targetName },
+  ];
+  for (let hop = 0; hop < maxHops && frontier.length > 0; hop++) {
+    const nextFrontier: Array<{ fileId: number; lookupName: string }> = [];
+    for (const item of frontier) {
+      const entries = reexportsByFile.get(item.fileId);
+      if (!entries) continue;
+      const namedMatches = entries.filter((ent) => ent.names.includes(item.lookupName));
+      const wildcardMatches = entries.filter((ent) => ent.names.includes('*'));
+      for (const ent of [...namedMatches, ...wildcardMatches]) {
+        const nextLookup = ent.aliases[item.lookupName] ?? item.lookupName;
+        const symbolId = pickSymbolId(ent.targetFileId, nextLookup);
+        if (symbolId !== null) {
+          return { fileId: ent.targetFileId, symbolId };
+        }
+        if (!visited.has(ent.targetFileId)) {
+          visited.add(ent.targetFileId);
+          nextFrontier.push({ fileId: ent.targetFileId, lookupName: nextLookup });
+        }
+      }
+    }
+    frontier = nextFrontier;
+  }
+  return null;
+}
+
+/**
+ * Parses `.nuxt/components.d.ts` into a map of component name -> normalized absolute file path.
+ */
+export function parseNuxtComponentsDts(content: string, nuxtDir: string): Map<string, string> {
+  const result = new Map<string, string>();
+  // Matches:
+  //   'StorageForm': typeof import("../app/components/storage/Form.vue")['default']
+  //   StorageForm: typeof import('../components/StorageForm.vue')['default']
+  //   export const StorageForm: typeof import("../components/StorageForm.vue")['default']
+  const pattern =
+    /(?:export\s+const\s+|['"]?)([A-Za-z_$][A-Za-z0-9_$-]*)['"]?\s*:\s*typeof\s+import\(\s*['"]([^'"]+)['"]\s*\)/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(content)) !== null) {
+    const compName = match[1]!;
+    const rawImport = match[2]!;
+    if (!rawImport.startsWith('.')) continue;
+    const absPath = normalizeAbsPath(resolve(nuxtDir, rawImport));
+    result.set(compName, absPath);
+  }
+  return result;
+}
+
+/**
+ * Parses `.nuxt/imports.d.ts` into a map of auto-imported identifier -> target path & export name.
+ */
+export function parseNuxtImportsDts(content: string, nuxtDir: string): Map<string, NuxtAutoImportEntry> {
+  const result = new Map<string, NuxtAutoImportEntry>();
+  // Matches:
+  //   const useAuth: typeof import('../app/composables/useAuth')['useAuth']
+  //   const formatCurrency: typeof import('../app/utils/format')['default']
+  const pattern =
+    /\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*typeof\s+import\(\s*['"]([^'"]+)['"]\s*\)(?:\s*\[\s*['"]([^'"]+)['"]\s*\])?/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(content)) !== null) {
+    const localName = match[1]!;
+    const rawImport = match[2]!;
+    const exportedName = match[3];
+    if (!rawImport.startsWith('.')) continue;
+    const absPath = normalizeAbsPath(resolve(nuxtDir, rawImport));
+    result.set(localName, {
+      absPath,
+      ...(exportedName ? { exportedName } : {}),
+    });
+  }
+  return result;
+}
+
+function loadNuxtAutoImports(db: Database): NuxtAutoImportMaps {
+  const componentsByPkg = new Map<number, Map<string, string>>();
+  const importsByPkg = new Map<number, Map<string, NuxtAutoImportEntry>>();
+
+  const pkgRows = db
+    .query('SELECT id, root_path FROM packages')
+    .all() as Array<{ id: number; root_path: string }>;
+
+  for (const pkg of pkgRows) {
+    const nuxtDir = join(pkg.root_path, '.nuxt');
+    const compDtsPath = join(nuxtDir, 'components.d.ts');
+    if (existsSync(compDtsPath)) {
+      try {
+        const parsed = parseNuxtComponentsDts(readFileSync(compDtsPath, 'utf8'), nuxtDir);
+        if (parsed.size > 0) componentsByPkg.set(pkg.id, parsed);
+      } catch {
+        // Ignore unreadable .nuxt/components.d.ts
+      }
+    }
+
+    const importsDtsPath = join(nuxtDir, 'imports.d.ts');
+    if (existsSync(importsDtsPath)) {
+      try {
+        const parsed = parseNuxtImportsDts(readFileSync(importsDtsPath, 'utf8'), nuxtDir);
+        if (parsed.size > 0) importsByPkg.set(pkg.id, parsed);
+      } catch {
+        // Ignore unreadable .nuxt/imports.d.ts
+      }
+    }
+  }
+
+  return { componentsByPkg, importsByPkg };
+}
 
 interface ComponentSymbolRow {
   symbol_id: number;
@@ -319,7 +509,10 @@ export function linkWorkspaceEdges(
     }
   }
 
-  // Pass 3: Resolve global / auto-imported `renders` and `use*` composable calls (`target_file_id IS NULL`)
+  // Pass 3: Resolve global / auto-imported `renders` and composable/util calls (`target_file_id IS NULL`)
+  const nuxtAutoImports = loadNuxtAutoImports(db);
+  const hasNuxtImports = nuxtAutoImports.importsByPkg.size > 0;
+
   const unlinkedEdges = db
     .query(
       `SELECT e.id, f.package_id AS source_package_id, e.target_name
@@ -338,7 +531,7 @@ export function linkWorkspaceEdges(
        JOIN files f ON f.id = e.source_file_id
        WHERE e.edge_kind IN ('calls', 'reads_state', 'writes_state')
          AND e.target_file_id IS NULL
-         AND e.target_name GLOB 'use[A-Z]*'${scopedSourceClause}`
+         AND ${hasNuxtImports ? 'e.target_name IS NOT NULL' : "e.target_name GLOB 'use[A-Z]*'"}${scopedSourceClause}`
     )
     .all(...scopedSourceParams) as UnlinkedRenderEdgeRow[];
 
@@ -354,14 +547,15 @@ export function linkWorkspaceEdges(
   if (unlinkedEdges.length > 0) {
     const componentRows = db
       .query(
-        `SELECT s.id AS symbol_id, s.name AS symbol_name, f.id AS file_id, f.package_id, f.rel_path
+        `SELECT s.id AS symbol_id, s.name AS symbol_name, f.id AS file_id, f.package_id, f.path, f.rel_path
          FROM symbols s
          JOIN files f ON f.id = s.file_id
          WHERE s.kind = 'component'`
       )
-      .all() as ComponentSymbolRow[];
+      .all() as Array<ComponentSymbolRow & { path: string }>;
 
     if (componentRows.length > 0) {
+      const compByAbsPath = new Map<string, TargetRef>();
       const pkgPrimary = new Map<number, Map<string, TargetRef[]>>();
       const pkgFallback = new Map<number, Map<string, TargetRef[]>>();
       const globalPrimary = new Map<string, TargetRef[]>();
@@ -373,6 +567,15 @@ export function linkWorkspaceEdges(
           symbolId: row.symbol_id,
           relPath: row.rel_path,
         };
+        const normPath = normalizeAbsPath(row.path);
+        if (!compByAbsPath.has(normPath)) {
+          compByAbsPath.set(normPath, ref);
+        }
+        const noExt = stripTsJsExt(normPath);
+        if (!compByAbsPath.has(noExt)) {
+          compByAbsPath.set(noExt, ref);
+        }
+
         const { primary, fallbacks } = deriveComponentNames(row.rel_path, row.symbol_name);
 
         addTargetRef(getPkgMap(pkgPrimary, row.package_id), primary, ref);
@@ -384,8 +587,17 @@ export function linkWorkspaceEdges(
         }
       }
 
+      const resolveFromNuxtComponents = (packageId: number, name: string): TargetRef | null => {
+        const pkgMap = nuxtAutoImports.componentsByPkg.get(packageId);
+        if (!pkgMap) return null;
+        const absTarget = pkgMap.get(name);
+        if (!absTarget) return null;
+        return compByAbsPath.get(absTarget) ?? compByAbsPath.get(stripTsJsExt(absTarget)) ?? null;
+      };
+
       const resolveByName = (packageId: number, name: string): TargetRef | null => {
         return (
+          resolveFromNuxtComponents(packageId, name) ??
           pickUnambiguousTarget(pkgPrimary.get(packageId)?.get(name)) ??
           pickUnambiguousTarget(pkgFallback.get(packageId)?.get(name)) ??
           pickUnambiguousTarget(globalPrimary.get(name)) ??
@@ -409,8 +621,71 @@ export function linkWorkspaceEdges(
     }
   }
 
-  // Also link auto-imported composable calls (`use*`) when target_file_id is NULL
+  // Also link auto-imported composable/util calls when target_file_id is NULL
   if (unlinkedCalls.length > 0) {
+    // Build authoritative file & symbol lookup for `.nuxt/imports.d.ts` if present
+    const fileIdByAbsPath = new Map<string, number>();
+    const exportedSymsByFile = new Map<number, FileSymbolLookupRow[]>();
+    if (hasNuxtImports) {
+      const allFiles = db
+        .query('SELECT id, path FROM files')
+        .all() as Array<{ id: number; path: string }>;
+      for (const f of allFiles) {
+        const norm = normalizeAbsPath(f.path);
+        fileIdByAbsPath.set(norm, f.id);
+        const noExt = stripTsJsExt(norm);
+        if (!fileIdByAbsPath.has(noExt)) fileIdByAbsPath.set(noExt, f.id);
+        if (noExt.endsWith('/index')) {
+          const dirPath = noExt.slice(0, -'/index'.length);
+          if (!fileIdByAbsPath.has(dirPath)) fileIdByAbsPath.set(dirPath, f.id);
+        }
+      }
+
+      const neededFileIds = new Set<number>();
+      for (const pkgMap of nuxtAutoImports.importsByPkg.values()) {
+        for (const entry of pkgMap.values()) {
+          const fid = fileIdByAbsPath.get(entry.absPath) ?? fileIdByAbsPath.get(stripTsJsExt(entry.absPath));
+          if (fid !== undefined) neededFileIds.add(fid);
+        }
+      }
+      const neededList = [...neededFileIds];
+      for (let i = 0; i < neededList.length; i += 500) {
+        const chunk = neededList.slice(i, i + 500);
+        const symRows = db
+          .query(
+            `SELECT id, file_id, name, kind, is_exported, is_default
+             FROM symbols
+             WHERE file_id IN (${chunk.map(() => '?').join(',')})
+               AND kind != 'component'
+             ORDER BY start_offset ASC, id ASC`
+          )
+          .all(...chunk) as FileSymbolLookupRow[];
+        for (const r of symRows) {
+          let list = exportedSymsByFile.get(r.file_id);
+          if (!list) {
+            list = [];
+            exportedSymsByFile.set(r.file_id, list);
+          }
+          list.push(r);
+        }
+      }
+    }
+
+    const resolveFromNuxtImports = (
+      packageId: number,
+      targetName: string
+    ): { fileId: number; symbolId: number | null } | null => {
+      const pkgMap = nuxtAutoImports.importsByPkg.get(packageId);
+      if (!pkgMap) return null;
+      const entry = pkgMap.get(targetName);
+      if (!entry) return null;
+      const fileId = fileIdByAbsPath.get(entry.absPath) ?? fileIdByAbsPath.get(stripTsJsExt(entry.absPath));
+      if (fileId === undefined) return null;
+      const lookupName = entry.exportedName ?? targetName;
+      const sym = pickSymbolInFile(exportedSymsByFile.get(fileId), lookupName, 'calls');
+      return { fileId, symbolId: sym ? sym.id : null };
+    };
+
     const composableRows = db
       .query(
         `SELECT s.id AS symbol_id, s.name AS symbol_name, f.id AS file_id, f.package_id, f.rel_path
@@ -435,6 +710,13 @@ export function linkWorkspaceEdges(
     }
 
     for (const edge of unlinkedCalls) {
+      const nuxtTarget = resolveFromNuxtImports(edge.source_package_id, edge.target_name);
+      if (nuxtTarget) {
+        updateEdgeStmt.run(nuxtTarget.fileId, nuxtTarget.symbolId, edge.id);
+        linkedCalls++;
+        continue;
+      }
+      if (!/^use[A-Z]/.test(edge.target_name)) continue;
       const target =
         pickUnambiguousTarget(pkgComposables.get(edge.source_package_id)?.get(edge.target_name)) ??
         pickUnambiguousTarget(globalComposables.get(edge.target_name));
@@ -473,111 +755,6 @@ export function linkWorkspaceEdges(
     payload_json: string | null;
   }>;
 
-  if (barrelRenderEdges.length > 0) {
-    const reexportRows = db
-      .query(
-        `SELECT source_file_id, target_file_id, payload_json
-         FROM symbol_edges
-         WHERE edge_kind = 'reexports'
-           AND target_file_id IS NOT NULL`
-      )
-      .all() as Array<{
-      source_file_id: number;
-      target_file_id: number;
-      payload_json: string | null;
-    }>;
-
-    // barrelFileId -> Array<{ targetFileId, names, aliases }>
-    const reexportsByFile = new Map<
-      number,
-      Array<{ targetFileId: number; names: string[]; aliases: Record<string, string> }>
-    >();
-    for (const r of reexportRows) {
-      let names: string[] = ['*'];
-      let aliases: Record<string, string> = {};
-      if (r.payload_json) {
-        try {
-          const parsed = JSON.parse(r.payload_json) as {
-            names?: string[];
-            aliases?: Record<string, string>;
-          };
-          if (Array.isArray(parsed.names) && parsed.names.length > 0) {
-            names = parsed.names;
-          }
-          if (parsed.aliases && typeof parsed.aliases === 'object') {
-            aliases = parsed.aliases;
-          }
-        } catch {
-          // fallback to wildcard
-        }
-      }
-      let list = reexportsByFile.get(r.source_file_id);
-      if (!list) {
-        list = [];
-        reexportsByFile.set(r.source_file_id, list);
-      }
-      list.push({ targetFileId: r.target_file_id, names, aliases });
-    }
-
-    const compByFile = new Map<number, Array<{ symbolId: number; name: string; isDefault: boolean }>>();
-    const allCompRows = db
-      .query(`SELECT id AS symbol_id, file_id, name, is_default FROM symbols WHERE kind = 'component'`)
-      .all() as Array<{ symbol_id: number; file_id: number; name: string; is_default: number }>;
-    for (const c of allCompRows) {
-      let list = compByFile.get(c.file_id);
-      if (!list) {
-        list = [];
-        compByFile.set(c.file_id, list);
-      }
-      list.push({ symbolId: c.symbol_id, name: c.name, isDefault: c.is_default === 1 });
-    }
-
-    const resolveBarrelTarget = (
-      startFileId: number,
-      targetName: string,
-      maxHops = 3
-    ): { fileId: number; symbolId: number } | null => {
-      const visited = new Set<number>([startFileId]);
-      let frontier: Array<{ fileId: number; lookupName: string }> = [
-        { fileId: startFileId, lookupName: targetName },
-      ];
-      for (let hop = 0; hop < maxHops && frontier.length > 0; hop++) {
-        const nextFrontier: Array<{ fileId: number; lookupName: string }> = [];
-        for (const item of frontier) {
-          const entries = reexportsByFile.get(item.fileId);
-          if (!entries) continue;
-          const namedMatches = entries.filter((ent) => ent.names.includes(item.lookupName));
-          const wildcardMatches = entries.filter((ent) => ent.names.includes('*'));
-          for (const ent of [...namedMatches, ...wildcardMatches]) {
-            const nextLookup = ent.aliases[item.lookupName] ?? item.lookupName;
-            const comps = compByFile.get(ent.targetFileId);
-            if (comps && comps.length > 0) {
-              const exact =
-                nextLookup === 'default'
-                  ? (comps.find((c) => c.isDefault) ?? comps[0]!)
-                  : (comps.find((c) => c.name === nextLookup) ?? comps[0]!);
-              return { fileId: ent.targetFileId, symbolId: exact.symbolId };
-            }
-            if (!visited.has(ent.targetFileId)) {
-              visited.add(ent.targetFileId);
-              nextFrontier.push({ fileId: ent.targetFileId, lookupName: nextLookup });
-            }
-          }
-        }
-        frontier = nextFrontier;
-      }
-      return null;
-    };
-
-    for (const edge of barrelRenderEdges) {
-      const lookupName = extractPayloadExportedName(edge.payload_json) ?? edge.target_name;
-      const resolved = resolveBarrelTarget(edge.target_file_id, lookupName);
-      if (!resolved) continue;
-      updateEdgeStmt.run(resolved.fileId, resolved.symbolId, edge.id);
-      linkedRenders++;
-    }
-  }
-
   // Pass 4b: Also resolve barrel-reexported store/composable edges (`reads_state`, `writes_state`, `calls`)
   const barrelStateEdges = db
     .query(
@@ -602,46 +779,48 @@ export function linkWorkspaceEdges(
     payload_json: string | null;
   }>;
 
-  if (barrelStateEdges.length > 0) {
-    const reexportRows = db
-      .query(
-        `SELECT source_file_id, target_file_id, payload_json
-         FROM symbol_edges
-         WHERE edge_kind = 'reexports'
-           AND target_file_id IS NOT NULL`
-      )
-      .all() as Array<{
-      source_file_id: number;
-      target_file_id: number;
-      payload_json: string | null;
-    }>;
-    const reexportsByFile = new Map<
-      number,
-      Array<{ targetFileId: number; names: string[]; aliases: Record<string, string> }>
-    >();
-    for (const r of reexportRows) {
-      let names: string[] = ['*'];
-      let aliases: Record<string, string> = {};
-      if (r.payload_json) {
-        try {
-          const parsed = JSON.parse(r.payload_json) as {
-            names?: string[];
-            aliases?: Record<string, string>;
-          };
-          if (Array.isArray(parsed.names) && parsed.names.length > 0) names = parsed.names;
-          if (parsed.aliases && typeof parsed.aliases === 'object') aliases = parsed.aliases;
-        } catch {
-          // fallback
-        }
-      }
-      let list = reexportsByFile.get(r.source_file_id);
+  const reexportsByFile =
+    barrelRenderEdges.length > 0 || barrelStateEdges.length > 0
+      ? loadReexportsByFile(db)
+      : null;
+
+  if (barrelRenderEdges.length > 0 && reexportsByFile) {
+    const compByFile = new Map<number, Array<{ symbolId: number; name: string; isDefault: boolean }>>();
+    const allCompRows = db
+      .query(`SELECT id AS symbol_id, file_id, name, is_default FROM symbols WHERE kind = 'component'`)
+      .all() as Array<{ symbol_id: number; file_id: number; name: string; is_default: number }>;
+    for (const c of allCompRows) {
+      let list = compByFile.get(c.file_id);
       if (!list) {
         list = [];
-        reexportsByFile.set(r.source_file_id, list);
+        compByFile.set(c.file_id, list);
       }
-      list.push({ targetFileId: r.target_file_id, names, aliases });
+      list.push({ symbolId: c.symbol_id, name: c.name, isDefault: c.is_default === 1 });
     }
 
+    for (const edge of barrelRenderEdges) {
+      const lookupName = extractPayloadExportedName(edge.payload_json) ?? edge.target_name;
+      const resolved = resolveBarrelTarget(
+        edge.target_file_id,
+        lookupName,
+        reexportsByFile,
+        (targetFileId, nextLookup) => {
+          const comps = compByFile.get(targetFileId);
+          if (!comps || comps.length === 0) return null;
+          const exact =
+            nextLookup === 'default'
+              ? (comps.find((c) => c.isDefault) ?? comps[0]!)
+              : (comps.find((c) => c.name === nextLookup) ?? comps[0]!);
+          return exact.symbolId;
+        }
+      );
+      if (!resolved) continue;
+      updateEdgeStmt.run(resolved.fileId, resolved.symbolId, edge.id);
+      linkedRenders++;
+    }
+  }
+
+  if (barrelStateEdges.length > 0 && reexportsByFile) {
     const symByFile = new Map<number, FileSymbolLookupRow[]>();
     const allSyms = db
       .query(
@@ -661,31 +840,13 @@ export function linkWorkspaceEdges(
 
     for (const edge of barrelStateEdges) {
       const lookupName = extractPayloadExportedName(edge.payload_json) ?? edge.target_name;
-      const visited = new Set<number>([edge.target_file_id]);
-      let frontier: Array<{ fileId: number; name: string }> = [
-        { fileId: edge.target_file_id, name: lookupName },
-      ];
-      let resolved: { fileId: number; symbolId: number } | null = null;
-      for (let hop = 0; hop < 3 && frontier.length > 0 && !resolved; hop++) {
-        const next: Array<{ fileId: number; name: string }> = [];
-        for (const item of frontier) {
-          for (const ent of reexportsByFile.get(item.fileId) ?? []) {
-            if (!ent.names.includes(item.name) && !ent.names.includes('*')) continue;
-            const nextName = ent.aliases[item.name] ?? item.name;
-            const match = pickSymbolInFile(symByFile.get(ent.targetFileId), nextName, edge.edge_kind);
-            if (match) {
-              resolved = { fileId: ent.targetFileId, symbolId: match.id };
-              break;
-            }
-            if (!visited.has(ent.targetFileId)) {
-              visited.add(ent.targetFileId);
-              next.push({ fileId: ent.targetFileId, name: nextName });
-            }
-          }
-          if (resolved) break;
-        }
-        frontier = next;
-      }
+      const resolved = resolveBarrelTarget(
+        edge.target_file_id,
+        lookupName,
+        reexportsByFile,
+        (targetFileId, nextLookup) =>
+          pickSymbolInFile(symByFile.get(targetFileId), nextLookup, edge.edge_kind)?.id ?? null
+      );
       if (resolved) {
         updateEdgeStmt.run(resolved.fileId, resolved.symbolId, edge.id);
         if (edge.edge_kind === 'calls') linkedCalls++;
