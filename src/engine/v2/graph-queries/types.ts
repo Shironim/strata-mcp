@@ -4,6 +4,7 @@ import type {
   OmissionRecord,
   ServiceRuntimeOptions,
 } from '../contracts';
+import type { DecisionRecord } from '../decisions';
 import type { SemanticProjectPool } from '../semantic';
 
 export type GraphQueryKind =
@@ -102,6 +103,7 @@ export interface GraphQueryData {
   items?: GraphLocationItem[];
   summaryByPackage?: PackageGroupSummary[];
   tree?: ComponentTreeNodeItem;
+  decisions?: DecisionRecord[];
 }
 
 export interface ResolvedTarget {

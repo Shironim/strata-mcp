@@ -4,6 +4,7 @@ import {
   type OmissionRecord,
   type QueryEnvelope,
 } from './contracts';
+import { queryDecisions } from './decisions';
 import { ValidationError } from './errors';
 import { getActiveEngineRuntime } from './runtime-container';
 import { openSyncedWorkspaceDb } from './service-context';
@@ -100,7 +101,23 @@ export async function queryGraph(
       return withSchemaVersion(executeComponentTreeQuery(ctx, resolved));
     case 'callHierarchy':
       return withSchemaVersion(executeCallHierarchyQuery(ctx, resolved));
-    case 'impact':
-      return withSchemaVersion(executeImpactQuery(ctx, resolved));
+    case 'impact': {
+      const impactEnvelope = withSchemaVersion(executeImpactQuery(ctx, resolved));
+      try {
+        const decisionEnv = queryDecisions({
+          workspaceRoot: absRoot,
+          symbolId: resolved.symbolUid,
+          file: resolved.filePath,
+          symbol: resolved.symbolName,
+          limit: 10,
+        });
+        if (decisionEnv.data.decisions.length > 0) {
+          impactEnvelope.data.decisions = decisionEnv.data.decisions;
+        }
+      } catch {
+        // Non-fatal: graph impact must succeed even if decision storage is unavailable.
+      }
+      return impactEnvelope;
+    }
   }
 }

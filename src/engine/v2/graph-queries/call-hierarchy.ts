@@ -1,6 +1,6 @@
 import { paginateItems, type QueryEnvelope } from '../contracts';
 import { ValidationError } from '../errors';
-import { summarizeByPackage } from './shared';
+import { normalizeGraphDirection, summarizeByPackage } from './shared';
 import type {
   GraphGroupBy,
   GraphQueryContext,
@@ -63,7 +63,7 @@ export function executeCallHierarchyQuery(
     );
   }
 
-  const direction = request.direction ?? 'up';
+  const direction = normalizeGraphDirection(request.direction);
   const internalOnly = request.scope?.internalOnly === true;
   const scopePkgs = request.scope?.packages?.length ? new Set(request.scope.packages) : null;
   const rawDescriptors: RawLocationDescriptor[] = [];

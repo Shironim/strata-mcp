@@ -33,6 +33,16 @@ export function isGeneratedFrameworkPath(filePath: string): boolean {
   return GENERATED_FRAMEWORK_PATH_RE.test(filePath);
 }
 
+export function normalizeGraphDirection(raw?: string): 'up' | 'down' | 'both' {
+  const normalized = (raw ?? 'up').toLowerCase();
+  if (normalized === 'up' || normalized === 'incoming' || normalized === 'callers') return 'up';
+  if (normalized === 'down' || normalized === 'outgoing' || normalized === 'callees') return 'down';
+  if (normalized === 'both') return 'both';
+  throw new ValidationError(
+    `Invalid direction "${String(raw)}". Expected one of: up, down, both, incoming, outgoing.`
+  );
+}
+
 export function filterGeneratedDescriptors(
   descriptors: RawLocationDescriptor[],
   excludeGenerated: boolean,

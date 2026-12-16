@@ -182,61 +182,85 @@ export function clearHealthSnapshot(
 
 export function computeHealthDiff(
   baseline: HealthSnapshot,
-  current: HealthSnapshot
+  current: HealthSnapshot,
+  selectedCategories?: ReadonlySet<string> | null
 ): HealthDiffSummary {
+  const wants = (cat: string): boolean => !selectedCategories || selectedCategories.has(cat);
+
   const baseUnused = new Set(baseline.unusedComponentKeys);
-  const curUnused = new Set(current.unusedComponentKeys);
-  const resolvedUnused = [...baseUnused].filter((k) => !curUnused.has(k)).sort();
-  const addedUnused = [...curUnused].filter((k) => !baseUnused.has(k)).sort();
+  const curUnused = wants('unusedComponents') ? new Set(current.unusedComponentKeys) : baseUnused;
+  const resolvedUnused = wants('unusedComponents')
+    ? [...baseUnused].filter((k) => !curUnused.has(k)).sort()
+    : [];
+  const addedUnused = wants('unusedComponents')
+    ? [...curUnused].filter((k) => !baseUnused.has(k)).sort()
+    : [];
 
   const baseExtKeys = Object.keys(baseline.extractionByFile);
-  const curExtKeys = Object.keys(current.extractionByFile);
+  const curExtMap = wants('extractionCandidates')
+    ? current.extractionByFile
+    : baseline.extractionByFile;
+  const curExtKeys = Object.keys(curExtMap);
   const resolvedExt: string[] = [];
   const improvedExt: HealthExtractionImprovement[] = [];
   const addedExt: string[] = [];
 
-  for (const rel of baseExtKeys) {
-    const before = baseline.extractionByFile[rel]!;
-    const after = current.extractionByFile[rel];
-    if (!after) {
-      resolvedExt.push(rel);
-    } else if (after.score < before.score || before.lineCount - after.lineCount >= 50) {
-      improvedExt.push({
-        relPath: rel,
-        beforeLines: before.lineCount,
-        afterLines: after.lineCount,
-        beforeScore: before.score,
-        afterScore: after.score,
-      });
+  if (wants('extractionCandidates')) {
+    for (const rel of baseExtKeys) {
+      const before = baseline.extractionByFile[rel]!;
+      const after = curExtMap[rel];
+      if (!after) {
+        resolvedExt.push(rel);
+      } else if (after.score < before.score || before.lineCount - after.lineCount >= 50) {
+        improvedExt.push({
+          relPath: rel,
+          beforeLines: before.lineCount,
+          afterLines: after.lineCount,
+          beforeScore: before.score,
+          afterScore: after.score,
+        });
+      }
     }
-  }
-  for (const rel of curExtKeys) {
-    if (!baseline.extractionByFile[rel]) {
-      addedExt.push(rel);
+    for (const rel of curExtKeys) {
+      if (!baseline.extractionByFile[rel]) {
+        addedExt.push(rel);
+      }
     }
+    resolvedExt.sort();
+    improvedExt.sort((a, b) => (b.beforeLines - b.afterLines) - (a.beforeLines - a.afterLines));
+    addedExt.sort();
   }
-  resolvedExt.sort();
-  improvedExt.sort((a, b) => (b.beforeLines - b.afterLines) - (a.beforeLines - a.afterLines));
-  addedExt.sort();
 
   const baseDups = new Set(baseline.duplicatePairKeys);
-  const curDups = new Set(current.duplicatePairKeys);
-  const resolvedDups = [...baseDups].filter((k) => !curDups.has(k)).sort();
-  const addedDups = [...curDups].filter((k) => !baseDups.has(k)).sort();
+  const curDups = wants('duplicateCandidates') ? new Set(current.duplicatePairKeys) : baseDups;
+  const resolvedDups = wants('duplicateCandidates')
+    ? [...baseDups].filter((k) => !curDups.has(k)).sort()
+    : [];
+  const addedDups = wants('duplicateCandidates')
+    ? [...curDups].filter((k) => !baseDups.has(k)).sort()
+    : [];
 
   const baseClones = new Set(baseline.templateCloneHashes);
-  const curClones = new Set(current.templateCloneHashes);
-  const resolvedClones = [...baseClones].filter((h) => !curClones.has(h)).length;
-  const addedClones = [...curClones].filter((h) => !baseClones.has(h)).length;
+  const curClones = wants('templateClones') ? new Set(current.templateCloneHashes) : baseClones;
+  const resolvedClones = wants('templateClones')
+    ? [...baseClones].filter((h) => !curClones.has(h)).length
+    : 0;
+  const addedClones = wants('templateClones')
+    ? [...curClones].filter((h) => !baseClones.has(h)).length
+    : 0;
 
-  const diffSet = (baseList: readonly string[] | undefined, curList: readonly string[] | undefined) => {
+  const diffSet = (
+    cat: string,
+    baseList: readonly string[] | undefined,
+    curList: readonly string[] | undefined
+  ) => {
     const baseSet = new Set(baseList ?? []);
-    const curSet = new Set(curList ?? []);
+    const curSet = wants(cat) ? new Set(curList ?? []) : baseSet;
     return {
       before: baseSet.size,
       after: curSet.size,
-      resolved: [...baseSet].filter((k) => !curSet.has(k)).sort(),
-      added: [...curSet].filter((k) => !baseSet.has(k)).sort(),
+      resolved: wants(cat) ? [...baseSet].filter((k) => !curSet.has(k)).sort() : [],
+      added: wants(cat) ? [...curSet].filter((k) => !baseSet.has(k)).sort() : [],
     };
   };
 
@@ -269,16 +293,34 @@ export function computeHealthDiff(
       addedCount: addedClones,
     },
     ...(baseline.orphanFilePaths !== undefined
-      ? { orphanFiles: diffSet(baseline.orphanFilePaths, current.orphanFilePaths) }
+      ? { orphanFiles: diffSet('orphanFiles', baseline.orphanFilePaths, current.orphanFilePaths) }
       : {}),
     ...(baseline.couplingHotspotPaths !== undefined
-      ? { couplingHotspots: diffSet(baseline.couplingHotspotPaths, current.couplingHotspotPaths) }
+      ? {
+          couplingHotspots: diffSet(
+            'couplingHotspots',
+            baseline.couplingHotspotPaths,
+            current.couplingHotspotPaths
+          ),
+        }
       : {}),
     ...(baseline.circularCycleKeys !== undefined
-      ? { circularDependencies: diffSet(baseline.circularCycleKeys, current.circularCycleKeys) }
+      ? {
+          circularDependencies: diffSet(
+            'circularDependencies',
+            baseline.circularCycleKeys,
+            current.circularCycleKeys
+          ),
+        }
       : {}),
     ...(baseline.stateCouplingKeys !== undefined
-      ? { stateCouplingHotspots: diffSet(baseline.stateCouplingKeys, current.stateCouplingKeys) }
+      ? {
+          stateCouplingHotspots: diffSet(
+            'stateCouplingHotspots',
+            baseline.stateCouplingKeys,
+            current.stateCouplingKeys
+          ),
+        }
       : {}),
   };
 }

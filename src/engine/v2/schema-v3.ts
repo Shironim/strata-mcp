@@ -11,6 +11,25 @@ export interface WarmDbOptions {
   dbFilename?: string;
 }
 
+export function ensureDecisionsSchema(db: Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS decisions (
+      id             INTEGER PRIMARY KEY AUTOINCREMENT,
+      workspace_root TEXT NOT NULL,
+      target_key     TEXT NOT NULL,
+      symbol_id      TEXT,
+      file_path      TEXT,
+      decision       TEXT NOT NULL,
+      reason         TEXT NOT NULL,
+      tags_json      TEXT NOT NULL DEFAULT '[]',
+      created_at     TEXT NOT NULL,
+      invalidated_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_decisions_lookup ON decisions(workspace_root, target_key, invalidated_at);
+    CREATE INDEX IF NOT EXISTS idx_decisions_symbol ON decisions(workspace_root, symbol_id);
+  `);
+}
+
 /**
  * Initializes or migrates a SQLite database to Schema v3 (Symbol-First & Package-Partitioned).
  */
@@ -32,6 +51,7 @@ export function initSchemaV3(db: Database): void {
       db.exec('CREATE INDEX IF NOT EXISTS idx_edges_source_symbol ON symbol_edges(source_symbol_id, edge_kind);');
       db.exec('CREATE INDEX IF NOT EXISTS idx_edges_kind ON symbol_edges(edge_kind);');
       db.exec('CREATE INDEX IF NOT EXISTS idx_routes_file ON routes(file_id);');
+      ensureDecisionsSchema(db);
       return;
     }
   }
@@ -183,6 +203,7 @@ export function initSchemaV3(db: Database): void {
 
       PRAGMA user_version = ${SCHEMA_V3_VERSION};
     `);
+    ensureDecisionsSchema(db);
   }).immediate();
 }
 

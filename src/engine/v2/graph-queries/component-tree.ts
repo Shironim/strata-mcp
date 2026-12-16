@@ -1,6 +1,7 @@
 import type { QueryEnvelope } from '../contracts';
 import { NotFoundError } from '../errors';
 import { formatSourceRef, shortHash, shortHashFromFull } from '../source-ref';
+import { normalizeGraphDirection } from './shared';
 import type {
   ComponentTreeEdgeEvidence,
   ComponentTreeNodeItem,
@@ -49,7 +50,7 @@ export function executeComponentTreeQuery(
   const { db, absRoot, request, omissions, diagnostics, workspaceRevision } = ctx;
   const { computeColumn } = ctx.builder;
 
-  const direction = request.direction ?? 'up';
+  const direction = normalizeGraphDirection(request.direction);
   const maxDepth = Math.max(1, Math.min(8, Math.trunc(request.scope?.maxDepth ?? 4)));
   const scopePkgs = request.scope?.packages ? new Set(request.scope.packages) : null;
   const excludePathFragments = (request.scope?.excludePaths ?? [])

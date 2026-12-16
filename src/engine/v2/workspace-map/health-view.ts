@@ -315,7 +315,7 @@ export function buildHealthView(ctx: BasicViewContext): QueryEnvelope<WorkspaceM
         circularDependencies,
         stateCouplingHotspots,
       });
-      diff = computeHealthDiff(baseline, currentSnap);
+      diff = computeHealthDiff(baseline, currentSnap, selectedCats);
     }
   } else if (request.snapshot === 'clear') {
     const existed = clearHealthSnapshot(db, effectivePackageKey, snapshotLabel);

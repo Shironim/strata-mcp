@@ -38,6 +38,7 @@ export interface ReadSliceRequest extends ServiceRuntimeOptions {
 
 export interface SourceSliceData {
   filePath: string;
+  sourceBytes?: number;
   startLine: number;
   endLine: number;
   totalLines: number;
@@ -286,6 +287,7 @@ export async function readSlice(
     ...(workspaceRevision ? { workspaceRevision } : {}),
     data: {
       filePath: targetFile,
+      sourceBytes: Buffer.byteLength(rawContent, 'utf8'),
       startLine: sliceStartLine,
       endLine: sliceEndLine,
       totalLines,

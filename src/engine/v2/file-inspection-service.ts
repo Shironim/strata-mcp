@@ -11,6 +11,7 @@ import {
   type ServiceRuntimeOptions,
   type VerificationTier,
 } from './contracts';
+import { queryDecisions, type DecisionRecord } from './decisions';
 import { NotFoundError, ValidationError } from './errors';
 import {
   createApiRouteMatcher,
@@ -99,6 +100,7 @@ export interface RenderedEdgeContractItem {
 
 export interface FileInspectionData {
   filePath: string;
+  sourceBytes?: number;
   packageKey: string;
   framework: string;
   renderBoundary: string;
@@ -118,6 +120,7 @@ export interface FileInspectionData {
     outboundHttp: OutboundHttpBoundaryItem[];
   };
   imports?: ImportSummaryItem[];
+  decisions?: DecisionRecord[];
 }
 
 const VALID_SECTIONS = new Set<InspectSection>([
@@ -298,6 +301,7 @@ export async function inspectFile(
       : { blockMetrics: parsedContract.blockMetrics, templateOutline: [] };
   const data: FileInspectionData = {
     filePath: targetFile,
+    sourceBytes: Buffer.byteLength(rawContent, 'utf8'),
     packageKey: fileRow.package_key,
     framework: fileRow.framework,
     renderBoundary: fileRow.render_boundary ?? 'universal',
@@ -680,6 +684,19 @@ export async function inspectFile(
         line: r.line_number,
       };
     });
+  }
+
+  try {
+    const decisionEnv = queryDecisions({
+      workspaceRoot: absRoot,
+      file: targetFile,
+      limit: 10,
+    });
+    if (decisionEnv.data.decisions.length > 0) {
+      data.decisions = decisionEnv.data.decisions;
+    }
+  } catch {
+    // Non-fatal: inspection must succeed even if decision storage is unavailable.
   }
 
   return createQueryEnvelope({
