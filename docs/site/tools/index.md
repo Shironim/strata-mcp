@@ -20,13 +20,13 @@ Strata exposes **12 MCP tools** (5 core cognitive primitives + 7 agent-first pla
 | [`query_graph`](/docs/tools/query-graph) | Definitions, references, call hierarchy, component tree, state flow, impact | SQLite index + TypeScript Language Service |
 | [`read_slice`](/docs/tools/read-slice) | Bounded, hash-verified source slices | Direct disk read + SHA-256 check |
 | [`search_code`](/docs/tools/search-code) | Symbol search (FTS5), component usage, prop usage, literal/regex text | SQLite FTS5 + in-process scanner |
-| `get_wake_up` | Compact (~300 token) session briefing (frameworks, routes, decisions, warnings) | SQLite index + decisions |
-| `plan_task` | Dynamic intent router returning ordered tool steps and token budget estimates | Tool planner |
-| `explain_component` | Composite contract, usage, routes, state, tests, decisions, and risk in one call | SQLite index + TypeScript LS + test mapper |
-| `get_change_impact` | Decision-ready risk level, affected components/routes/state/tests, and decisions | SQLite index + TypeScript LS + test mapper |
-| `get_untested_components` | Component-to-test coverage mapping (`covered`, `rendered_no_assertion`, `imported_not_rendered`, `untested`) | SQLite index + workspace test scanner |
-| `remember_decision` | Persist workspace-scoped architectural decisions across resyncs | SQLite (`decisions` table) |
-| `query_decisions` | Recall recorded decisions with `as_of`, `tag`, and invalidation filters | SQLite (`decisions` table) |
+| [`get_wake_up`](/docs/tools/get-wake-up) | Compact (~300 token) session briefing (frameworks, routes, decisions, warnings) | SQLite index + decisions |
+| [`plan_task`](/docs/tools/plan-task) | Dynamic intent router returning ordered tool steps and token budget estimates | Tool planner |
+| [`explain_component`](/docs/tools/explain-component) | Composite contract, usage, routes, state, tests, decisions, and risk in one call | SQLite index + TypeScript LS + test mapper |
+| [`get_change_impact`](/docs/tools/get-change-impact) | Decision-ready risk level, affected components/routes/state/tests, and decisions | SQLite index + TypeScript LS + test mapper |
+| [`get_untested_components`](/docs/tools/get-untested-components) | Component-to-test coverage mapping (`covered`, `rendered_no_assertion`, `imported_not_rendered`, `untested`) | SQLite index + workspace test scanner |
+| [`remember_decision`](/docs/tools/remember-decision) | Persist workspace-scoped architectural decisions across resyncs | SQLite (`decisions` table) |
+| [`query_decisions`](/docs/tools/query-decisions) | Recall recorded decisions with `as_of`, `tag`, and invalidation filters | SQLite (`decisions` table) |
 
 ## Common Response Options & Budgets
 
