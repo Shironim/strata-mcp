@@ -201,6 +201,8 @@ export function fitEnvelopeResponseToBudget<T>(
         extractionCandidates?: unknown[];
         duplicateCandidates?: unknown[];
         templateClones?: unknown[];
+        untypedVueScripts?: unknown[];
+        directStorageAccess?: unknown[];
       }
     | undefined;
   if (
@@ -211,7 +213,9 @@ export function fitEnvelopeResponseToBudget<T>(
       (Array.isArray(rawHealth.stateCouplingHotspots) && rawHealth.stateCouplingHotspots.length > 0) ||
       (Array.isArray(rawHealth.extractionCandidates) && rawHealth.extractionCandidates.length > 0) ||
       (Array.isArray(rawHealth.duplicateCandidates) && rawHealth.duplicateCandidates.length > 0) ||
-      (Array.isArray(rawHealth.templateClones) && rawHealth.templateClones.length > 0))
+      (Array.isArray(rawHealth.templateClones) && rawHealth.templateClones.length > 0) ||
+      (Array.isArray(rawHealth.untypedVueScripts) && rawHealth.untypedVueScripts.length > 0) ||
+      (Array.isArray(rawHealth.directStorageAccess) && rawHealth.directStorageAccess.length > 0))
   ) {
     const extList = rawHealth.extractionCandidates ?? [];
     const dupList = rawHealth.duplicateCandidates ?? [];
@@ -221,6 +225,8 @@ export function fitEnvelopeResponseToBudget<T>(
     const hotspotList = rawHealth.couplingHotspots ?? [];
     const cycleList = rawHealth.circularDependencies ?? [];
     const stateCouplingList = rawHealth.stateCouplingHotspots ?? [];
+    const untypedVueList = rawHealth.untypedVueScripts ?? [];
+    const directStorageList = rawHealth.directStorageAccess ?? [];
     const healthCaps: Array<[number, number, number, number, number]> = [
       [unusedList.length, 20, 15, 10, 15],
       [unusedList.length, 15, 10, 8, 10],
@@ -246,6 +252,8 @@ export function fitEnvelopeResponseToBudget<T>(
       const slicedHotspots = hotspotList.slice(0, archCap);
       const slicedCycles = cycleList.slice(0, archCap);
       const slicedStateCoupling = stateCouplingList.slice(0, archCap);
+      const slicedUntypedVue = untypedVueList.slice(0, archCap);
+      const slicedDirectStorage = directStorageList.slice(0, archCap);
       const nextOffset = baseOffset + slicedUnused.length;
       const hasMoreUnused = nextOffset < totalUnused;
       const nextCursor = hasMoreUnused ? encodeOffsetCursor(nextOffset, env.workspaceRevision) : null;
@@ -263,6 +271,8 @@ export function fitEnvelopeResponseToBudget<T>(
             extractionCandidates: slicedExt,
             duplicateCandidates: slicedDup,
             ...(Array.isArray(rawHealth.templateClones) ? { templateClones: slicedClones } : {}),
+            ...(Array.isArray(rawHealth.untypedVueScripts) ? { untypedVueScripts: slicedUntypedVue } : {}),
+            ...(Array.isArray(rawHealth.directStorageAccess) ? { directStorageAccess: slicedDirectStorage } : {}),
           },
         } as T,
         ...(env.pagination
@@ -280,7 +290,7 @@ export function fitEnvelopeResponseToBudget<T>(
           ...env.diagnostics,
           {
             code: 'BUDGET_AUTO_PAGINATED',
-            message: `Health view trimmed to fit max_bytes=${budget} (unused=${slicedUnused.length}/${totalUnused}, orphans=${slicedOrphans.length}/${orphanList.length}, hotspots=${slicedHotspots.length}/${hotspotList.length}, cycles=${slicedCycles.length}/${cycleList.length}${stateCouplingList.length > 0 ? `, stateCoupling=${slicedStateCoupling.length}/${stateCouplingList.length}` : ''}, extraction=${slicedExt.length}/${extList.length}, duplicates=${slicedDup.length}/${dupList.length}${cloneList.length > 0 ? `, templateClones=${slicedClones.length}/${cloneList.length}` : ''}). Pass package filter or increase max_bytes for full results.`,
+            message: `Health view trimmed to fit max_bytes=${budget} (unused=${slicedUnused.length}/${totalUnused}, orphans=${slicedOrphans.length}/${orphanList.length}, hotspots=${slicedHotspots.length}/${hotspotList.length}, cycles=${slicedCycles.length}/${cycleList.length}${stateCouplingList.length > 0 ? `, stateCoupling=${slicedStateCoupling.length}/${stateCouplingList.length}` : ''}, extraction=${slicedExt.length}/${extList.length}, duplicates=${slicedDup.length}/${dupList.length}${cloneList.length > 0 ? `, templateClones=${slicedClones.length}/${cloneList.length}` : ''}${untypedVueList.length > 0 ? `, untypedVue=${slicedUntypedVue.length}/${untypedVueList.length}` : ''}${directStorageList.length > 0 ? `, directStorage=${slicedDirectStorage.length}/${directStorageList.length}` : ''}). Pass package filter or increase max_bytes for full results.`,
           },
         ],
       };
@@ -297,14 +307,32 @@ export function fitEnvelopeResponseToBudget<T>(
     const baseOffset = env.pagination?.offset ?? 0;
     const total = env.pagination?.total ?? adapter.items.length;
 
-    const buildTrimmed = (count: number): ToolCallResponse => {
+    const buildTrimmed = (count: number, omissionCap?: number): ToolCallResponse => {
       const sliced = adapter.items.slice(0, count);
       const nextOffset = baseOffset + count;
       const hasMore = nextOffset < total;
       const nextCursor = hasMore ? encodeOffsetCursor(nextOffset, env.workspaceRevision) : null;
+      const cappedOmissions =
+        typeof omissionCap === 'number' && omissionCap < env.omissions.length
+          ? env.omissions.slice(0, omissionCap)
+          : env.omissions;
+      const diagnostics = [...env.diagnostics];
+      if (hasMore) {
+        diagnostics.push({
+          code: 'BUDGET_AUTO_PAGINATED',
+          message: `Auto-paginated to ${count} of ${total} item(s) to fit max_bytes=${budget}. Pass cursor="${nextCursor}" for the next page or increase max_bytes.`,
+        });
+      }
+      if (cappedOmissions.length < env.omissions.length) {
+        diagnostics.push({
+          code: 'BUDGET_OMISSIONS_TRIMMED',
+          message: `Omissions trimmed to ${cappedOmissions.length} of ${env.omissions.length} to fit max_bytes=${budget}. Increase max_bytes for full omissions.`,
+        });
+      }
       const trimmedEnv: QueryEnvelope<T> = {
         ...env,
         data: adapter.applySlice(env.data as Record<string, unknown>, sliced) as T,
+        omissions: cappedOmissions,
         pagination: {
           total,
           limit: count,
@@ -312,38 +340,38 @@ export function fitEnvelopeResponseToBudget<T>(
           hasMore,
           nextCursor,
         },
-        diagnostics: hasMore
-          ? [
-              ...env.diagnostics,
-              {
-                code: 'BUDGET_AUTO_PAGINATED',
-                message: `Auto-paginated to ${count} of ${total} item(s) to fit max_bytes=${budget}. Pass cursor="${nextCursor}" for the next page or increase max_bytes.`,
-              },
-            ]
-          : env.diagnostics,
+        diagnostics,
       };
       return buildEnvelopeResponse(trimmedEnv, format, renderText);
     };
 
-    const one = buildTrimmed(1);
-    if (measureTransport(one) > budget) {
-      return full;
+    const omissionCapsToTry: Array<number | undefined> = [undefined];
+    if (env.omissions.length > 5) omissionCapsToTry.push(5);
+    if (env.omissions.length > 0) omissionCapsToTry.push(0);
+
+    for (const omissionCap of omissionCapsToTry) {
+      const one = buildTrimmed(1, omissionCap);
+      if (measureTransport(one) > budget) {
+        continue;
+      }
+
+      let low = 1;
+      let high = adapter.items.length - 1;
+      let best = one;
+      while (low <= high) {
+        const mid = Math.floor((low + high) / 2);
+        const candidate = buildTrimmed(mid, omissionCap);
+        if (measureTransport(candidate) <= budget) {
+          best = candidate;
+          low = mid + 1;
+        } else {
+          high = mid - 1;
+        }
+      }
+      return best;
     }
 
-    let low = 1;
-    let high = adapter.items.length - 1;
-    let best = one;
-    while (low <= high) {
-      const mid = Math.floor((low + high) / 2);
-      const candidate = buildTrimmed(mid);
-      if (measureTransport(candidate) <= budget) {
-        best = candidate;
-        low = mid + 1;
-      } else {
-        high = mid - 1;
-      }
-    }
-    return best;
+    return full;
   }
 
   // 2. Gracefully prune componentTree responses instead of hard-failing with empty payload
@@ -375,6 +403,143 @@ export function fitEnvelopeResponseToBudget<T>(
           {
             code: 'COMPONENT_TREE_TRUNCATED',
             message: `Component tree auto-pruned (${omitted} node(s) omitted; maxDepth=${maxDepth}, maxChildren=${maxChildren}) to fit max_bytes=${budget}. Increase max_bytes or narrow scope.max_depth.`,
+          },
+        ],
+      };
+      const candidate = buildEnvelopeResponse(trimmedEnv, format, renderText);
+      if (measureTransport(candidate) <= budget) {
+        return candidate;
+      }
+    }
+  }
+
+  // 3. Gracefully trim get_change_impact affected lists and/or large omissions arrays
+  const rawAffected = rec?.affected as
+    | {
+        totalSites?: number;
+        components?: unknown[];
+        routes?: unknown[];
+        stateConsumers?: unknown[];
+        tests?: unknown[];
+      }
+    | undefined;
+  if (rawAffected && Array.isArray(rawAffected.components)) {
+    const compLen = rawAffected.components.length;
+    const routeLen = Array.isArray(rawAffected.routes) ? rawAffected.routes.length : 0;
+    const impactCaps: Array<[number, number, number]> = [
+      [Math.min(compLen, 30), Math.min(routeLen, 15), Math.min(env.omissions.length, 10)],
+      [Math.min(compLen, 15), Math.min(routeLen, 10), Math.min(env.omissions.length, 5)],
+      [Math.min(compLen, 5), Math.min(routeLen, 5), 0],
+      [0, 0, 0],
+    ];
+    for (const [compCap, routeCap, omCap] of impactCaps) {
+      const slicedComps = rawAffected.components.slice(0, compCap);
+      const slicedRoutes = Array.isArray(rawAffected.routes)
+        ? rawAffected.routes.slice(0, routeCap)
+        : undefined;
+      const slicedOmissions = env.omissions.slice(0, omCap);
+      const trimmedEnv: QueryEnvelope<T> = {
+        ...env,
+        data: {
+          ...(rec as Record<string, unknown>),
+          affected: {
+            ...rawAffected,
+            components: slicedComps,
+            ...(slicedRoutes ? { routes: slicedRoutes } : {}),
+          },
+        } as T,
+        omissions: slicedOmissions,
+        diagnostics: [
+          ...(env.diagnostics ?? []),
+          {
+            code: 'BUDGET_AUTO_PAGINATED',
+            message: `Change impact trimmed to fit max_bytes=${budget} (components=${slicedComps.length}/${compLen}, omissions=${slicedOmissions.length}/${env.omissions.length}). Increase max_bytes for full details.`,
+          },
+        ],
+      };
+      const candidate = buildEnvelopeResponse(trimmedEnv, format, renderText);
+      if (measureTransport(candidate) <= budget) {
+        return candidate;
+      }
+    }
+  }
+
+  // 4. Gracefully trim explain_component usage lists (ancestors, routes, children, stateDependencies) and tests
+  const rawUsage = rec?.usage as
+    | {
+        directDependents?: number;
+        ancestors?: unknown[];
+        children?: unknown[];
+        routes?: unknown[];
+        stateDependencies?: unknown[];
+      }
+    | undefined;
+  if (
+    rawUsage &&
+    typeof rawUsage.directDependents === 'number' &&
+    Array.isArray(rawUsage.ancestors) &&
+    Array.isArray(rawUsage.routes)
+  ) {
+    const ancLen = rawUsage.ancestors.length;
+    const routeLen = rawUsage.routes.length;
+    const childLen = Array.isArray(rawUsage.children) ? rawUsage.children.length : 0;
+    const stateLen = Array.isArray(rawUsage.stateDependencies) ? rawUsage.stateDependencies.length : 0;
+    const testsArr = Array.isArray(rec?.tests) ? (rec.tests as unknown[]) : [];
+    const explainCaps: Array<[number, number, number, number, number]> = [
+      [Math.min(ancLen, 15), Math.min(routeLen, 15), Math.min(childLen, 15), Math.min(stateLen, 15), Math.min(testsArr.length, 10)],
+      [Math.min(ancLen, 8), Math.min(routeLen, 8), Math.min(childLen, 8), Math.min(stateLen, 8), Math.min(testsArr.length, 5)],
+      [Math.min(ancLen, 3), Math.min(routeLen, 5), Math.min(childLen, 5), Math.min(stateLen, 5), Math.min(testsArr.length, 3)],
+      [0, 0, 0, 0, 0],
+    ];
+    for (const [ancCap, routeCap, childCap, stateCap, testCap] of explainCaps) {
+      const slicedAncestors = rawUsage.ancestors.slice(0, ancCap);
+      const slicedRoutes = rawUsage.routes.slice(0, routeCap);
+      const slicedChildren = Array.isArray(rawUsage.children)
+        ? rawUsage.children.slice(0, childCap)
+        : undefined;
+      const slicedState = Array.isArray(rawUsage.stateDependencies)
+        ? rawUsage.stateDependencies.slice(0, stateCap)
+        : undefined;
+      const slicedTests = Array.isArray(rec?.tests) ? testsArr.slice(0, testCap) : undefined;
+      const trimmedEnv: QueryEnvelope<T> = {
+        ...env,
+        data: {
+          ...(rec as Record<string, unknown>),
+          usage: {
+            ...rawUsage,
+            ancestors: slicedAncestors,
+            routes: slicedRoutes,
+            ...(slicedChildren ? { children: slicedChildren } : {}),
+            ...(slicedState ? { stateDependencies: slicedState } : {}),
+          },
+          ...(slicedTests ? { tests: slicedTests } : {}),
+        } as T,
+        diagnostics: [
+          ...(env.diagnostics ?? []),
+          {
+            code: 'BUDGET_AUTO_PAGINATED',
+            message: `Component explanation trimmed to fit max_bytes=${budget} (ancestors=${slicedAncestors.length}/${ancLen}, routes=${slicedRoutes.length}/${routeLen}${testsArr.length > 0 ? `, tests=${(slicedTests ?? []).length}/${testsArr.length}` : ''}). Increase max_bytes for full lists.`,
+          },
+        ],
+      };
+      const candidate = buildEnvelopeResponse(trimmedEnv, format, renderText);
+      if (measureTransport(candidate) <= budget) {
+        return candidate;
+      }
+    }
+  }
+
+  if (env.omissions.length > 0) {
+    for (const omCap of [10, 5, 2, 0]) {
+      if (omCap >= env.omissions.length) continue;
+      const trimmedEnv: QueryEnvelope<T> = {
+        ...env,
+        omissions: env.omissions.slice(0, omCap),
+        diagnostics: [
+          ...(env.diagnostics ?? []),
+          {
+            code: 'BUDGET_OMISSIONS_TRIMMED',
+            message: `Omissions trimmed to ${omCap} of ${env.omissions.length} to fit max_bytes=${budget}. Increase max_bytes for full omissions.`,
           },
         ],
       };

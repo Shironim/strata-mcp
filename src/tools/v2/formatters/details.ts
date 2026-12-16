@@ -96,6 +96,14 @@ export function formatFileInspectionText(env: QueryEnvelope<FileInspectionData>)
     }
   }
 
+  if (data.decisions && data.decisions.length > 0) {
+    lines.push(`DECISIONS (${data.decisions.length}):`);
+    for (const d of data.decisions) {
+      const tags = d.tags.length > 0 ? ` [${d.tags.join(', ')}]` : '';
+      lines.push(`- #${d.id} ${d.decision} — ${d.reason}${tags}`);
+    }
+  }
+
   appendEnvelopeFooter(lines, env);
   return lines.join('\n');
 }
@@ -139,14 +147,30 @@ export function formatGraphQueryText(env: QueryEnvelope<GraphQueryData>): string
       const flags = [item.isDefinition ? 'def' : '', item.isWriteAccess ? 'write' : '']
         .filter(Boolean)
         .join(',');
-      const tag = flags ? `${item.kind},${flags}` : item.kind;
+      const baseKind = item.kind ?? '';
+      const tag = flags ? (baseKind ? `${baseKind},${flags}` : flags) : baseKind;
       const countPart =
         item.callCount && item.callCount > 1
           ? ` (x${item.callCount}${item.lines?.length ? `, lines: ${item.lines.join(',')}` : ''})`
           : '';
-      lines.push(
-        `- [${item.packageKey}] ${item.relPath}:${item.line}:${item.column} [${tag}] ${item.snippet}${countPart} (${item.sourceRef})`
-      );
+      const pkgPart = item.packageKey !== undefined ? `[${item.packageKey}]` : '';
+      const locPart = [item.relPath, item.line, item.column]
+        .filter((v) => v !== undefined)
+        .join(':');
+      const tagPart = tag ? `[${tag}]` : '';
+      const snippetPart =
+        item.snippet !== undefined ? `${item.snippet}${countPart}` : countPart.trim();
+      const refPart = item.sourceRef !== undefined ? `(${item.sourceRef})` : '';
+      const lineParts = [pkgPart, locPart, tagPart, snippetPart, refPart].filter(Boolean);
+      lines.push(`- ${lineParts.join(' ')}`);
+    }
+  }
+
+  if (data.decisions && data.decisions.length > 0) {
+    lines.push(`DECISIONS (${data.decisions.length}):`);
+    for (const d of data.decisions) {
+      const tags = d.tags.length > 0 ? ` [${d.tags.join(', ')}]` : '';
+      lines.push(`- #${d.id} ${d.decision} — ${d.reason}${tags}`);
     }
   }
 

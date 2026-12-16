@@ -20,6 +20,10 @@ export interface WorkflowPlaybook {
   steps: (ctx: WorkflowPlaybookContext) => string[];
 }
 
+function esc(value: string): string {
+  return JSON.stringify(value).slice(1, -1);
+}
+
 export const WORKFLOW_PLAYBOOKS: readonly WorkflowPlaybook[] = [
   {
     name: 'open-apps',
@@ -37,8 +41,8 @@ export const WORKFLOW_PLAYBOOKS: readonly WorkflowPlaybook[] = [
     intro: ({ workspaceRoot }) =>
       `Open the Strata Explorer MCP App for \`${workspaceRoot}\` and summarize the workspace:`,
     steps: ({ workspaceRoot }) => [
-      `1. Call \`map_workspace\` with \`{ root: "${workspaceRoot}", view: "overview" }\` to open **Strata Explorer** (\`ui://strata/explorer.html\`) and load package topology, frameworks, and totals.`,
-      `2. Call \`map_workspace\` with \`{ root: "${workspaceRoot}", view: "health" }\` (optionally narrow with \`categories\` or \`package\`) or read \`strata://apps\` to check the verification tier, health summary, and any diagnostics.`,
+      `1. Call \`map_workspace\` with \`{ root: "${esc(workspaceRoot)}", view: "overview" }\` to open **Strata Explorer** (\`ui://strata/explorer.html\`) and load package topology, frameworks, and totals.`,
+      `2. Call \`map_workspace\` with \`{ root: "${esc(workspaceRoot)}", view: "health" }\` (optionally narrow with \`categories\` or \`package\`) or read \`strata://apps\` to check the verification tier, health summary, and any diagnostics.`,
       '3. Summarize what you found and list next steps you can take inside **Strata Explorer**:',
       '   - **Overview & Health tab**: Review package totals and any unused component candidates; select candidates and click **Ask AI** / **Attach Context** for cleanup triage, or click **Tree** to check consumers.',
       '   - **Routes tab**: Filter page and API routes by URL or file path, select routes for AI analysis, or click **Open** to jump to source.',
@@ -60,8 +64,8 @@ export const WORKFLOW_PLAYBOOKS: readonly WorkflowPlaybook[] = [
     promptDescription: 'Map packages, routes, and key entrypoint contracts without reading full files.',
     intro: ({ target }) => `Map the architecture of ${target ? `package '${target}'` : 'this workspace'}:`,
     steps: ({ target, workspaceRoot }) => [
-      `1. Call \`map_workspace\` with \`{ root: "${workspaceRoot}", view: "overview"${target ? `, package: "${target}"` : ''} }\` to list packages, frameworks, and totals.`,
-      `2. Call \`map_workspace\` with \`{ root: "${workspaceRoot}", view: "routes"${target ? `, package: "${target}"` : ''} }\` and \`view: "flows"\` to locate page/layout/API entrypoints and outbound HTTP or Inertia/Ziggy navigation boundaries.`,
+      `1. Call \`map_workspace\` with \`{ root: "${esc(workspaceRoot)}", view: "overview"${target ? `, package: "${esc(target)}"` : ''} }\` to list packages, frameworks, and totals.`,
+      `2. Call \`map_workspace\` with \`{ root: "${esc(workspaceRoot)}", view: "routes"${target ? `, package: "${esc(target)}"` : ''} }\` and \`view: "flows"\` to locate page/layout/API entrypoints and outbound HTTP or Inertia/Ziggy navigation boundaries.`,
       `3. Call \`inspect_file\` on key entrypoints to review symbol outlines, props/slots contracts, and outbound HTTP boundaries without reading file bodies.`,
     ],
   },
@@ -80,8 +84,8 @@ export const WORKFLOW_PLAYBOOKS: readonly WorkflowPlaybook[] = [
     promptDescription: 'Locate the symbol, map its state flow and callers, then read only the relevant slice.',
     intro: ({ target }) => `Trace the bug involving '${target}' in order:`,
     steps: ({ target, workspaceRoot }) => [
-      `1. Call \`search_code\` with \`{ root: "${workspaceRoot}", query: "${target}", kind: "symbol" }\` to get its \`symbol_id\` and \`source_ref\`.`,
-      `2. Call \`query_graph\` with \`{ root: "${workspaceRoot}", query: "state_flow", target: { symbol: "${target}" } }\` or \`query: "call_hierarchy"\` to map readers, writers, and callers.`,
+      `1. Call \`search_code\` with \`{ root: "${esc(workspaceRoot)}", query: "${esc(target ?? '')}", kind: "symbol" }\` to get its \`symbol_id\` and \`source_ref\`.`,
+      `2. Call \`query_graph\` with \`{ root: "${esc(workspaceRoot)}", query: "state_flow", target: { symbol: "${esc(target ?? '')}" } }\` or \`query: "call_hierarchy"\` to map readers, writers, and callers.`,
       `3. Call \`read_slice\` with the returned \`source_ref\` or \`symbol_id\` to inspect only the relevant implementation lines.`,
     ],
   },
@@ -105,11 +109,11 @@ export const WORKFLOW_PLAYBOOKS: readonly WorkflowPlaybook[] = [
     promptDescription: 'Verify contracts, upward consumers, and impact sites before editing.',
     intro: ({ target }) => `Verify impact before refactoring '${target}':`,
     steps: ({ target, workspaceRoot, refactorType }) => {
-      const memberPart = refactorType?.trim() ? `, member: "${refactorType.trim()}"` : '';
+      const memberPart = refactorType?.trim() ? `, member: "${esc(refactorType.trim())}"` : '';
       return [
-        `1. Call \`inspect_file\` with \`{ root: "${workspaceRoot}", path: "${target}" }\` to check its TypeChecker-resolved contract and outline.`,
-        `2. Call \`query_graph\` with \`{ root: "${workspaceRoot}", query: "component_tree", direction: "up", target: { file: "${target}" } }\` to map upward consumers across packages.`,
-        `3. Call \`query_graph\` with \`{ root: "${workspaceRoot}", query: "impact", target: { file: "${target}"${memberPart} } }\` to list verified edit sites and any dynamic spread omissions.`,
+        `1. Call \`inspect_file\` with \`{ root: "${esc(workspaceRoot)}", path: "${esc(target ?? '')}" }\` to check its TypeChecker-resolved contract and outline.`,
+        `2. Call \`query_graph\` with \`{ root: "${esc(workspaceRoot)}", query: "component_tree", direction: "up", target: { file: "${esc(target ?? '')}" } }\` to map upward consumers across packages.`,
+        `3. Call \`query_graph\` with \`{ root: "${esc(workspaceRoot)}", query: "impact", target: { file: "${esc(target ?? '')}"${memberPart} } }\` to list verified edit sites and any dynamic spread omissions.`,
       ];
     },
   },

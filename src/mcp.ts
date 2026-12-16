@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { randomUUID } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -62,8 +62,6 @@ export {
 } from './engine/path-resolver';
 
 export function extractItemsFound(
-  _toolName: string,
-  _args: Record<string, unknown>,
   response: any,
   telemetryHint?: ToolTelemetryHint
 ): number | undefined {
@@ -72,33 +70,14 @@ export function extractItemsFound(
 }
 
 export function extractSourceBytes(
-  toolName: string,
-  args: Record<string, unknown>,
   response: any,
-  workspaceRoot: string,
   telemetryHint?: ToolTelemetryHint
 ): number | undefined {
   if (response?.isError) return undefined;
   const hint = telemetryHint ?? (response?.telemetry as ToolTelemetryHint | undefined);
-  if (typeof hint?.sourceBytes === 'number') return hint.sourceBytes;
-  if (toolName !== 'read_slice' && toolName !== 'inspect_file') return undefined;
-  try {
-    const candidatePath: unknown =
-      hint?.sourcePath ??
-      args.path ??
-      args.file_path ??
-      (typeof args.source_ref === 'string' && args.source_ref.trim()
-        ? (() => {
-            try { return parseSourceRef(args.source_ref).filePath; } catch { return undefined; }
-          })()
-        : undefined);
-    if (typeof candidatePath !== 'string' || !candidatePath.trim()) return undefined;
-    const absPath = isAbsolute(candidatePath) ? candidatePath : resolve(workspaceRoot, candidatePath);
-    const stat = statSync(absPath);
-    return stat.isFile() && stat.size > 0 ? stat.size : undefined;
-  } catch {
-    return undefined;
-  }
+  return typeof hint?.sourceBytes === 'number' && hint.sourceBytes > 0
+    ? hint.sourceBytes
+    : undefined;
 }
 
 export interface StrataMcpSessionOptions {
@@ -138,6 +117,7 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
 
   let clientRoots: string[] = [];
   let rootsLoadedOnce = false;
+  let rootsRefreshFailed = false;
   let rootsSyncInFlight: Promise<string[]> | undefined;
   let connectionRoot: string | undefined;
 
@@ -199,12 +179,16 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
       .then((res) => {
         clientRoots = parseFileRootUris(res.roots ?? []);
         rootsLoadedOnce = true;
+        rootsRefreshFailed = false;
         if (warmup && clientRoots[0] && !isBroadOrHomeDirectory(clientRoots[0])) {
           syncCoordinator.warmupInBackground(clientRoots[0]);
         }
         return clientRoots;
       })
-      .catch(() => clientRoots)
+      .catch(() => {
+        rootsRefreshFailed = true;
+        return clientRoots;
+      })
       .finally(() => {
         rootsSyncInFlight = undefined;
       });
@@ -215,7 +199,7 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
     if (rootsSyncInFlight) {
       return await rootsSyncInFlight;
     }
-    if (rootsLoadedOnce || !server.getClientCapabilities()?.roots) {
+    if ((rootsLoadedOnce && !rootsRefreshFailed) || !server.getClientCapabilities()?.roots) {
       return clientRoots;
     }
     return await refreshClientRoots(false);
@@ -287,10 +271,11 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
   });
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: TOOLS.map(({ name, description, inputSchema, annotations, _meta }) => ({
+    tools: TOOLS.map(({ name, description, inputSchema, outputSchema, annotations, _meta }) => ({
       name,
       description,
       inputSchema,
+      ...(outputSchema ? { outputSchema } : {}),
       annotations,
       ...(_meta ? { _meta } : {}),
     })),
@@ -405,7 +390,7 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
       const fallbackRoot = explicitRoot ?? requestRootHint ?? sessionClientCwd;
       const publicResponse = enforceResponseLimit(
         { isError: true, content: [{ type: 'text', text: errorMsg }] },
-        args.max_bytes as number | undefined
+        resolveEffectiveToolMaxBytes(name, args)
       );
       StrataTelemetry.recordToolResponse(
         {
@@ -425,7 +410,7 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
     }
 
     const hasUiResource = Boolean((tool._meta?.ui as { resourceUri?: string } | undefined)?.resourceUri);
-    const wantsStructured = Boolean(args.include_structured) || hasUiResource;
+    const wantsStructured = Boolean(args.include_structured) || hasUiResource || Boolean(tool?.outputSchema);
     const progressToken = (request.params as { _meta?: { progressToken?: string | number } } | undefined)
       ?._meta?.progressToken;
     const onProgress =
@@ -479,8 +464,8 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
         const effectiveRoot =
           response?.projectRoot ?? explicitRoot ?? requestRootHint ?? sessionClientCwd;
         const { projectRoot: _workerRoot, telemetry: telemetryHint, ...cleanResponse } = response;
-        const itemsFound = extractItemsFound(name, args, cleanResponse, telemetryHint);
-        const sourceBytes = extractSourceBytes(name, args, cleanResponse, effectiveRoot, telemetryHint);
+        const itemsFound = extractItemsFound(cleanResponse, telemetryHint);
+        const sourceBytes = extractSourceBytes(cleanResponse, telemetryHint);
         const isHandlerError = Boolean(cleanResponse?.isError);
 
         const transportResponse = (() => {
@@ -545,7 +530,7 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
         const fallbackRoot = explicitRoot ?? requestRootHint ?? sessionClientCwd;
         const errorResponse = enforceResponseLimit(
           { isError: true, content: [{ type: 'text', text: `[INTERNAL_ERROR] ${errorMsg}` }] },
-          args.max_bytes as number | undefined
+          resolveEffectiveToolMaxBytes(name, args)
         );
         StrataTelemetry.recordToolResponse(
           {

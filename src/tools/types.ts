@@ -18,6 +18,7 @@ export interface McpToolDefinition {
   name: string;
   description: string;
   inputSchema: Tool['inputSchema'];
+  outputSchema?: Tool['outputSchema'];
   annotations?: Tool['annotations'];
   _meta?: Record<string, unknown>;
   handler: (args: Record<string, any>) => Promise<ToolCallResponse>;

@@ -13,34 +13,30 @@ describe('Phase 4: Typed Telemetry & MCP Transport Boundary', () => {
         data: { items: [{ a: 1 }, { a: 2 }, { a: 3 }] },
       },
     };
-    expect(extractItemsFound('query_graph', {}, response, { itemsFound: 7 })).toBe(7);
-    expect(extractItemsFound('query_graph', {}, response)).toBeUndefined();
-    expect(extractItemsFound('query_graph', {}, { isError: true }, { itemsFound: 7 })).toBe(0);
+    expect(extractItemsFound(response, { itemsFound: 7 })).toBe(7);
+    expect(extractItemsFound(response)).toBeUndefined();
+    expect(extractItemsFound({ isError: true }, { itemsFound: 7 })).toBe(0);
   });
 
-  test('extractSourceBytes uses telemetryHint.sourcePath and never touches structuredContent.data', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'strata-phase4-tele-'));
-    try {
-      const filePath = join(dir, 'sample.ts');
-      writeFileSync(filePath, 'export const x = 42;\n', 'utf8');
-      const bytes = extractSourceBytes(
-        'inspect_file',
-        {},
-        { content: [{ type: 'text', text: 'ok' }] },
-        dir,
-        { itemsFound: 1, sourcePath: filePath }
-      );
-      expect(bytes).toBe(Buffer.byteLength('export const x = 42;\n'));
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+  test('extractSourceBytes uses telemetryHint.sourceBytes without filesystem statSync', () => {
+    const response = { content: [{ type: 'text', text: 'ok' }] };
+    expect(
+      extractSourceBytes(response, { itemsFound: 1, sourceBytes: 256, sourcePath: '/nonexistent/sample.ts' })
+    ).toBe(256);
+    expect(
+      extractSourceBytes(response, { itemsFound: 1, sourcePath: '/nonexistent/sample.ts' })
+    ).toBeUndefined();
+    expect(
+      extractSourceBytes({ isError: true }, { itemsFound: 1, sourceBytes: 256 })
+    ).toBeUndefined();
   });
 
   test('V2 tool handlers populate telemetry hint on ToolCallResponse', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'strata-phase4-handler-'));
     try {
+      const content = 'export const hello = "world";\n';
       writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'p4-test' }), 'utf8');
-      writeFileSync(join(dir, 'index.ts'), 'export const hello = "world";\n', 'utf8');
+      writeFileSync(join(dir, 'index.ts'), content, 'utf8');
 
       const readSliceTool = V2_TOOLS.find((t) => t.name === 'read_slice')!;
       const res = await readSliceTool.handler({ root: dir, path: 'index.ts', lines: [1, 1] });
@@ -48,9 +44,19 @@ describe('Phase 4: Typed Telemetry & MCP Transport Boundary', () => {
       expect(res.telemetry).toEqual({
         itemsFound: 1,
         sourcePath: join(dir, 'index.ts'),
+        sourceBytes: Buffer.byteLength(content, 'utf8'),
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test('isFastReadOnlyJob normalizes camelCase and snake_case query_graph names', async () => {
+    const { isFastReadOnlyJob } = await import('../../src/analysis-supervisor');
+    expect(isFastReadOnlyJob('query_graph', { query: 'component_tree' })).toBe(true);
+    expect(isFastReadOnlyJob('query_graph', { query: 'componentTree' })).toBe(true);
+    expect(isFastReadOnlyJob('query_graph', { query: 'callHierarchy' })).toBe(true);
+    expect(isFastReadOnlyJob('query_graph', { query: 'stateFlow' })).toBe(true);
+    expect(isFastReadOnlyJob('query_graph', { query: 'impact' })).toBe(false);
   });
 });

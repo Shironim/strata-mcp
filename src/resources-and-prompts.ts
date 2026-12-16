@@ -134,9 +134,22 @@ function parseResourceUri(uri: string): { baseUri: string; workspaceParam?: stri
   return { baseUri, workspaceParam: ws || undefined };
 }
 
+const OVERVIEW_CACHE_TTL_MS = 8_000;
+const overviewCache = new Map<string, { data: Awaited<ReturnType<typeof mapWorkspace>>; at: number }>();
+
+async function getOverviewCached(workspaceRoot: string): Promise<Awaited<ReturnType<typeof mapWorkspace>>> {
+  const entry = overviewCache.get(workspaceRoot);
+  if (entry && Date.now() - entry.at < OVERVIEW_CACHE_TTL_MS) {
+    return entry.data;
+  }
+  const data = await mapWorkspace({ workspaceRoot, view: 'overview' });
+  overviewCache.set(workspaceRoot, { data, at: Date.now() });
+  return data;
+}
+
 async function buildAppsGuide(workspaceRoot: string) {
   const [overview, health] = await Promise.all([
-    mapWorkspace({ workspaceRoot, view: 'overview' }),
+    getOverviewCached(workspaceRoot),
     mapWorkspace({ workspaceRoot, view: 'health', limit: 50 }),
   ]);
 
@@ -266,7 +279,7 @@ export async function readStrataResource(
   }
 
   if (baseUri === 'strata://project/overview') {
-    const overview = await mapWorkspace({ workspaceRoot, view: 'overview' });
+    const overview = await getOverviewCached(workspaceRoot);
     return {
       contents: [
         {
@@ -300,17 +313,16 @@ export async function readStrataResource(
       kind: 'symbol',
       symbolKinds: ['component'],
       limit: 5,
+      skipSync: true,
     });
-    const inspections = [];
-    for (const hit of hits.data.matches) {
-      try {
-        inspections.push(
-          await inspectFile({ workspaceRoot, path: hit.filePath, skipSync: true })
-        );
-      } catch {
-        // skip unreadable candidate
-      }
-    }
+    const settled = await Promise.allSettled(
+      hits.data.matches.map((hit) =>
+        inspectFile({ workspaceRoot, path: hit.filePath, skipSync: true })
+      )
+    );
+    const inspections = settled
+      .filter((res): res is PromiseFulfilledResult<Awaited<ReturnType<typeof inspectFile>>> => res.status === 'fulfilled')
+      .map((res) => res.value);
     return {
       contents: [
         {

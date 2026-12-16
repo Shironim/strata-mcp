@@ -1,11 +1,19 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import { STRATIFIED_OUTPUT_SCHEMA } from './output-contract';
 
 export type StrataToolName =
   | 'map_workspace'
   | 'inspect_file'
   | 'query_graph'
   | 'read_slice'
-  | 'search_code';
+  | 'search_code'
+  | 'plan_task'
+  | 'get_change_impact'
+  | 'remember_decision'
+  | 'query_decisions'
+  | 'explain_component'
+  | 'get_wake_up'
+  | 'get_untested_components';
 
 export type StrataToolSpec = Tool & {
   name: StrataToolName;
@@ -50,7 +58,18 @@ const SHARED_RUNTIME_PROPERTIES = {
   },
 } as const;
 
-export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
+const ALWAYS_STRUCTURED_TOOLS = new Set<StrataToolName>([
+  'map_workspace',
+  'plan_task',
+  'get_change_impact',
+  'remember_decision',
+  'query_decisions',
+  'explain_component',
+  'get_wake_up',
+  'get_untested_components',
+]);
+
+const RAW_V2_TOOL_CATALOG: StrataToolSpec[] = [
   {
     name: 'map_workspace',
     description:
@@ -306,6 +325,24 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
           default: 30,
           description: 'Maximum items returned per page.',
         },
+        summary_only: {
+          type: 'boolean',
+          default: false,
+          description:
+            'When true, returns only verdict, counts, omissions/diagnostics summary, and nextSteps without the full items list.',
+        },
+        include_fields: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Optional allowlist of item fields to keep (e.g. ["filePath", "line", "symbolName"]).',
+        },
+        exclude_fields: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Optional denylist of item fields to omit from each returned item.',
+        },
         cursor: {
           type: 'string',
           description: 'Pagination cursor returned by a previous call.',
@@ -477,4 +514,177 @@ export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = [
       },
     },
   },
+  {
+    name: 'plan_task',
+    description:
+      'Dynamic task router: given a free-form intent and optional target, recommends the optimal ordered tool calls and token budget without trial-and-error.',
+    annotations: READ_ONLY_ANNOTATIONS,
+    inputSchema: {
+      type: 'object',
+      required: ['intent'],
+      properties: {
+        intent: {
+          type: 'string',
+          description: 'Task or question description (e.g. "audit unused props in CheckoutForm.vue").',
+        },
+        target: {
+          type: 'object',
+          properties: {
+            file: { type: 'string' },
+            symbol: { type: 'string' },
+            symbol_id: { type: 'string' },
+            member: { type: 'string' },
+          },
+        },
+        root: { type: 'string', description: 'Optional workspace root directory.' },
+        format: { type: 'string', enum: ['text', 'json'], default: 'text' },
+        max_bytes: MAX_BYTES_PROPERTY,
+        ...SHARED_RUNTIME_PROPERTIES,
+      },
+    },
+  },
+  {
+    name: 'get_change_impact',
+    description:
+      'Decision-ready frontend change impact analysis: composes impact sites, upward component tree, affected routes, state flow, risk score, omissions, and linked architectural decisions.',
+    annotations: READ_ONLY_ANNOTATIONS,
+    inputSchema: {
+      type: 'object',
+      required: ['target'],
+      properties: {
+        target: {
+          type: 'object',
+          properties: {
+            symbol_id: { type: 'string' },
+            file: { type: 'string' },
+            symbol: { type: 'string' },
+            member: { type: 'string' },
+          },
+        },
+        max_depth: { type: 'integer', minimum: 1, maximum: 12 },
+        root: { type: 'string', description: 'Optional workspace root directory.' },
+        format: { type: 'string', enum: ['text', 'json'], default: 'text' },
+        expected_revision: EXPECTED_REVISION_PROPERTY,
+        max_bytes: MAX_BYTES_PROPERTY,
+        ...SHARED_RUNTIME_PROPERTIES,
+      },
+    },
+  },
+  {
+    name: 'remember_decision',
+    description:
+      'Persist a workspace-scoped architectural decision, rationale, and tags linked to a component/symbol in SQLite for cross-session recall.',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      required: ['decision', 'reason'],
+      properties: {
+        symbol_id: { type: 'string' },
+        file: { type: 'string' },
+        symbol: { type: 'string' },
+        decision: { type: 'string', description: 'Concise architectural decision statement.' },
+        reason: { type: 'string', description: 'Why this decision was made or constraints behind it.' },
+        tags: { type: 'array', items: { type: 'string' } },
+        invalidate_previous: {
+          type: 'boolean',
+          default: false,
+          description: 'When true, marks prior active decisions for the same target as invalidated.',
+        },
+        root: { type: 'string', description: 'Optional workspace root directory.' },
+        format: { type: 'string', enum: ['text', 'json'], default: 'text' },
+        max_bytes: MAX_BYTES_PROPERTY,
+        ...SHARED_RUNTIME_PROPERTIES,
+      },
+    },
+  },
+  {
+    name: 'query_decisions',
+    description:
+      'Query recorded workspace-scoped architectural decisions for a file/symbol or entire workspace, with optional temporal as_of and tag filters.',
+    annotations: READ_ONLY_ANNOTATIONS,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        symbol_id: { type: 'string' },
+        file: { type: 'string' },
+        symbol: { type: 'string' },
+        tag: { type: 'string' },
+        as_of: { type: 'string', description: 'Optional ISO-8601 timestamp for point-in-time recall.' },
+        include_invalidated: { type: 'boolean', default: false },
+        limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 },
+        root: { type: 'string', description: 'Optional workspace root directory.' },
+        format: { type: 'string', enum: ['text', 'json'], default: 'text' },
+        max_bytes: MAX_BYTES_PROPERTY,
+        ...SHARED_RUNTIME_PROPERTIES,
+      },
+    },
+  },
+  {
+    name: 'explain_component',
+    description:
+      'Composite component explainer: returns contract (props/emits/models/slots), usage & affected routes, state dependencies, linked tests, active decisions, and risk level in one call. Auto-trims usage/test lists under tight max_bytes while preserving directDependents and decisions.',
+    annotations: READ_ONLY_ANNOTATIONS,
+    inputSchema: {
+      type: 'object',
+      required: ['path'],
+      properties: {
+        path: { type: 'string', description: 'Component file path relative to workspace root or absolute path.' },
+        resolve_types: { type: 'boolean', default: true },
+        expected_revision: EXPECTED_REVISION_PROPERTY,
+        root: { type: 'string', description: 'Optional workspace root directory.' },
+        format: { type: 'string', enum: ['text', 'json'], default: 'text' },
+        max_bytes: MAX_BYTES_PROPERTY,
+        ...SHARED_RUNTIME_PROPERTIES,
+      },
+    },
+  },
+  {
+    name: 'get_wake_up',
+    description:
+      'Recommended first call in a new session: compact (~300 token) briefing with frameworks, package/file/route totals, active architectural decisions, and workspace warnings.',
+    annotations: READ_ONLY_ANNOTATIONS,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        max_decisions: { type: 'integer', minimum: 1, maximum: 25, default: 8 },
+        max_routes: { type: 'integer', minimum: 1, maximum: 30, default: 10 },
+        root: { type: 'string', description: 'Optional workspace root directory.' },
+        format: { type: 'string', enum: ['text', 'json'], default: 'text' },
+        max_bytes: MAX_BYTES_PROPERTY,
+        ...SHARED_RUNTIME_PROPERTIES,
+      },
+    },
+  },
+  {
+    name: 'get_untested_components',
+    description:
+      'Map UI components against workspace test files across all supported frameworks, classifying coverage as covered, rendered_no_assertion, imported_not_rendered, or untested (supports cursor pagination and auto-pagination).',
+    annotations: READ_ONLY_ANNOTATIONS,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        package: { type: 'string', description: 'Optional package key filter.' },
+        file: { type: 'string', description: 'Optional target component file to inspect tests for.' },
+        include_covered: { type: 'boolean', default: false },
+        limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 },
+        cursor: { type: 'string', description: 'Pagination cursor returned by a previous call.' },
+        expected_revision: EXPECTED_REVISION_PROPERTY,
+        root: { type: 'string', description: 'Optional workspace root directory.' },
+        format: { type: 'string', enum: ['text', 'json'], default: 'text' },
+        max_bytes: MAX_BYTES_PROPERTY,
+        ...SHARED_RUNTIME_PROPERTIES,
+      },
+    },
+  },
 ];
+
+export const V2_TOOL_CATALOG: readonly StrataToolSpec[] = RAW_V2_TOOL_CATALOG.map((spec) =>
+  ALWAYS_STRUCTURED_TOOLS.has(spec.name)
+    ? { ...spec, outputSchema: spec.outputSchema ?? STRATIFIED_OUTPUT_SCHEMA }
+    : spec
+);

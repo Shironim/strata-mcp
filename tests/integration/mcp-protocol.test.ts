@@ -25,7 +25,7 @@ describe('Fase 5: MCP Protocol Integration for 5 Cognitive Tools (0.11.0)', () =
       await server.connect(serverTransport);
       await client.connect(clientTransport);
 
-      // 1. ListTools: exactly 5 cognitive primitives
+      // 1. ListTools: 5 core cognitive primitives + agent-first planning, impact & decision memory tools
       const { tools } = await client.listTools();
       expect(tools.map((t) => t.name)).toEqual([
         'map_workspace',
@@ -33,7 +33,19 @@ describe('Fase 5: MCP Protocol Integration for 5 Cognitive Tools (0.11.0)', () =
         'query_graph',
         'read_slice',
         'search_code',
+        'plan_task',
+        'get_change_impact',
+        'remember_decision',
+        'query_decisions',
+        'explain_component',
+        'get_wake_up',
+        'get_untested_components',
       ]);
+      for (const tool of tools) {
+        if (['map_workspace', 'plan_task', 'get_change_impact', 'remember_decision', 'query_decisions'].includes(tool.name)) {
+          expect(tool.outputSchema).toBeDefined();
+        }
+      }
 
       // 2. map_workspace (Orient)
       const mapRes = await client.callTool({
