@@ -23,8 +23,13 @@ try {
   const transport = new StdioClientTransport({ command, args: [...args, 'serve'], cwd, env });
   await client.connect(transport, { timeout: 10_000 });
   const { tools } = await client.listTools(undefined, { timeout: 10_000 });
-  if (tools.length !== 5 || !tools.some((tool) => tool.name === 'map_workspace')) {
-    throw new Error(`Unexpected MCP tool list: ${tools.map((tool) => tool.name).join(', ')}`);
+  if (
+    tools.length !== 12 ||
+    !tools.some((tool) => tool.name === 'map_workspace') ||
+    !tools.some((tool) => tool.name === 'get_wake_up') ||
+    !tools.some((tool) => tool.name === 'explain_component')
+  ) {
+    throw new Error(`Unexpected MCP tool list (${tools.length}): ${tools.map((tool) => tool.name).join(', ')}`);
   }
 
   const uri = 'ui://strata/explorer.html';
@@ -38,7 +43,7 @@ try {
   )) {
     throw new Error('MCP resource did not return the bundled Strata Explorer HTML');
   }
-  console.log(`Strata ${version}: MCP handshake, five tools, and Explorer resource passed.`);
+  console.log(`Strata ${version}: MCP handshake, 12 tools, and Explorer resource passed.`);
 } finally {
   try {
     await client.close();

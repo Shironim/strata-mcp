@@ -30,7 +30,8 @@ export interface SelfUpdateDeps {
   arch?: string;
   fetchFn?: typeof fetch;
   runCommandFn?: (bin: string, args: string[]) => { status: number; stderr?: string; stdout?: string };
-  fsOps?: Pick<typeof fs, 'writeFileSync' | 'chmodSync' | 'renameSync' | 'unlinkSync' | 'existsSync'>;
+  fsOps?: Pick<typeof fs, 'writeFileSync' | 'chmodSync' | 'renameSync' | 'unlinkSync' | 'existsSync'> &
+    Partial<Pick<typeof fs, 'readdirSync'>>;
   timeoutMs?: number;
 }
 
@@ -241,8 +242,32 @@ export async function handleStrataUpdate(
       if (platform !== 'win32') {
         fsOps.chmodSync(tmpPath, 0o755);
       } else if (fsOps.existsSync(execPath)) {
-        const oldPath = `${execPath}.old`;
-        if (fsOps.existsSync(oldPath)) fsOps.unlinkSync(oldPath);
+        if (typeof fsOps.readdirSync === 'function') {
+          const dir = path.dirname(execPath);
+          const base = path.basename(execPath);
+          try {
+            for (const entry of fsOps.readdirSync(dir)) {
+              const name = typeof entry === 'string' ? entry : String(entry);
+              if (name === `${base}.old` || name.startsWith(`${base}.old-`)) {
+                try {
+                  fsOps.unlinkSync(path.join(dir, name));
+                } catch {
+                  // Ignore still-locked backup from a running process.
+                }
+              }
+            }
+          } catch {
+            // Best-effort cleanup only.
+          }
+        }
+        let oldPath = `${execPath}.old`;
+        if (fsOps.existsSync(oldPath)) {
+          try {
+            fsOps.unlinkSync(oldPath);
+          } catch {
+            oldPath = `${execPath}.old-${process.pid}`;
+          }
+        }
         fsOps.renameSync(execPath, oldPath);
       }
       fsOps.renameSync(tmpPath, execPath);

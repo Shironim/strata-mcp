@@ -82,8 +82,7 @@ export async function main(argv: string[] = process.argv.slice(2)) {
     return;
   }
 
-  try {
-    switch (command) {
+  switch (command) {
       case 'init': {
         const targetDir = parseStringFlag(flags.path ?? flags.p) ?? positional[1] ?? process.cwd();
         await handleStrataInit({
@@ -317,15 +316,16 @@ export async function main(argv: string[] = process.argv.slice(2)) {
         console.error(`Unknown command: "${command}". Run "strata --help" for usage.`);
         process.exit(1);
     }
-  } finally {
-    defaultSemanticPool.disposeAll();
-    defaultWarmDbPool.closeAll();
-  }
 }
 
 if (import.meta.main) {
-  main().catch((err) => {
-    console.error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
-  });
+  main()
+    .catch((err) => {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    })
+    .finally(() => {
+      defaultSemanticPool.disposeAll();
+      defaultWarmDbPool.closeAll();
+    });
 }

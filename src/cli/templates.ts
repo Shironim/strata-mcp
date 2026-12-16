@@ -8,22 +8,24 @@ export const STRATA_FRONTEND_RULE = `<!-- managed-marker: strata-rule-v2 -->
 
 Prefer \`strata-mcp\` tools over raw grep or whole-file reads when analyzing Vue, Nuxt, React, Next.js, Inertia, Svelte, or Astro codebases:
 
-- **Orient first:** \`map_workspace\` for packages, routes, file inventory, HTTP/Inertia flows, or static health.
-- **Inspect contracts over bodies:** \`inspect_file\` for symbol outlines, \`template_outline\`, TypeChecker-resolved props/emits/models/slots, and outbound HTTP boundaries (\`backendTargetHint\`).
-- **Navigate & assess impact:** \`query_graph\` for \`definition\`, \`references\`, \`call_hierarchy\`, \`component_tree\`, \`state_flow\`, and \`impact\` (\`exclude_generated: true\` by default).
-- **Search & slice selectively:** \`search_code\` for FTS5 symbols, \`component_usage\`, \`prop_usage\`, or scoped text; \`read_slice\` to fetch hash-verified code via returned \`source_ref\` or \`symbol_id\`.
+- **Wake up & route:** Start new sessions with \`get_wake_up\` (~300 tokens, loads active \`DECISIONS\`). Use \`plan_task\` when unsure which tools fit a task.
+- **Orient first:** \`map_workspace\` for packages, routes, file inventory (\`sort_by: "template_lines"\` for monoliths), HTTP/Inertia flows, or static health (\`snapshot: "save"|"diff"|"clear"\`).
+- **Explain & inspect contracts over bodies:** \`explain_component\` for a 1-call component briefing (contract, directDependents, routes, tests, decisions, risk); \`inspect_file\` for symbol outlines, \`template_outline\`, TypeChecker-resolved props/emits/models/slots, and outbound HTTP boundaries (\`backendTargetHint\`).
+- **Assess impact & navigate:** \`get_change_impact\` for decision-ready blast radius + risk score; \`query_graph\` for \`definition\`, \`references\`, \`call_hierarchy\`, \`component_tree\`, \`state_flow\`, and paginated \`impact\` (\`exclude_generated: true\` by default).
+- **Audit tests & persist decisions:** \`get_untested_components\` for framework-wide UI test coverage; \`remember_decision\` / \`query_decisions\` to persist cross-session architectural invariants (auto-attached to briefings & impact calls).
+- **Search & slice selectively:** \`search_code\` (use \`aggregate_only: true\` for instant counts) and \`read_slice\` to fetch hash-verified code via returned \`source_ref\` or \`symbol_id\`.
 
 ## Guardrails & Traps
 - **Workspace & freshness:** Pass explicit \`root\` in multi-workspace sessions. Use \`expected_revision\` across multi-step edits to catch \`STALE_REVISION\`, or \`force_sync: true\` after external bulk changes.
 - **Evidence first:** Check \`VERIFICATION\` (\`graph\` | \`semantic\` | \`syntax-fallback\`), \`OMISSIONS\`, and \`DIAGNOSTICS\` before treating empty results as absence. Manually verify every \`DYNAMIC_SPREAD\` omission before changing props/events.
-- **Coordinates & budgets:** Anchor edits to \`source_ref\` / \`symbol_id\` (never invent line numbers). Keep default \`format: "text"\`; narrow filters or raise \`max_bytes\` on \`BUDGET_RESPONSE_TOO_LARGE\`.
+- **Coordinates & budgets:** Anchor edits to \`source_ref\` / \`symbol_id\` (never invent line numbers). Keep default \`format: "text"\` (\`16384\`B default, \`32768\`B for health); narrow filters or raise \`max_bytes\` on \`BUDGET_RESPONSE_TOO_LARGE\`.
 - **Fullstack handoff:** Pass \`backendTargetHint\` from \`inspect_file\` / \`map_workspace\` directly to \`septum_slice\` or \`septum_symbol\` when Septum MCP is available.
 `;
 
 export const USE_STRATA_SKILL_TEMPLATE = `---
 name: use-strata
 description: >-
-  Static and semantic analysis for frontend and fullstack JS/TS codebases via strata-mcp (map_workspace, inspect_file, query_graph, read_slice, search_code). Use when mapping Vue, Nuxt, React, Next.js, Inertia, Svelte, or Astro repos, inspecting component contracts/boundaries, tracing component trees, state flow, or refactor impact, or reading bounded source slices without dumping whole files.
+  Static and semantic analysis for frontend and fullstack JS/TS codebases via strata-mcp (get_wake_up, plan_task, map_workspace, explain_component, inspect_file, get_change_impact, query_graph, get_untested_components, remember_decision, query_decisions, search_code, read_slice). Use when orienting in Vue, Nuxt, React, Next.js, Inertia, Svelte, or Astro repos, explaining components, auditing test coverage, tracing impact/state flow, persisting decisions, or reading bounded source slices.
 ---
 <!-- managed-marker: strata-skill-v2 -->
 
@@ -35,23 +37,28 @@ Strata pairs a local SQLite symbol graph (\`.strata/graph.db\`) with a lazily lo
 
 | Engineering Intent | Tool | Key Focus |
 |---|---|---|
-| Map packages, routes, files, HTTP/Inertia flows, or static health | \`map_workspace\` | Orient without reading bodies; opens Strata Explorer when supported. |
-| Inspect outline, template landmarks, props/emits/models/slots, or HTTP boundaries | \`inspect_file\` | Isolates public contracts and \`backendTargetHint\` without ingesting bodies. |
-| Go to definition, references, callers, component tree, state flow, or refactor impact | \`query_graph\` | Cross-file semantic + graph traversal; \`references\`/\`impact\` omit generated files by default. |
-| Search symbols, \`component_usage\`, \`prop_usage\`, or scoped text | \`search_code\` | Bounded FTS5 + graph discovery returning \`symbol_id\` and \`source_ref\` handles. |
+| Session start briefing or dynamic task routing | \`get_wake_up\`, \`plan_task\` | ~300-token orientation with active decisions; task-to-tool routing. |
+| Map packages, routes, files, HTTP/Inertia flows, or static health | \`map_workspace\` | Orient without reading bodies (\`sort_by: "template_lines"\`, \`snapshot: "save"|"diff"\`). |
+| 1-call component briefing (contract, usage, routes, tests, risk) | \`explain_component\` | Ideal before refactoring any component; auto-trims under tight \`max_bytes\`. |
+| Inspect outline, template landmarks, props/emits/slots, or HTTP boundaries | \`inspect_file\` | Isolates public contracts and \`backendTargetHint\` without ingesting bodies. |
+| Decision-ready blast radius or cross-file graph traversal | \`get_change_impact\`, \`query_graph\` | \`impact\`, \`definition\`, \`references\`, \`call_hierarchy\`, \`component_tree\`, \`state_flow\`. |
+| Audit UI test coverage across frameworks | \`get_untested_components\` | Classifies \`covered\`, \`rendered_no_assertion\`, \`imported_not_rendered\`, \`untested\`. |
+| Persist or recall cross-session architectural decisions | \`remember_decision\`, \`query_decisions\` | Auto-attaches to \`get_wake_up\`, \`inspect_file\`, \`explain_component\`, and \`impact\`. |
+| Search symbols, \`component_usage\`, \`prop_usage\`, or scoped text | \`search_code\` | Bounded FTS5 + graph discovery (\`aggregate_only: true\` for counts). |
 | Read targeted symbol body, SFC block, or line range | \`read_slice\` | Hash-verified slices with \`STALE_SOURCE\` and workspace-boundary guards. |
 
 ## Core Workflows
-- **Onboard (\`onboard-workspace\`):** \`map_workspace\` (overview -> routes/flows) -> \`inspect_file\` on key entrypoints.
+- **Onboard (\`onboard-workspace\`):** \`get_wake_up\` -> \`map_workspace\` (overview -> routes/flows) -> \`explain_component\` / \`inspect_file\` on key entrypoints.
 - **Trace bug (\`trace-bug\`):** \`search_code\` -> \`query_graph\` (\`state_flow\` / \`call_hierarchy\`) -> \`read_slice\` on returned \`source_ref\`/\`symbol_id\`.
-- **Safe refactor (\`safe-refactor\`):** \`inspect_file\` -> \`query_graph\` (\`component_tree\` up, then \`impact\`) -> manually inspect every \`DYNAMIC_SPREAD\` omission.
+- **Safe refactor (\`safe-refactor\`):** \`explain_component\` -> \`get_change_impact\` (and \`query_graph\` \`impact\` for full pagination) -> manually inspect every \`DYNAMIC_SPREAD\` omission -> \`remember_decision\`.
+- **Coverage audit:** \`get_untested_components\` (supports \`include_covered\`, \`package\`, \`file\`, \`cursor\`).
 - **Explorer UI (\`open-apps\`):** \`map_workspace\` (overview/health) to launch Strata Explorer (\`ui://strata/explorer.html\`).
 
 ## Non-Obvious Traps & Discipline
 1. **Verification tiers & omissions:** Check \`VERIFICATION: tier=graph|semantic|syntax-fallback\`, \`OMISSIONS\`, and \`DIAGNOSTICS\` before assuming completeness. Dynamic prop spreads (\`{...props}\`, \`v-bind="$attrs"\`) and dynamic tags (\`<component :is>\`) are flagged as \`DYNAMIC_SPREAD\` and require manual verification.
 2. **Workspace scope & freshness:** Pass explicit \`root\` in multi-workspace sessions or when the client does not supply \`roots\`. Pass \`expected_revision\` across multi-step edits to guard against \`STALE_REVISION\`, or \`force_sync: true\` after external bulk changes.
 3. **Coordinate determinism:** Always pass \`source_ref\` or \`symbol_id\` returned by Strata to \`read_slice\`; never invent line numbers.
-4. **Budget & format:** Responses default to \`16384\` UTF-8 bytes (\`32768\` for health) and \`format: "text"\`. Narrow filters/sections or increase \`max_bytes\` on \`BUDGET_RESPONSE_TOO_LARGE\`; use \`format: "json"\` only when structured parsing is required.
+4. **Budget & format:** Responses default to \`16384\` UTF-8 bytes (\`32768\` for health) and \`format: "text"\`. Narrow filters/sections or increase \`max_bytes\` on \`BUDGET_RESPONSE_TOO_LARGE\`; use \`format: "json"\` or \`include_structured: true\` only when structured parsing is required.
 5. **Septum handoff:** When \`inspect_file\` or \`map_workspace\` reports an outbound HTTP API with \`backendTargetHint\`, hand it directly to \`septum_slice\` or \`septum_symbol\` if Septum MCP is available instead of grepping backend code.
 `;
 
@@ -292,18 +299,19 @@ finish_ok
 `;
 
 export const USE_STRATA_CLAUDE_COMMAND = `---
-description: Deep frontend AST component inspection, component trees, reactivity tracking, routes, API contracts, architectural health audits, and impact analysis using strata-mcp.
+description: Deep frontend AST component inspection, component trees, reactivity tracking, routes, API contracts, architectural health audits, test coverage, and impact analysis using strata-mcp.
 ---
 <!-- managed-marker: strata-command-v2 -->
 
 # /use-strata
 
-Use \`strata-mcp\` v2 tools for structural frontend intelligence rather than reading raw source files:
-- **Map & Survey:** Begin with \`map_workspace(view: "overview" | "routes" | "files" | "flows" | "health")\` (narrowing with \`package\`, \`path_prefix\`, \`exclude_glob\`, or \`categories\`).
-- **Component Contracts & Boundaries:** \`inspect_file(path, sections: ["outline", "contract", "boundaries", "imports"])\` extracts TypeChecker-resolved (or runtime JS) props/emits/slots/models, outlines, and outbound HTTP/Inertia calls with \`backendTargetHint\`.
-- **Graph Navigation & Impact:** \`query_graph(query: "definition" | "references" | "call_hierarchy" | "component_tree" | "state_flow" | "impact")\` traces callers, component trees, state flow, and refactor impact (\`exclude_generated: true\` by default).
-- **Structural Code Search:** \`search_code(query: "...", kind: "symbol" | "component_usage" | "prop_usage" | "text")\` returns bounded matches with \`symbol_id\` and \`source_ref\`.
-- **Hash-Verified Slicing:** \`read_slice(source_ref: "..." | symbol_id: "..." | path + symbol/block/lines)\` reads targeted, hash-verified source regions.
+Use \`strata-mcp\` tools for structural frontend intelligence rather than reading raw source files:
+- **Wake Up & Route:** Begin sessions with \`get_wake_up\` (~300 tokens, includes active \`DECISIONS\`), or \`plan_task(intent)\` to route complex tasks.
+- **Map & Survey:** Use \`map_workspace(view: "overview" | "routes" | "files" | "flows" | "health")\` (narrowing with \`package\`, \`path_prefix\`, \`exclude_glob\`, or \`categories\`).
+- **Explain & Inspect:** \`explain_component(path)\` gives a 1-call component briefing (contract, usage, routes, tests, decisions, risk); \`inspect_file(path, sections: ["outline", "contract", "boundaries", "imports"])\` extracts props/emits/slots/models and outbound HTTP calls.
+- **Impact & Graph:** \`get_change_impact(target)\` provides decision-ready blast radius + risk; \`query_graph(query: "definition" | "references" | "call_hierarchy" | "component_tree" | "state_flow" | "impact")\` traces callers, trees, state flow, and paginated impact.
+- **Coverage & Decisions:** \`get_untested_components\` audits UI test coverage; \`remember_decision\` / \`query_decisions\` persist cross-session invariants.
+- **Search & Slice:** \`search_code(query, kind, aggregate_only?)\` for bounded discovery; \`read_slice(source_ref | symbol_id | path + lines)\` for hash-verified source slices.
 `;
 
 export const STRATA_CLAUDE_COMMAND = USE_STRATA_CLAUDE_COMMAND;
@@ -312,19 +320,20 @@ export const STRATA_TS_RULE = `<!-- managed-marker: strata-rule-v2 -->
 # RULE: Strata-MCP TypeScript / JavaScript Structural Intelligence Engine
 
 ## Directive & Tool Routing (Map First, Read Selectively)
-Prioritize \`strata-mcp\` v2 tools over reading whole TypeScript/JavaScript files sequentially:
+Prioritize \`strata-mcp\` tools over reading whole TypeScript/JavaScript files sequentially:
+- **Session Briefing & Routing:** Call \`get_wake_up\` at session start (~300 tokens, loads active \`DECISIONS\`) or \`plan_task\` for intent routing.
 - **Survey Workspace Inventory:** Call \`map_workspace(view: "overview" | "files" | "flows" | "health", path_prefix: "...")\` to map packages, files, outbound HTTP boundaries, or health signals before broad scans.
-- **Structural & Literal Search:** Call \`search_code(query: "...", kind: "symbol" | "text", path_prefix: "...")\` for FTS5 symbol search or bounded literal text search returning \`symbol_id\` and \`source_ref\`.
+- **Structural & Literal Search:** Call \`search_code(query: "...", kind: "symbol" | "text", aggregate_only?: true)\` for FTS5 symbol search or bounded literal text search returning \`symbol_id\` and \`source_ref\`.
 - **Module Outlines & HTTP Boundaries:** Call \`inspect_file(path, sections: ["outline", "boundaries", "imports"])\` to list functions, classes, interfaces, outbound HTTP calls, and imports without bodies.
-- **Graph Navigation:** Call \`query_graph(query: "definition" | "references" | "call_hierarchy", target: { symbol_id | file+symbol })\` to trace cross-file definitions, references, and callers.
-- **Hash-Verified Slicing:** Call \`read_slice(source_ref: "..." | symbol_id: "..." | path + symbol/lines)\` to read targeted, hash-verified source regions.
+- **Graph Navigation & Impact:** Call \`get_change_impact\` or \`query_graph(query: "definition" | "references" | "call_hierarchy", target: { symbol_id | file+symbol })\` to trace cross-file definitions, references, and callers.
+- **Decision Memory & Slicing:** Call \`remember_decision\` / \`query_decisions\` to persist cross-session invariants, and \`read_slice(source_ref | symbol_id | path + symbol/lines)\` for hash-verified slices.
 - **Response & Evidence Discipline:** Pass explicit \`root\` in multi-workspace sessions. Prefer default \`format: "text"\`. Never guess truncated slices or ignore \`VERIFICATION\` tier / \`OMISSIONS\` notes.
 `;
 
 export const USE_STRATA_TS_SKILL_TEMPLATE = `---
 name: use-strata
 description: >-
-  Route TypeScript/JavaScript file inventory, symbol outlines, outbound HTTP boundary tracing, graph navigation, code search, and hash-verified slicing using strata-mcp (map_workspace, inspect_file, query_graph, read_slice, search_code). Use when exploring TS/JS modules without dumping entire files into context.
+  Route TypeScript/JavaScript workspace orientation, symbol outlines, outbound HTTP boundary tracing, graph navigation, impact analysis, decision memory, code search, and hash-verified slicing using strata-mcp. Use when exploring TS/JS modules without dumping entire files into context.
 ---
 <!-- managed-marker: strata-skill-v2 -->
 
@@ -334,32 +343,35 @@ description: >-
 
 | Intent | Tool Call | Canonical Arguments (snake_case) | Output |
 |---|---|---|---|
-| **Map repository files, flows, or health** | \`map_workspace\` | \`view: "files" \\| "flows" \\| "health"\`, \`path_prefix?\`, \`exclude_glob?\`, \`categories?\`, \`snapshot?\`, \`force_sync?\`, \`expected_revision?\`, \`limit?\` | Bounded file inventory, HTTP flows, or health hotspots across workspace packages. |
-| **Search symbols or text** | \`search_code\` | \`query: "..."\`, \`kind: "symbol" \\| "text"\`, \`path_prefix?: "..."\`, \`case_sensitive?\`, \`regex?\`, \`aggregate_only?\` | Exact line/column matches with \`symbol_id\` and \`source_ref\`. |
+| **Session briefing or task routing** | \`get_wake_up\`, \`plan_task\` | \`max_decisions?\`, \`intent\` | ~300-token workspace/decision briefing or ordered tool plan. |
+| **Map repository files, flows, or health** | \`map_workspace\` | \`view: "files" \\| "flows" \\| "health"\`, \`path_prefix?\`, \`exclude_glob?\`, \`categories?\`, \`snapshot?\`, \`limit?\` | Bounded file inventory, HTTP flows, or health hotspots across packages. |
+| **Search symbols or text** | \`search_code\` | \`query: "..."\`, \`kind: "symbol" \\| "text"\`, \`path_prefix?: "..."\`, \`aggregate_only?\` | Exact line/column matches with \`symbol_id\` and \`source_ref\`. |
 | **Module outline & HTTP boundaries** | \`inspect_file\` | \`path: "..."\`, \`sections: ["outline", "boundaries", "imports"]\` | Functions, classes, interfaces, outbound HTTP calls, and imports without bodies. |
-| **Navigate definitions, references, or callers** | \`query_graph\` | \`query: "definition" \\| "references" \\| "call_hierarchy"\`, \`target: { symbol_id \\| file+symbol }\`, \`exclude_generated?: true\` | Cross-file definitions, references, and caller/callee chains. |
+| **Navigate definitions, references, callers, or impact** | \`get_change_impact\`, \`query_graph\` | \`query: "definition" \\| "references" \\| "call_hierarchy" \\| "impact"\`, \`target\` | Cross-file definitions, references, caller/callee chains, and blast radius. |
+| **Persist or query decisions** | \`remember_decision\`, \`query_decisions\` | \`file?\`, \`symbol?\`, \`decision\`, \`reason\`, \`tags?\` | Cross-session architectural memory auto-attached to key tools. |
 | **Read targeted symbol or lines** | \`read_slice\` | \`source_ref: "ref:..."\` or \`symbol_id: "..."\` or \`path\` + (\`symbol\` \\| \`lines\`) | Bounded, hash-verified source slice. |
 
 ## Discipline
 - Pass explicit \`root\` in multi-workspace sessions.
-- Always start with \`map_workspace(view: "overview" | "files")\` or \`inspect_file(path, sections: ["outline", "boundaries"])\` before slicing.
+- Start with \`get_wake_up\` or \`map_workspace(view: "overview" | "files")\` before slicing.
 - Keep default \`format: "text"\` for interactive analysis; pass \`max_bytes\` if \`BUDGET_RESPONSE_TOO_LARGE\` occurs.
 `;
 
 export const STRATA_TS_SKILL = USE_STRATA_TS_SKILL_TEMPLATE;
 
 export const STRATA_TS_CLAUDE_COMMAND = `---
-description: TypeScript/JavaScript AST file inventory, symbol outlines, graph navigation, code search, and hash-verified slicing via strata-mcp.
+description: TypeScript/JavaScript AST file inventory, symbol outlines, graph navigation, impact analysis, decision memory, code search, and hash-verified slicing via strata-mcp.
 ---
 <!-- managed-marker: strata-command-v2 -->
 
 # /use-strata
 
-Use \`strata-mcp\` tools (\`map_workspace\`, \`inspect_file\`, \`query_graph\`, \`read_slice\`, \`search_code\`) instead of reading full TS/JS files:
+Use \`strata-mcp\` tools instead of reading full TS/JS files:
+- \`get_wake_up()\` / \`plan_task(intent)\` — session briefing & task routing.
 - \`map_workspace(view: "files", path_prefix: "...")\` — bounded file inventory.
-- \`search_code(query: "...", kind: "symbol" | "text")\` — symbol or text search returning \`symbol_id\` and \`source_ref\`.
+- \`search_code(query: "...", kind: "symbol" | "text", aggregate_only?: true)\` — symbol or text search returning \`symbol_id\` and \`source_ref\`.
 - \`inspect_file(path, sections: ["outline", "boundaries", "imports"])\` — declarations, interfaces, outbound HTTP calls, and imports.
-- \`query_graph(query: "definition" | "references" | "call_hierarchy", target: { symbol_id | file+symbol })\` — cross-file definitions, references, and callers.
+- \`get_change_impact\` / \`query_graph(query: "definition" | "references" | "call_hierarchy", target)\` — cross-file definitions, references, callers, and blast radius.
 - \`read_slice(source_ref: "..." | symbol_id: "..." | path + lines)\` — bounded, hash-verified source slices.
 `;
 

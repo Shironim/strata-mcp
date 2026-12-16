@@ -89,24 +89,41 @@ export async function detectProjectProfile(projectRoot: string): Promise<Detecte
   const pkgPath = join(projectRoot, 'package.json');
   let hasPackageJson = false;
   let hasPkgScriptSignals = false;
+  let directDepLabel: string | null = null;
+  let peerDepLabel: string | null = null;
 
   if (existsSync(pkgPath)) {
     hasPackageJson = true;
     try {
       const raw = await fs.readFile(pkgPath, 'utf8');
       const pkg = JSON.parse(raw);
-      const deps = { ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies };
+      const directDeps = { ...pkg.dependencies, ...pkg.devDependencies };
+      const peerDeps = { ...pkg.peerDependencies };
       for (const candidate of UI_FRAMEWORK_DEPS) {
-        if (deps[candidate.pkg]) {
-          return { label: candidate.label, isUiProject: true };
+        if (directDeps[candidate.pkg]) {
+          directDepLabel = candidate.label;
+          break;
         }
       }
+      if (!directDepLabel) {
+        for (const candidate of UI_FRAMEWORK_DEPS) {
+          if (peerDeps[candidate.pkg]) {
+            peerDepLabel = candidate.label;
+            break;
+          }
+        }
+      }
+      const deps = { ...directDeps, ...peerDeps };
       hasPkgScriptSignals = Boolean(
         deps.typescript || deps['@types/node'] || deps['bun-types'] || pkg.main || pkg.bin || pkg.exports || pkg.type === 'module'
       );
     } catch {
       // Ignore malformed package.json and continue with file inspection
     }
+  }
+
+  if (directDepLabel) {
+    return { label: directDepLabel, isUiProject: true };
   }
 
   let hasUiFiles = false;
@@ -124,6 +141,12 @@ export async function detectProjectProfile(projectRoot: string): Promise<Detecte
     }
   } catch {
     // Graceful fallback when workspace is unreadable or uninitialized
+  }
+
+  if (peerDepLabel) {
+    return hasUiFiles
+      ? { label: peerDepLabel, isUiProject: true }
+      : { label: `${peerDepLabel} (peer-only)`, isUiProject: false };
   }
 
   if (hasUiFiles) {
@@ -366,7 +389,6 @@ export async function handleStrataInit(options: StrataInitOptions = {}): Promise
     const { onProgress, stageDurationsMs } = createSyncProgressReporter();
 
     const stats = await syncWorkspaceV3(cwd, { force: true, onProgress });
-    defaultWarmDbPool.close(cwd);
     const totalFiles = stats.added + stats.modified + stats.unchanged;
     StrataTelemetry.recordSync(cwd, {
       source: 'strata_init',
@@ -397,6 +419,8 @@ export async function handleStrataInit(options: StrataInitOptions = {}): Promise
     console.error(`${cyan}│${reset}`);
 
     throw new Error(`Initial indexing failed (${failurePhase}): ${rawMessage}. ${recoveryInstruction}`);
+  } finally {
+    defaultWarmDbPool.close(cwd);
   }
 
   console.log(`${cyan}│${reset}`);
