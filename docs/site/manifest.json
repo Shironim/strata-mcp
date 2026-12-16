@@ -1,0 +1,70 @@
+{
+  "schema_version": "1.0",
+  "id": "strata-mcp",
+  "name": "Strata MCP",
+  "packageName": "@dimassetoid/strata-mcp",
+  "binaryName": "strata",
+  "tagline": "Local MCP server and CLI for Vue, Nuxt, React, Next.js, Svelte, Astro, and Inertia.js—mapping routes, props, references, and targeted source slices.",
+  "tools": [
+    {
+      "name": "map_workspace",
+      "description": "Scan packages, frameworks, routes, outbound HTTP flows, clones, and health diagnostics without reading full files.",
+      "docPath": "/docs/tools/map-workspace"
+    },
+    {
+      "name": "inspect_file",
+      "description": "Extract SFC/TSX symbol outlines, template landmarks, TypeScript-resolved props/emits/slots, and HTTP boundaries.",
+      "docPath": "/docs/tools/inspect-file"
+    },
+    {
+      "name": "query_graph",
+      "description": "Resolve definitions, references, call hierarchy, component trees, state flow, and refactor impact.",
+      "docPath": "/docs/tools/query-graph"
+    },
+    {
+      "name": "read_slice",
+      "description": "Fetch bounded, hash-verified source slices by source_ref, symbol_id, SFC block, or line range.",
+      "docPath": "/docs/tools/read-slice"
+    },
+    {
+      "name": "search_code",
+      "description": "Search symbols via SQLite FTS5, component/prop usage, and scoped literal or regex patterns.",
+      "docPath": "/docs/tools/search-code"
+    },
+    {
+      "name": "plan_task",
+      "description": "Dynamic task router recommending ordered Strata tool calls and token budgets for a free-form intent.",
+      "docPath": "/docs/tools/plan-task"
+    },
+    {
+      "name": "get_change_impact",
+      "description": "Decision-ready frontend change impact analysis with affected components, routes, state flow, risk score, and decisions.",
+      "docPath": "/docs/tools/get-change-impact"
+    },
+    {
+      "name": "remember_decision",
+      "description": "Persist a workspace-scoped architectural decision, rationale, and tags in SQLite for cross-session recall.",
+      "docPath": "/docs/tools/remember-decision"
+    },
+    {
+      "name": "query_decisions",
+      "description": "Query recorded workspace-scoped architectural decisions with optional temporal as_of and tag filters.",
+      "docPath": "/docs/tools/query-decisions"
+    },
+    {
+      "name": "explain_component",
+      "description": "Composite component explainer returning contract, usage, routes, state dependencies, tests, decisions, and risk in one call.",
+      "docPath": "/docs/tools/explain-component"
+    },
+    {
+      "name": "get_wake_up",
+      "description": "Compact (~300 token) session briefing with frameworks, totals, active decisions, and workspace warnings.",
+      "docPath": "/docs/tools/get-wake-up"
+    },
+    {
+      "name": "get_untested_components",
+      "description": "Map UI components against workspace test files across all supported frameworks with cursor and auto-pagination.",
+      "docPath": "/docs/tools/get-untested-components"
+    }
+  ]
+}
