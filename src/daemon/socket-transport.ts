@@ -11,6 +11,7 @@ export class SocketServerTransport implements Transport {
   private buffer: string;
   private started = false;
   private closed = false;
+  private decoderEnded = false;
 
   onclose?: () => void;
   onerror?: (error: Error) => void;
@@ -32,9 +33,15 @@ export class SocketServerTransport implements Transport {
     this.onerror?.(err);
   };
 
+  private flushDecoderTail(): string {
+    if (this.decoderEnded) return '';
+    this.decoderEnded = true;
+    return this.decoder.end();
+  }
+
   private readonly handleClose = () => {
     if (this.closed) return;
-    const tail = this.decoder.end();
+    const tail = this.flushDecoderTail();
     if (tail) {
       this.buffer += tail;
       this.drainBuffer();
@@ -131,7 +138,7 @@ export class SocketServerTransport implements Transport {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    this.decoder.end();
+    this.flushDecoderTail();
     this.cleanupListeners();
     if (!this.socket.destroyed) {
       this.socket.end();

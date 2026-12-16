@@ -148,4 +148,23 @@ describe('Collector Filesystem Traversal & Default Ignores', () => {
 
     await fs.rm(tempDir, { recursive: true, force: true });
   });
+
+  it('applies domainOnly when scanning a subdirectory of a standard project root', async () => {
+    const tempDir = join(tmpdir(), `strata-domain-subdir-test-${Date.now()}`);
+    await fs.mkdir(join(tempDir, 'apps', 'web', 'src'), { recursive: true });
+    await fs.mkdir(join(tempDir, 'apps', 'web', 'docs'), { recursive: true });
+    await fs.writeFile(join(tempDir, 'package.json'), JSON.stringify({ name: 'mono', workspaces: ['apps/*'] }), 'utf8');
+    await fs.writeFile(join(tempDir, 'apps', 'web', 'package.json'), JSON.stringify({ name: 'web' }), 'utf8');
+
+    const srcFile = join(tempDir, 'apps', 'web', 'src', 'App.vue');
+    const docsFile = join(tempDir, 'apps', 'web', 'docs', 'helper.ts');
+    await fs.writeFile(srcFile, '<template><div>App</div></template>', 'utf8');
+    await fs.writeFile(docsFile, 'export const doc = 1;', 'utf8');
+
+    const collected = await collectFiles(join(tempDir, 'apps'), { domainOnly: true });
+    expect(collected).toContain(srcFile);
+    expect(collected).not.toContain(docsFile);
+
+    await fs.rm(tempDir, { recursive: true, force: true });
+  });
 });

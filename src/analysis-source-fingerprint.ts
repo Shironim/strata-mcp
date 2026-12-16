@@ -7,7 +7,7 @@ const INDEX_ENTRY = 'src/engine/v2/fast-sync.ts';
 const IDENTITY_MODULE = 'src/version.ts';
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.json'];
 
-function resolveLocalImport(file: string, specifier: string): string {
+function resolveLocalImport(file: string, specifier: string): string | null {
   const base = resolve(dirname(file), specifier);
   const candidates = [
     base,
@@ -15,8 +15,7 @@ function resolveLocalImport(file: string, specifier: string): string {
     ...SOURCE_EXTENSIONS.map(ext => resolve(base, 'index' + ext)),
   ];
   const resolved = candidates.find(candidate => statSync(candidate, { throwIfNoEntry: false })?.isFile());
-  if (!resolved) throw new Error(`Unable to resolve analysis input ${specifier} from ${file}`);
-  return resolved;
+  return resolved ?? null;
 }
 
 export function computeAnalysisSourceFingerprint(root: string): string {
@@ -32,7 +31,14 @@ export function computeAnalysisSourceFingerprint(root: string): string {
     hashes.set(key, createHash('sha256').update(bytes).digest('hex'));
     if (extname(file) === '.json') continue;
     for (const { path } of scan.scanImports(bytes.toString('utf8'))) {
-      if (path.startsWith('./') || path.startsWith('../')) pending.push(resolveLocalImport(file, path));
+      if (path.startsWith('./') || path.startsWith('../')) {
+        const resolved = resolveLocalImport(file, path);
+        if (resolved) {
+          pending.push(resolved);
+        } else {
+          console.warn(`[strata] Skipping unresolved analysis input ${path} from ${key}`);
+        }
+      }
     }
   }
   const entries = [...hashes.keys()].sort().map(path => [path, hashes.get(path)]);

@@ -101,17 +101,21 @@ export function unlinkOwnedDaemonFiles(
   skipSock: boolean,
   ownerPid: number = process.pid,
 ): void {
+  let ownsPidFile = false;
   try {
-    if (!skipSock && existsSync(paths.sockPath)) unlinkSync(paths.sockPath);
+    if (existsSync(paths.pidPath)) {
+      const parsed = JSON.parse(readFileSync(paths.pidPath, 'utf8')) as { pid?: unknown };
+      ownsPidFile = parsed.pid === ownerPid;
+      if (ownsPidFile) {
+        unlinkSync(paths.pidPath);
+      }
+    }
   } catch {
     // ignore
   }
   try {
-    if (existsSync(paths.pidPath)) {
-      const parsed = JSON.parse(readFileSync(paths.pidPath, 'utf8')) as { pid?: unknown };
-      if (parsed.pid === ownerPid) {
-        unlinkSync(paths.pidPath);
-      }
+    if (!skipSock && ownsPidFile && existsSync(paths.sockPath)) {
+      unlinkSync(paths.sockPath);
     }
   } catch {
     // ignore
@@ -199,6 +203,20 @@ export async function runStrataDaemonServer(options: {
       buildHash,
     });
     try {
+      if (existsSync(paths.pidPath)) {
+        const parsed = JSON.parse(readFileSync(paths.pidPath, 'utf8')) as Record<string, unknown>;
+        if (parsed.pid === process.pid) {
+          writeFileSync(
+            paths.pidPath,
+            JSON.stringify({ ...parsed, draining: true }),
+            { encoding: 'utf8', mode: 0o600 }
+          );
+        }
+      }
+    } catch {
+      // best-effort drain marker
+    }
+    try {
       if (existsSync(paths.sockPath)) unlinkSync(paths.sockPath);
     } catch {
       // ignore
@@ -219,8 +237,14 @@ export async function runStrataDaemonServer(options: {
       message: (err instanceof Error ? err.message : String(err)).slice(0, 512),
     });
   };
-  process.on('uncaughtException', (err) => onUnhandledError('uncaughtException', err));
-  process.on('unhandledRejection', (err) => onUnhandledError('unhandledRejection', err));
+  process.on('uncaughtException', (err) => {
+    onUnhandledError('uncaughtException', err);
+    void shutdown('uncaught_exception');
+  });
+  process.on('unhandledRejection', (err) => {
+    onUnhandledError('unhandledRejection', err);
+    void shutdown('unhandled_rejection');
+  });
   process.once('SIGINT', () => void shutdown('sigint'));
   process.once('SIGTERM', () => void shutdown('sigterm'));
 
@@ -341,6 +365,10 @@ export async function runStrataDaemonServer(options: {
     server.once('error', reject);
     server.listen(paths.sockPath, () => {
       server.off('error', reject);
+      server.on('error', (err) => {
+        onUnhandledError('server_error', err);
+        void shutdown('server_error');
+      });
       try {
         chmodSync(paths.sockPath, 0o600);
       } catch {

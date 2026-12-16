@@ -24,12 +24,13 @@ export const ANALYSIS_LIMITS = {
 
 const FAST_GRAPH_QUERIES = new Set([
   'call_hierarchy',
-  'callHierarchy',
   'component_tree',
-  'componentTree',
   'state_flow',
-  'stateFlow',
 ]);
+
+function normalizeQueryName(query: string): string {
+  return query.replace(/[A-Z]/g, (ch) => `_${ch.toLowerCase()}`);
+}
 
 export function isFastReadOnlyJob(name: string, args: Record<string, unknown>): boolean {
   if (name === 'read_slice' || name === 'search_code') {
@@ -44,7 +45,7 @@ export function isFastReadOnlyJob(name: string, args: Record<string, unknown>): 
     return args.resolve_types === false;
   }
   if (name === 'query_graph') {
-    return typeof args.query === 'string' && FAST_GRAPH_QUERIES.has(args.query);
+    return typeof args.query === 'string' && FAST_GRAPH_QUERIES.has(normalizeQueryName(args.query));
   }
   return false;
 }

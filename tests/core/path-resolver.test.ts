@@ -98,4 +98,11 @@ describe('Sprint 1 — Path Resolver & Project Root Auto-Discovery', () => {
     expect(isBroadOrHomeDirectory('')).toBe(true);
     expect(isBroadOrHomeDirectory(join(import.meta.dir, '../fixtures'))).toBe(false);
   });
+
+  it('resolveRealOrExistingAncestor handles missing targets safely without throwing', async () => {
+    const { resolveRealOrExistingAncestor } = await import('../../src/engine/path-resolver');
+    const missing = join(import.meta.dir, '../fixtures/does-not-exist-12345/nested/file.ts');
+    expect(() => resolveRealOrExistingAncestor(missing)).not.toThrow();
+    expect(resolveRealOrExistingAncestor(missing)).toContain('file.ts');
+  });
 });

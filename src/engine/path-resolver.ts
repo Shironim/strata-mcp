@@ -114,8 +114,12 @@ export function isPathWithinPrefix(candidate: string, base: string): boolean {
  */
 export function resolveRealOrExistingAncestor(targetPath: string): string {
   const canonical = canonicalizePath(targetPath);
-  if (existsSync(canonical)) {
-    return canonicalizePath(realpathSync(canonical));
+  try {
+    if (existsSync(canonical)) {
+      return canonicalizePath(realpathSync(canonical));
+    }
+  } catch {
+    // Fall through to ancestor walk if target was removed between existsSync and realpathSync
   }
   const trailingSegments: string[] = [];
   let cursor = canonical;
@@ -125,7 +129,14 @@ export function resolveRealOrExistingAncestor(targetPath: string): string {
     trailingSegments.unshift(relative(parent, cursor));
     cursor = parent;
   }
-  const realBase = existsSync(cursor) ? canonicalizePath(realpathSync(cursor)) : cursor;
+  let realBase = cursor;
+  if (existsSync(cursor)) {
+    try {
+      realBase = canonicalizePath(realpathSync(cursor));
+    } catch {
+      realBase = cursor;
+    }
+  }
   return trailingSegments.length > 0 ? canonicalizePath(join(realBase, ...trailingSegments)) : realBase;
 }
 
@@ -223,7 +234,7 @@ export function findMonorepoRoot(fromPath: string): string | null {
           // ignore parse errors
         }
       }
-      if (existsSync(join(dir, 'packages')) && statSync(join(dir, 'packages')).isDirectory()) {
+      if (statSync(join(dir, 'packages'), { throwIfNoEntry: false })?.isDirectory()) {
         return dir;
       }
 

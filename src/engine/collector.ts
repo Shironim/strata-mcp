@@ -187,8 +187,28 @@ async function* iterateFilesInternal(
   // If domainOnly is requested and dirPath has a standard domain layout,
   // anchor traversal to detected domain directories and root entry files.
   if (options?.domainOnly) {
-    const domainRes = await detectCodeDomains(dirPath);
-    if (domainRes.isStandardLayout && domainRes.activeDomainRoots.length > 0) {
+    let domainRes = await detectCodeDomains(dirPath);
+    let scopedDomainRoots: string[] = [];
+    let isStandardLayout = domainRes.isStandardLayout;
+    if (isStandardLayout && domainRes.activeDomainRoots.length > 0) {
+      scopedDomainRoots = domainRes.activeDomainRoots;
+    } else {
+      const projectRoot = findProjectRoot(dirPath);
+      if (projectRoot !== dirPath) {
+        const rootDomainRes = await detectCodeDomains(projectRoot);
+        if (rootDomainRes.isStandardLayout && rootDomainRes.activeDomainRoots.length > 0) {
+          const prefix = dirPath.endsWith(sep) ? dirPath : `${dirPath}${sep}`;
+          const matching = rootDomainRes.activeDomainRoots.filter(
+            (root) => root === dirPath || root.startsWith(prefix)
+          );
+          if (matching.length > 0) {
+            isStandardLayout = true;
+            scopedDomainRoots = matching;
+          }
+        }
+      }
+    }
+    if (isStandardLayout && scopedDomainRoots.length > 0) {
       const rootEntries = await fs.readdir(dirPath, { withFileTypes: true });
       for (const entry of rootEntries) {
         if (entry.isFile()) {
@@ -201,7 +221,7 @@ async function* iterateFilesInternal(
           }
         }
       }
-      for (const domainRoot of domainRes.activeDomainRoots) {
+      for (const domainRoot of scopedDomainRoots) {
         yield* walk(domainRoot, inherited);
       }
       return;

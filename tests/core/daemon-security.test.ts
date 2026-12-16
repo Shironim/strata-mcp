@@ -89,6 +89,11 @@ describe('strata-mcp P0 security & daemon regressions', () => {
     expect(existsSync(sockPath)).toBe(true);
     expect(existsSync(pidPath)).toBe(true);
 
+    // Even with skipSock=false (normal shutdown), must not delete socket owned by replacement PID
+    unlinkOwnedDaemonFiles({ sockPath, pidPath }, false, 111111);
+    expect(existsSync(sockPath)).toBe(true);
+    expect(existsSync(pidPath)).toBe(true);
+
     writeFileSync(pidPath, JSON.stringify({ pid: 111111 }));
     unlinkOwnedDaemonFiles({ sockPath, pidPath }, false, 111111);
     expect(existsSync(sockPath)).toBe(false);

@@ -176,20 +176,35 @@ async function connectAndHandshake(
   });
 }
 
+const MAX_PROXY_LINE_BUFFER_BYTES = 4 * 1024 * 1024;
+
+function isDaemonDraining(pidPath: string): boolean {
+  try {
+    if (!existsSync(pidPath)) return false;
+    const parsed = JSON.parse(readFileSync(pidPath, 'utf8')) as { pid?: unknown; draining?: unknown };
+    return parsed.draining === true && typeof parsed.pid === 'number' && isPidAlive(parsed.pid);
+  } catch {
+    return false;
+  }
+}
+
 async function acquireConnectedDaemon(
   paths: StrataDaemonPaths,
   hello: StrataHelloMessage
 ): Promise<ConnectedDaemonSocket> {
   ensureStrataDaemonDir(paths);
 
-  for (let mismatchAttempt = 0; mismatchAttempt < 3; mismatchAttempt++) {
+  for (let mismatchAttempt = 0; mismatchAttempt < 12; mismatchAttempt++) {
     if (existsSync(paths.sockPath)) {
       const attempt = await connectAndHandshake(paths, hello);
       if (attempt.ok) return attempt.conn;
       if (attempt.mismatch) {
-        await sleepMs(120 + Math.floor(Math.random() * 80));
+        await sleepMs(150 + Math.floor(Math.random() * 100));
         continue;
       }
+    } else if (isDaemonDraining(paths.pidPath)) {
+      await sleepMs(150 + Math.floor(Math.random() * 100));
+      continue;
     }
 
     const acquired = tryAcquireDaemonLock(paths.lockPath);
@@ -298,7 +313,6 @@ export async function runStrataDaemonProxy(options: {
   let activeSocket = conn.socket;
   let socketBuffer = '';
   let stdinBuffer = '';
-  const stdinDecoder = new StringDecoder('utf8');
   let stdinEnded = false;
   let stopping = false;
   let reconnecting = false;
@@ -355,7 +369,7 @@ export async function runStrataDaemonProxy(options: {
   };
 
   const onSig = () => shutdown(0);
-  process.once('SIGINT', onSig);
+  process.on('SIGINT', onSig);
   process.once('SIGTERM', onSig);
 
   const attachSocketHandlers = (sock: Socket, initialLeftover: Buffer | string) => {
@@ -404,6 +418,11 @@ export async function runStrataDaemonProxy(options: {
     sock.on('data', (chunk: Buffer | string) => {
       if (sock !== activeSocket) return;
       socketBuffer += typeof chunk === 'string' ? chunk : socketDecoder.write(chunk);
+      if (Buffer.byteLength(socketBuffer, 'utf8') > MAX_PROXY_LINE_BUFFER_BYTES) {
+        socketBuffer = '';
+        sock.destroy(new Error('Daemon socket line buffer limit exceeded'));
+        return;
+      }
       drainSocket();
     });
 
@@ -609,8 +628,20 @@ export async function runStrataDaemonProxy(options: {
 
   attachSocketHandlers(activeSocket, conn.leftover);
 
-  const onStdinData = (chunk: Buffer | string) => {
-    stdinBuffer += typeof chunk === 'string' ? chunk : stdinDecoder.write(chunk);
+  const onStdinData = (chunk: string) => {
+    stdinBuffer += chunk;
+    if (Buffer.byteLength(stdinBuffer, 'utf8') > MAX_PROXY_LINE_BUFFER_BYTES) {
+      stdinBuffer = '';
+      process.stdout.write(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32600, message: 'Input line exceeds proxy buffer limit.' },
+        })}\n`
+      );
+      shutdown(1);
+      return;
+    }
     while (!stopping) {
       const idx = stdinBuffer.indexOf('\n');
       if (idx === -1) break;
