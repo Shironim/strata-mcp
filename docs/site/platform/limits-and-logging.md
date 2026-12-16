@@ -10,7 +10,7 @@ Every Strata tool returns a uniform `QueryEnvelope<TData>` (`schemaVersion: "2.1
 
 | Field | Type | Contract |
 | :--- | :--- | :--- |
-| `schemaVersion` | `string` | Envelope contract version (`"2.1"`), emitted uniformly by all 5 tools. |
+| `schemaVersion` | `string` | Envelope contract version (`"2.1"`), emitted uniformly by all 12 tools. |
 | `scope` | `string` | Canonical workspace root, package scope, or target file path inspected. |
 | `verification` | `'graph' \| 'semantic' \| 'syntax-fallback'` | `semantic` (SQLite index + TypeScript `LanguageService`), `graph` (SQLite Schema v3 index), or `syntax-fallback` (AST fallback when semantic expansion fails). |
 | `workspaceRevision` | `string?` | Deterministic index revision token (`rev:<epoch>:<digest8>`) for cross-call snapshot consistency. |
@@ -26,8 +26,8 @@ Every Strata tool returns a uniform `QueryEnvelope<TData>` (`schemaVersion: "2.1
 
 ## Response Budgets & Wire Format
 
-- **Default response budgets**: `max_bytes` defaults to `16384` UTF-8 bytes (`32768` for `map_workspace` with `view: "health"`, minimum `512`). When output exceeds `max_bytes`, Strata first applies graceful **auto-pagination** (`BUDGET_AUTO_PAGINATED` on list/health views) or **progressive tree pruning** (`COMPONENT_TREE_TRUNCATED` on `component_tree`), returning `[BUDGET_RESPONSE_TOO_LARGE]` with a suggested `retryMaxBytes` only if a minimal single-item response cannot fit.
-- **Wire-level `structuredContent` omission**: Both `format: "text"` (default) and non-UI successful `format: "json"` responses omit `structuredContent` on the MCP wire to prevent `2×` byte overhead unless `include_structured: true` is passed (UI-backed `map_workspace` and error responses retain `structuredContent`).
+- **Default response budgets**: `max_bytes` defaults to `16384` UTF-8 bytes (`32768` for `map_workspace` with `view: "health"`, minimum `512`). When output exceeds `max_bytes`, Strata first applies graceful **auto-pagination/trimming** (`BUDGET_AUTO_PAGINATED` on list/health views including `untypedVueScripts`/`directStorageAccess`, `get_untested_components`, `get_change_impact`, and `explain_component` usage/tests while preserving `directDependents` and `decisions`) or **progressive tree pruning** (`COMPONENT_TREE_TRUNCATED` on `component_tree`), returning `[BUDGET_RESPONSE_TOO_LARGE]` with a suggested `retryMaxBytes` only if a minimal payload cannot fit.
+- **Wire-level `structuredContent` omission**: Both `format: "text"` (default) and non-UI successful `format: "json"` responses for core read tools omit `structuredContent` on the MCP wire to prevent `2×` byte overhead unless `include_structured: true` is passed, while structured agent tools (`map_workspace`, `plan_task`, `get_change_impact`, `remember_decision`, `query_decisions`, `explain_component`, `get_wake_up`, `get_untested_components`) and error responses retain `structuredContent` and account for its byte size during budget enforcement.
 
 ## Local Tool Telemetry (`strata stats`)
 

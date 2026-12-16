@@ -4,7 +4,7 @@ description: Built-in MCP resources, the interactive Strata Explorer UI, and gui
 badge: Platform
 ---
 
-Alongside its five tools, Strata exposes read-only MCP Resources, an interactive MCP App (`Strata Explorer`), and four workflow prompts.
+Alongside its 12 tools, Strata exposes read-only MCP Resources, an interactive MCP App (`Strata Explorer`), and four workflow prompts.
 
 ## MCP Resources
 

@@ -1,7 +1,7 @@
 ---
 title: Introduction
 description: Local static and semantic code analysis MCP server and CLI for Vue, Nuxt, React, Next.js, Svelte, Astro, and Inertia.js.
-badge: v0.14.3
+badge: v0.14.4
 ---
 
 **Strata** (`@dimassetoid/strata-mcp`) is a local MCP server and CLI that gives AI coding agents accurate structural and TypeScript-verified context across frontend and fullstack JS/TS repositories without reading entire files.
@@ -19,15 +19,21 @@ strata init
 
 See [Installation & CLI](/docs/guide/installation) for Bun/npm/Windows installation and [Client Setup & Hooks](/docs/guide/clients) for Antigravity, Claude Code, Codex, and OpenCode configuration.
 
-## Core Workflow (5 MCP Tools)
+## Core Workflow (12 MCP Tools)
 
 | Tool | Purpose | Backing Engine |
 | :--- | :--- | :--- |
-| [`map_workspace`](/docs/tools/map-workspace) | Map packages, frameworks, routes, files, outbound HTTP/Inertia flows, and architectural health without reading file bodies | SQLite index |
+| `get_wake_up` | Compact (~300 token) session briefing with frameworks, totals, top routes, and active `DECISIONS` | SQLite index + decisions |
+| `plan_task` | Dynamic intent router returning ordered tool steps and token budget estimates | Tool planner |
+| [`map_workspace`](/docs/tools/map-workspace) | Map packages, frameworks, routes, files (`sort_by: "template_lines"`), outbound HTTP/Inertia flows, and architectural health (`snapshot: "save"\|"diff"`) | SQLite index |
+| `explain_component` | 1-call composite briefing: contract, `directDependents`, affected routes, state deps, tests, active decisions, and risk | SQLite index + TypeScript LS + test mapper |
 | [`inspect_file`](/docs/tools/inspect-file) | Inspect symbol outlines, template landmarks, TypeChecker-resolved props/emits/models/slots, rendered children, and HTTP/Inertia calls | SQLite index + TypeScript Language Service |
-| [`query_graph`](/docs/tools/query-graph) | Trace definitions, references, call hierarchy, component trees, state flow, and refactor impact across packages | SQLite index + TypeScript Language Service |
+| `get_change_impact` | Decision-ready blast radius, affected routes/state/tests, risk score, omissions, and linked decisions | SQLite index + TypeScript LS + test mapper |
+| [`query_graph`](/docs/tools/query-graph) | Trace definitions, references, call hierarchy, component trees, state flow, and paginated refactor impact across packages | SQLite index + TypeScript Language Service |
+| `get_untested_components` | Map UI components to test files (`covered`, `rendered_no_assertion`, `imported_not_rendered`, `untested`) with cursor pagination | SQLite index + workspace test scanner |
+| `remember_decision` / `query_decisions` | Persist and recall workspace-scoped architectural decisions across sessions (auto-attached to briefings & impact calls) | SQLite (`decisions` table) |
+| [`search_code`](/docs/tools/search-code) | Search symbols (FTS5), component render sites, prop bindings, or literal/regex text (supports `aggregate_only: true`) | SQLite FTS5 + in-process scanner |
 | [`read_slice`](/docs/tools/read-slice) | Read bounded, SHA-256 hash-verified source slices by `source_ref`, `symbol_id`, `block`, or `lines` | Direct disk read + hash verification |
-| [`search_code`](/docs/tools/search-code) | Search symbols (FTS5), component render sites, prop bindings, or literal/regex text in-process | SQLite FTS5 + in-process scanner |
 
 ## Supported Frameworks
 
