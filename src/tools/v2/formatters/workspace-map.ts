@@ -78,9 +78,23 @@ export function formatWorkspaceMapText(env: QueryEnvelope<WorkspaceMapData>): st
         lines.push(`- ${ps.packageKey}: ${parts.join(', ')}`);
       }
     }
-    lines.push(`UNUSED COMPONENT CANDIDATES (${data.health.unusedComponents.length}):`);
-    for (const c of data.health.unusedComponents) {
-      lines.push(`- [${c.packageKey}] ${c.name} (${c.relPath}:${c.line}) [confidence=${c.confidence}]`);
+    const summaryParts = [
+      `unused=${data.health.unusedComponents.length}`,
+      `orphans=${data.health.orphanFiles?.length ?? 0}`,
+      `hotspots=${data.health.couplingHotspots?.length ?? 0}`,
+      `cycles=${data.health.circularDependencies?.length ?? 0}`,
+      `extraction=${data.health.extractionCandidates?.length ?? 0}`,
+      `duplicates=${data.health.duplicateCandidates?.length ?? 0}`,
+      `templateClones=${data.health.templateClones?.length ?? 0}`,
+      `untypedVue=${data.health.untypedVueScripts?.length ?? 0}`,
+      `directStorage=${data.health.directStorageAccess?.length ?? 0}`,
+    ];
+    lines.push(`SUMMARY: ${summaryParts.join(', ')}`);
+    if (data.health.unusedComponents.length > 0) {
+      lines.push(`UNUSED COMPONENT CANDIDATES (${data.health.unusedComponents.length}):`);
+      for (const c of data.health.unusedComponents) {
+        lines.push(`- [${c.packageKey}] ${c.name} (${c.relPath}:${c.line}) [confidence=${c.confidence}]`);
+      }
     }
     if (data.health.orphanFiles && data.health.orphanFiles.length > 0) {
       lines.push(`ORPHAN FILES (${data.health.orphanFiles.length}):`);

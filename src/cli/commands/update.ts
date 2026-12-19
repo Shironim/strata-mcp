@@ -20,6 +20,8 @@ export interface SelfUpdateResult {
   target_version: string | null;
   update_available: boolean;
   updated: boolean;
+  daemon_restarted?: boolean;
+  restart_required?: boolean;
   message: string;
 }
 
@@ -30,9 +32,33 @@ export interface SelfUpdateDeps {
   arch?: string;
   fetchFn?: typeof fetch;
   runCommandFn?: (bin: string, args: string[]) => { status: number; stderr?: string; stdout?: string };
+  stopDaemonFn?: () => { stopped: boolean; pid?: number } | Promise<{ stopped: boolean; pid?: number }>;
   fsOps?: Pick<typeof fs, 'writeFileSync' | 'chmodSync' | 'renameSync' | 'unlinkSync' | 'existsSync'> &
     Partial<Pick<typeof fs, 'readdirSync'>>;
   timeoutMs?: number;
+}
+
+async function stopDaemonBestEffort(
+  stopDaemonFn?: SelfUpdateDeps['stopDaemonFn']
+): Promise<boolean> {
+  try {
+    const fn =
+      stopDaemonFn ??
+      (async () => {
+        const { stopStrataDaemon } = await import('../../daemon/daemon-proxy');
+        return stopStrataDaemon();
+      });
+    const res = await fn();
+    return Boolean(res && res.stopped);
+  } catch {
+    return false;
+  }
+}
+
+function formatPostUpdateRestartHint(daemonStopped: boolean): string {
+  return daemonStopped
+    ? ' (stopped running daemon; restart your MCP client to load the new version)'
+    : ' (restart your MCP client to load the new version)';
 }
 
 const PACKAGE_NAME = '@dimassetoid/strata-mcp';
@@ -217,7 +243,17 @@ export async function handleStrataUpdate(
     const assetName = resolveReleaseAssetName(BINARY_PREFIX, platform, arch);
     const baseUrl = `https://github.com/${GITHUB_REPO}/releases/download/v${targetVersion}`;
 
-    const checksumRes = await fetchFn(`${baseUrl}/checksums.txt`);
+    const fetchWithTimeout = async (url: string): Promise<Response> => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetchFn(url, { signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const checksumRes = await fetchWithTimeout(`${baseUrl}/checksums.txt`);
     if (!checksumRes.ok) {
       throw new Error(`Failed to fetch checksums.txt for v${targetVersion} (HTTP ${checksumRes.status}).`);
     }
@@ -226,7 +262,7 @@ export async function handleStrataUpdate(
       throw new Error(`Checksum entry for ${assetName} not found in v${targetVersion} checksums.txt.`);
     }
 
-    const binRes = await fetchFn(`${baseUrl}/${assetName}`);
+    const binRes = await fetchWithTimeout(`${baseUrl}/${assetName}`);
     if (!binRes.ok) {
       throw new Error(`Failed to download ${assetName} for v${targetVersion} (HTTP ${binRes.status}).`);
     }
@@ -237,6 +273,7 @@ export async function handleStrataUpdate(
     }
 
     const tmpPath = `${execPath}.tmp-${process.pid}`;
+    let movedOldPath: string | null = null;
     try {
       fsOps.writeFileSync(tmpPath, bytes);
       if (platform !== 'win32') {
@@ -269,9 +306,17 @@ export async function handleStrataUpdate(
           }
         }
         fsOps.renameSync(execPath, oldPath);
+        movedOldPath = oldPath;
       }
       fsOps.renameSync(tmpPath, execPath);
     } catch (err) {
+      if (movedOldPath && !fsOps.existsSync(execPath) && fsOps.existsSync(movedOldPath)) {
+        try {
+          fsOps.renameSync(movedOldPath, execPath);
+        } catch {
+          // Best-effort rollback; preserve original error.
+        }
+      }
       if (fsOps.existsSync(tmpPath)) {
         try {
           fsOps.unlinkSync(tmpPath);
@@ -282,6 +327,7 @@ export async function handleStrataUpdate(
       throw err;
     }
 
+    const daemonStopped = await stopDaemonBestEffort(deps.stopDaemonFn);
     return {
       package_name: PACKAGE_NAME,
       github_repo: GITHUB_REPO,
@@ -290,7 +336,9 @@ export async function handleStrataUpdate(
       target_version: targetVersion,
       update_available: true,
       updated: true,
-      message: `Updated ${BINARY_PREFIX} standalone binary to v${targetVersion}`,
+      daemon_restarted: daemonStopped,
+      restart_required: true,
+      message: `Updated ${BINARY_PREFIX} standalone binary to v${targetVersion}${formatPostUpdateRestartHint(daemonStopped)}`,
     };
   }
 
@@ -318,6 +366,7 @@ export async function handleStrataUpdate(
     );
   }
 
+  const daemonStopped = await stopDaemonBestEffort(deps.stopDaemonFn);
   return {
     package_name: PACKAGE_NAME,
     github_repo: GITHUB_REPO,
@@ -326,6 +375,8 @@ export async function handleStrataUpdate(
     target_version: targetVersion,
     update_available: true,
     updated: true,
-    message: `Updated ${PACKAGE_NAME} to v${targetVersion} via ${pmBin}`,
+    daemon_restarted: daemonStopped,
+    restart_required: true,
+    message: `Updated ${PACKAGE_NAME} to v${targetVersion} via ${pmBin}${formatPostUpdateRestartHint(daemonStopped)}`,
   };
 }

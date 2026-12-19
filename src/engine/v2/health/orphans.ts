@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite';
-import { existsSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { readSourceFileSync } from '../../source-file';
 import type { DiagnosticRecord } from '../contracts';
@@ -79,6 +79,72 @@ function collectBundlerEntrypointTargets(
   }
 }
 
+const SCRIPT_ENTRY_FILE_RE =
+  /(?:^|[\s"'`=])(\.?\/?[^\s"'`;&|<>()]+\.(?:ts|tsx|js|jsx|mts|mjs|cts|cjs))(?=$|[\s"'`;&|<>()])/gi;
+
+/**
+ * Extracts CLI/script entrypoints from package.json `bin` and `scripts` fields
+ * so executable sources not referenced via `main`/`exports` are not flagged as orphans.
+ */
+function collectPackageManifestEntrypoints(
+  pkgRootPath: string | null,
+  out: Set<string>,
+  onDiagnostic?: (diagnostic: DiagnosticRecord) => void
+): void {
+  if (!pkgRootPath) return;
+  const pkgJsonPath = join(pkgRootPath, 'package.json');
+  if (!existsSync(pkgJsonPath)) return;
+
+  try {
+    const raw = readSourceFileSync(pkgJsonPath);
+    const pkg = safeJsonParse<Record<string, unknown> | null>(raw, null);
+    if (!pkg || typeof pkg !== 'object') return;
+
+    if (pkg.bin) {
+      collectExportTargetPaths(pkg.bin, out);
+    }
+
+    if (pkg.scripts && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts)) {
+      for (const cmd of Object.values(pkg.scripts as Record<string, unknown>)) {
+        if (typeof cmd !== 'string') continue;
+        SCRIPT_ENTRY_FILE_RE.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = SCRIPT_ENTRY_FILE_RE.exec(cmd)) !== null) {
+          const norm = normalizeEntryRel(match[1]!);
+          if (norm && !/^https?:/i.test(norm)) out.add(norm);
+        }
+      }
+    }
+  } catch (err) {
+    onDiagnostic?.({
+      code: 'HEALTH_MANIFEST_READ_FAILED',
+      message: `Failed to read ${pkgJsonPath}: ${err instanceof Error ? err.message : String(err)}`,
+    });
+  }
+}
+
+function hasShebangLine(filePath: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openSync(filePath, 'r');
+    const buf = Buffer.allocUnsafe(16);
+    const bytesRead = readSync(fd, buf, 0, buf.length, 0);
+    if (bytesRead < 2) return false;
+    const head = buf.subarray(0, bytesRead).toString('utf8').replace(/^\uFEFF/, '');
+    return head.startsWith('#!');
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore close failure
+      }
+    }
+  }
+}
+
 function isNonOrphanEntryOrConvention(relPath: string, exportTargets: ReadonlySet<string>): boolean {
   if (isFrameworkRootEntry(relPath)) return true;
   const norm = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
@@ -132,6 +198,7 @@ export function computeOrphanFiles(
       collectExportTargetPaths(safeJsonParse<unknown>(p.exports_json, null), targets);
     }
     collectBundlerEntrypointTargets(p.root_path, targets, options?.onDiagnostic);
+    collectPackageManifestEntrypoints(p.root_path, targets, options?.onDiagnostic);
     exportTargetsByPkg.set(p.package_key, targets);
   }
 
@@ -189,6 +256,7 @@ export function computeOrphanFiles(
     if (excludeMatcher && excludeMatcher(r.rel_path)) continue;
     const exportTargets = exportTargetsByPkg.get(r.package_key) ?? new Set<string>();
     if (isNonOrphanEntryOrConvention(r.rel_path, exportTargets)) continue;
+    if (hasShebangLine(r.file_path)) continue;
 
     items.push({
       packageKey: r.package_key,

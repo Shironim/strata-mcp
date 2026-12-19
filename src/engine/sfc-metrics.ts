@@ -1,6 +1,6 @@
 import ts from 'typescript';
 import { parse as parseSvelteCompiler } from 'svelte/compiler';
-import type { SfcBlockMetrics } from '../plugins/types';
+import type { SfcBlockMetrics } from '../contracts/plugin-types';
 import { lineStarts, positionFromLineStarts } from '../utils/source-position';
 
 /**

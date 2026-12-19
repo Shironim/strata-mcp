@@ -224,7 +224,21 @@ export function buildHealthView(ctx: BasicViewContext): QueryEnvelope<WorkspaceM
         excludeMatcher: healthExcludeMatcher,
       })
     : [];
-  const untypedVueScripts = (wantsCat('untypedVueScripts')
+  const explicitUntypedVue = Boolean(request.categories?.includes('untypedVueScripts'));
+  const hasTypeScriptFiles = (() => {
+    if (explicitUntypedVue) return true;
+    const row = db
+      .query(
+        `SELECT COUNT(*) AS cnt
+         FROM files f
+         JOIN packages p ON p.id = f.package_id
+         WHERE (? IS NULL OR p.package_key = ?)
+           AND (f.rel_path LIKE '%.ts' OR f.rel_path LIKE '%.tsx' OR f.rel_path LIKE '%.mts' OR f.rel_path LIKE '%.cts')`
+      )
+      .get(effectivePackageKey ?? null, effectivePackageKey ?? null) as { cnt: number } | null;
+    return (row?.cnt ?? 0) > 0;
+  })();
+  const untypedVueScripts = (wantsCat('untypedVueScripts') && (explicitUntypedVue || hasTypeScriptFiles)
     ? computeUntypedVueScripts(db, effectivePackageKey, {
         excludeMatcher: healthExcludeMatcher,
         onDiagnostic,

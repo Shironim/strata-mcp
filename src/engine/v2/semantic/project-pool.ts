@@ -1,7 +1,8 @@
 import { existsSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import ts from 'typescript';
-import { defaultPluginRegistry, type EnrichedComponentContract } from '../../../plugins';
+import { getDefaultPluginRegistry } from '../../../contracts/plugin-registry';
+import { type EnrichedComponentContract } from '../../../contracts/plugin-types';
 import { assertSafeOffset, positionFromLineStarts } from '../../../utils/source-position';
 import { canonicalizePath, isPathWithinPrefix } from '../../path-resolver';
 import { isWorkspaceConfigFile } from '../../workspace-policy';
@@ -53,7 +54,11 @@ interface CachedPackagesEntry {
   packages: WorkspacePackageInfo[];
   trackedFiles: string[];
   fingerprint: string;
+  checkedAt: number;
 }
+
+const MAX_PACKAGE_CACHE_ENTRIES = 24;
+const PACKAGE_CACHE_STAT_TTL_MS = 1_500;
 
 const DEFAULT_POOL_CONFIG: SemanticPoolConfig = {
   maxActiveProjects: 3,
@@ -151,10 +156,20 @@ export class SemanticProjectPool {
 
   private getPackages(workspaceRoot: string): WorkspacePackageInfo[] {
     const abs = canonicalizePath(workspaceRoot);
+    const now = Date.now();
     const cached = this.packageCache.get(abs);
     if (cached) {
+      if (now - cached.checkedAt < PACKAGE_CACHE_STAT_TTL_MS) {
+        // Refresh LRU order
+        this.packageCache.delete(abs);
+        this.packageCache.set(abs, cached);
+        return cached.packages;
+      }
       const currentFp = computeManifestFingerprint(cached.trackedFiles);
       if (currentFp === cached.fingerprint) {
+        cached.checkedAt = now;
+        this.packageCache.delete(abs);
+        this.packageCache.set(abs, cached);
         return cached.packages;
       }
       this.packageCache.delete(abs);
@@ -163,7 +178,12 @@ export class SemanticProjectPool {
     const packages = discoverWorkspacePackages(abs);
     const trackedFiles = collectManifestTrackedFiles(abs, packages);
     const fingerprint = computeManifestFingerprint(trackedFiles);
-    this.packageCache.set(abs, { packages, trackedFiles, fingerprint });
+    while (this.packageCache.size >= MAX_PACKAGE_CACHE_ENTRIES) {
+      const oldest = this.packageCache.keys().next().value;
+      if (!oldest) break;
+      this.packageCache.delete(oldest);
+    }
+    this.packageCache.set(abs, { packages, trackedFiles, fingerprint, checkedAt: now });
     return packages;
   }
 
@@ -415,7 +435,7 @@ export class SemanticProjectPool {
    */
   enrichComponentContract(workspaceRoot: string, filePath: string): EnrichedComponentContract | null {
     const absFile = canonicalizePath(filePath);
-    const plugin = defaultPluginRegistry.resolveForFile(absFile);
+    const plugin = getDefaultPluginRegistry().resolveForFile(absFile);
     if (!plugin?.enrichContractWithTypes) return null;
 
     const project = this.acquireProject(workspaceRoot, absFile);

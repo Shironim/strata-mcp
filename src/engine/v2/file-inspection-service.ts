@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import ts from 'typescript';
-import { defaultPluginRegistry } from '../../plugins';
-import type { SfcBlockMetrics } from '../../plugins/types';
+import { getDefaultPluginRegistry } from '../../contracts/plugin-registry';
+import type { SfcBlockMetrics } from '../../contracts/plugin-types';
 import { assertSafeOffset, lineStarts, positionFromLineStarts } from '../../utils/source-position';
 import {
   createQueryEnvelope,
@@ -26,6 +26,7 @@ import { parseTypeScript } from '../source-parser';
 import { getActiveEngineRuntime } from './runtime-container';
 import type { SemanticPropInfo } from './semantic';
 import {
+  createUnindexedFileNotFoundError,
   formatSourceRef,
   resolveIndexedPathWithinWorkspace,
   shortHashFromFull,
@@ -254,7 +255,7 @@ export async function inspectFile(
   } | null;
 
   if (!fileRow) {
-    throw new NotFoundError(`File is not indexed as a supported frontend source file: "${targetFile}"`);
+    throw createUnindexedFileNotFoundError(absRoot, targetFile);
   }
 
   const rawContent = readFileSync(targetFile, 'utf8');
@@ -559,7 +560,7 @@ export async function inspectFile(
 
     // 2b. Semantic fallback only for called identifiers not already covered by SQLite graph edges
     if (resolveTypes) {
-      const doc = defaultPluginRegistry.projectFile(targetFile, rawContent, fileRow.content_hash);
+      const doc = getDefaultPluginRegistry().projectFile(targetFile, rawContent, fileRow.content_hash);
       if (doc) {
         const sf = parseTypeScript(doc.virtualPath, doc.virtualCode, ts.ScriptKind.TSX);
         const calledIdentifiers: Array<{ name: string; origOffset: number }> = [];

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import { ANALYSIS_FINGERPRINT } from '../../version';
-import { defaultPluginRegistry } from '../../plugins';
+import { getDefaultPluginRegistry } from '../../contracts/plugin-registry';
 import { canonicalizePath } from '../path-resolver';
 import { iterateFiles } from '../collector';
 import { scanPackageRouteManifest } from './sync/package-routes';
@@ -145,7 +145,7 @@ export async function syncWorkspaceV3(
     }
   }
 
-  const supportedExts = defaultPluginRegistry.supportedExtensions();
+  const supportedExts = getDefaultPluginRegistry().supportedExtensions();
   const emitProgress = options.onProgress;
 
   // Upsert discovered packages first

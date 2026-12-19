@@ -1,5 +1,5 @@
 import { readSourceFile } from '../../engine/source-file';
-import { existsSync, promises as fs } from 'node:fs';
+import { existsSync, lstatSync, promises as fs } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import * as readline from 'node:readline/promises';
 import { stdin as input, stdout as output } from 'node:process';
@@ -19,6 +19,7 @@ export interface StrataInitOptions {
   cwd?: string;
   harness?: string;
   yes?: boolean;
+  force?: boolean;
 }
 
 /**
@@ -128,8 +129,10 @@ export async function detectProjectProfile(projectRoot: string): Promise<Detecte
 
   let hasUiFiles = false;
   let hasScriptFiles = false;
+  let scannedFiles = 0;
   try {
     for await (const file of iterateFiles(projectRoot)) {
+      if (++scannedFiles > 500) break;
       const ext = extname(file).toLowerCase();
       if (UI_SOURCE_EXTENSIONS.has(ext)) {
         hasUiFiles = true;
@@ -158,7 +161,7 @@ export async function detectProjectProfile(projectRoot: string): Promise<Detecte
     return { label: 'TypeScript / JavaScript Project (Non-UI)', isUiProject: false };
   }
 
-  return { label: 'Generic Workspace', isUiProject: true };
+  return { label: 'Generic Workspace', isUiProject: false };
 }
 
 /**
@@ -285,6 +288,12 @@ export async function handleStrataInit(options: StrataInitOptions = {}): Promise
     throw new Error('Target workspace path cannot be empty.');
   }
   const cwd = resolve(process.cwd(), rawTarget);
+  if (!existsSync(cwd)) {
+    throw new Error(`Target workspace directory does not exist: ${cwd}`);
+  }
+  if (!lstatSync(cwd).isDirectory()) {
+    throw new Error(`Target workspace path is not a directory: ${cwd}`);
+  }
   const profile = await detectProjectProfile(cwd);
   const framework = profile.label;
 
@@ -382,13 +391,13 @@ export async function handleStrataInit(options: StrataInitOptions = {}): Promise
     }
   }
 
-  // 5. Rebuild the complete index on every init, including unchanged source files.
+  // 5. Run incremental sync by default; full rebuild only when --force is explicitly passed.
   console.log(`${cyan}│${reset}`);
   console.log(`${cyan}◇${reset}  ${profile.isUiProject ? 'Indexing frontend components:' : 'Indexing workspace source files:'}`);
   try {
     const { onProgress, stageDurationsMs } = createSyncProgressReporter();
 
-    const stats = await syncWorkspaceV3(cwd, { force: true, onProgress });
+    const stats = await syncWorkspaceV3(cwd, { force: Boolean(options.force), onProgress });
     const totalFiles = stats.added + stats.modified + stats.unchanged;
     StrataTelemetry.recordSync(cwd, {
       source: 'strata_init',

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import './plugins';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -493,9 +494,13 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
           ? finalResponse.content.find((c: any) => typeof c.text === 'string')?.text
           : undefined;
 
+        const rawVerification = cleanResponse?.structuredContent?.verification;
         const verificationTier =
-          (cleanResponse?.structuredContent?.verification as { tier?: string } | undefined)?.tier ??
-          firstText?.match(/VERIFICATION:\s*tier=([a-z-]+)/i)?.[1];
+          (typeof rawVerification === 'string'
+            ? rawVerification
+            : (rawVerification as { tier?: string } | undefined)?.tier) ??
+          firstText?.match(/VERIFICATION:\s*tier=([a-z-]+)/i)?.[1] ??
+          firstText?.match(/"verification"\s*:\s*"([a-z-]+)"/i)?.[1];
         const telemetryMetrics = {
           ...(itemsFound !== undefined ? { items_found: itemsFound } : {}),
           ...(sourceBytes !== undefined ? { source_bytes: sourceBytes } : {}),
@@ -577,7 +582,7 @@ export async function runLocalStdioMcpServer(): Promise<void> {
 export async function startMcpServer(options: { noDaemon?: boolean; daemonWorker?: boolean } = {}): Promise<void> {
   if (options.daemonWorker || process.argv.includes('--daemon-worker')) {
     const { runStrataDaemonServer } = await import('./daemon/daemon-server');
-    await runStrataDaemonServer();
+    await runStrataDaemonServer({ createServer: createMcpServer });
     return;
   }
 

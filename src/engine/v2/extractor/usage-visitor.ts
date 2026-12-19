@@ -1,4 +1,5 @@
 import ts from 'typescript';
+import { mapToOriginal } from './ast-utils';
 import {
   extractTemplateEventEdges,
   tryHandleContextCallEdge,
@@ -61,6 +62,30 @@ export function extractAstUsageEdges(ctx: Tier1ExtractionContext): void {
           tryHandleContextCallEdge(node, callee, true, ctx);
         if (!handled) {
           tryHandleIdentifierCallEdge(node, callee, localCallableNames, ctx);
+        }
+      } else if (expr.kind === ts.SyntaxKind.ImportKeyword && node.arguments.length >= 1) {
+        const arg = node.arguments[0]!;
+        if (ts.isStringLiteralLike(arg) && arg.text.trim()) {
+          const specifier = arg.text;
+          const pos = mapToOriginal(
+            ctx.doc,
+            ctx.rawContent,
+            ctx.rawLineStarts,
+            node.getStart(sf),
+            node.getEnd()
+          );
+          ctx.edges.push({
+            sourceSymbolUid: ctx.findEnclosingSymbolUid(node.getStart(sf)) ?? ctx.rootComponentUid,
+            targetFilePath: ctx.resolveImportTarget(specifier),
+            targetName: specifier,
+            edgeKind: 'imports',
+            isDynamic: true,
+            confidence: 'syntax',
+            lineNumber: pos.startLine,
+            startOffset: pos.startOffset,
+            endOffset: pos.endOffset,
+            payload: { isDynamicImport: true },
+          });
         }
       } else if (ts.isPropertyAccessExpression(expr)) {
         tryHandlePropertyStateCall(node, expr, tracker);

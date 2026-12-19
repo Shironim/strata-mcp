@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type {
   FrontendFrameworkId,
   OriginalSpan,
@@ -8,9 +7,7 @@ import type {
   VirtualSegmentKind,
 } from './types';
 
-export function hashSourceContent(content: string): string {
-  return createHash('sha256').update(content).digest('hex');
-}
+export { hashSourceContent } from '../contracts/plugin-registry';
 
 export function buildVirtualPath(originalPath: string, isIdentity: boolean): string {
   return isIdentity ? originalPath : `${originalPath}.__strata__.tsx`;

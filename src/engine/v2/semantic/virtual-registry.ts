@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { defaultPluginRegistry, type VirtualDocument } from '../../../plugins';
+import { getDefaultPluginRegistry } from '../../../contracts/plugin-registry';
+import { type VirtualDocument } from '../../../contracts/plugin-types';
 import { lineStarts } from '../../../utils/source-position';
 import { canonicalizePath, isPathWithinPrefix } from '../../path-resolver';
 import { MAX_SOURCE_BYTES } from '../../source-file';
@@ -72,7 +73,7 @@ export class VirtualFileRegistry {
 
     const rawContent = readFileSync(abs, 'utf8');
     const sourceHash = createHash('sha256').update(rawContent).digest('hex');
-    const doc = defaultPluginRegistry.projectFile(abs, rawContent, sourceHash);
+    const doc = getDefaultPluginRegistry().projectFile(abs, rawContent, sourceHash);
     if (!doc) return null;
 
     const entry: CachedVirtualEntry = {

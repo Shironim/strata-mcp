@@ -194,7 +194,9 @@ async function acquireConnectedDaemon(
 ): Promise<ConnectedDaemonSocket> {
   ensureStrataDaemonDir(paths);
 
-  for (let mismatchAttempt = 0; mismatchAttempt < 12; mismatchAttempt++) {
+  // Match daemon-server.ts version-mismatch drain window (5000ms) with headroom.
+  const mismatchDeadline = Date.now() + 6_500;
+  for (let mismatchAttempt = 0; mismatchAttempt < 40 && Date.now() < mismatchDeadline; mismatchAttempt++) {
     if (existsSync(paths.sockPath)) {
       const attempt = await connectAndHandshake(paths, hello);
       if (attempt.ok) return attempt.conn;

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { extname } from 'node:path';
 import { ANALYSIS_FINGERPRINT } from '../../../version';
-import { defaultPluginRegistry } from '../../../plugins';
+import { getDefaultPluginRegistry } from '../../../contracts/plugin-registry';
 import { canonicalizePath } from '../../path-resolver';
 import { scanPackageRouteManifest } from './package-routes';
 import type { RouteManifestResult } from '../../../types';
@@ -59,7 +59,7 @@ export async function executeDirtySyncV3(
     }
   }
 
-  const supportedExts = defaultPluginRegistry.supportedExtensions();
+  const supportedExts = getDefaultPluginRegistry().supportedExtensions();
   let knownFiles: Set<string>;
   let fileIdByPath: Map<string, number>;
   if (fileCache) {
@@ -211,8 +211,14 @@ export async function executeDirtySyncV3(
           const manifest = await scanPackageRouteManifest(pkg);
           routesByPkg.set(pkgId, manifest);
         } catch (err) {
-          console.warn(
-            `[strata] Route scan failed for ${pkg.packageKey}: ${err instanceof Error ? err.message : String(err)}`
+          process.stderr.write(
+            `[strata-telemetry WARN] ${JSON.stringify({
+              timestamp: new Date().toISOString(),
+              server: 'strata',
+              event: 'route_scan_failed',
+              package: pkg.packageKey,
+              message: err instanceof Error ? err.message : String(err),
+            })}\n`
           );
         }
       }

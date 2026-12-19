@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs';
 import { checkAnalysisCancelled } from '../analysis-context';
-import { defaultPluginRegistry } from '../../plugins';
+import { getDefaultPluginRegistry } from '../../contracts/plugin-registry';
 import { readSourceFile } from '../source-file';
 import { getSourcePosition } from '../../utils/source-position';
 import { canonicalizePath } from '../path-resolver';
@@ -305,7 +305,7 @@ function locateSfcBlock(
   raw: string,
   block: SourceBlockKind
 ): { start: number; end: number } | null {
-  return defaultPluginRegistry.resolveForFile(filePath)?.locateBlock?.(raw, filePath, block) ?? null;
+  return getDefaultPluginRegistry().resolveForFile(filePath)?.locateBlock?.(raw, filePath, block) ?? null;
 }
 
 function computeLineStartOffset(lines: readonly string[], line1Based: number): number {

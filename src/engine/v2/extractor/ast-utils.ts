@@ -1,6 +1,6 @@
 import { basename } from 'node:path';
 import ts from 'typescript';
-import type { VirtualDocument } from '../../../plugins/types';
+import type { VirtualDocument } from '../../../contracts/plugin-types';
 import { assertSafeOffset, positionFromLineStarts } from '../../../utils/source-position';
 import type { ExtractedSymbol, ExtractedSymbolKind } from './types';
 

@@ -3,7 +3,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import ts from 'typescript';
 import { canonicalizePath } from './path-resolver';
 import { parseTypeScript } from './source-parser';
-import type { FrontendFrameworkId } from '../plugins/types';
+import type { FrontendFrameworkId } from '../contracts/plugin-types';
 
 export interface PathAliasSource {
   baseUrl: string;

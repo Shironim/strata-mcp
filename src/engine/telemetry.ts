@@ -38,6 +38,18 @@ function sanitizePathValue(raw: string, workspaceRoot: string): string {
   return trimmed.slice(0, 120);
 }
 
+function sanitizeDomain(domain: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!domain || typeof domain !== 'object') return undefined;
+  const safe: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(domain).slice(0, 12)) {
+    const key = k.slice(0, 32);
+    if (typeof v === 'string') safe[key] = v.slice(0, 64);
+    else if (typeof v === 'number' && Number.isFinite(v)) safe[key] = v;
+    else if (typeof v === 'boolean') safe[key] = v;
+  }
+  return Object.keys(safe).length > 0 ? safe : undefined;
+}
+
 function sanitizeStackFrames(stack: string | undefined, workspaceRoot: string): string[] | undefined {
   if (!stack || typeof stack !== 'string') return undefined;
   const frames = stack
@@ -220,6 +232,7 @@ export class StrataTelemetry {
         }
       }
       const stackFrames = event.status === 'error' ? sanitizeStackFrames(event.error?.stack, workspaceRoot) : undefined;
+      const safeDomain = sanitizeDomain(event.domain);
       const payload: StrataToolCallEvent = {
         timestamp: (event.timestamp || new Date().toISOString()).slice(0, 64),
         server: 'strata',
@@ -233,6 +246,7 @@ export class StrataTelemetry {
         ...(event.fallback_used ? { fallback_used: event.fallback_used.slice(0, 64) } : {}),
         ...(event.incomplete_evidence !== undefined ? { incomplete_evidence: event.incomplete_evidence } : {}),
         ...(event.omissions_count !== undefined ? { omissions_count: event.omissions_count } : {}),
+        ...(safeDomain ? { domain: safeDomain } : {}),
         bloat_alert: event.bloat_alert,
         output_digest: event.output_digest,
         error: event.error ? { code: event.error.code?.slice(0, 64), message: event.error.message.slice(0, 384) } : undefined,
@@ -279,7 +293,9 @@ export class StrataTelemetry {
               const rotatedPath = `${logPath}.1`;
               renameSync(logPath, rotatedPath);
             }
-          } catch { return; }
+          } catch {
+            // Another process may have rotated the file; fall through to append.
+          }
         }
 
         appendFileSync(logPath, `${jsonLine}\n`, { encoding: 'utf8', mode: 0o600 });
@@ -335,7 +351,7 @@ export class StrataTelemetry {
             renameSync(logPath, `${logPath}.1`);
           }
         } catch {
-          return;
+          // Another process may have rotated the file; fall through to append.
         }
       }
 

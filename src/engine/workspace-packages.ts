@@ -13,7 +13,7 @@ import {
   findPackageTsconfig,
   type PathAliasSource,
 } from './workspace-aliases';
-import type { FrontendFrameworkId } from '../plugins/types';
+import type { FrontendFrameworkId } from '../contracts/plugin-types';
 
 export type { PathAliasSource };
 

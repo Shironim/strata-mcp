@@ -25,6 +25,30 @@ interface SymbolOccurrence {
   endOffset: number;
 }
 
+const TYPE_ONLY_SYMBOL_KINDS = new Set(['interface', 'type', 'type_alias', 'enum']);
+
+function buildDirectImportEdgeSet(db: Database, packageKey?: string): Set<string> {
+  const rows = db
+    .query(
+      `SELECT DISTINCT se.source_file_id, se.target_file_id
+       FROM symbol_edges se
+       JOIN files sf ON sf.id = se.source_file_id
+       JOIN packages p ON p.id = sf.package_id
+       WHERE se.edge_kind IN ('imports', 'reexports')
+         AND se.target_file_id IS NOT NULL
+         AND (? IS NULL OR p.package_key = ?)`
+    )
+    .all(packageKey ?? null, packageKey ?? null) as Array<{
+    source_file_id: number;
+    target_file_id: number;
+  }>;
+  const set = new Set<string>();
+  for (const r of rows) {
+    set.add(`${r.source_file_id}->${r.target_file_id}`);
+  }
+  return set;
+}
+
 /**
  * 2-Tier cross-file duplication detector:
  * - Tier 1: Matches `(kind, name)` pairs within the same package using adaptive IDF frequency bounds.
@@ -154,13 +178,30 @@ export function computeDuplicateCandidates(
     }
   }
 
-  const sharedRenderStmt = db.prepare(
-    `SELECT count(*) AS cnt FROM (
-       SELECT DISTINCT target_name FROM symbol_edges WHERE source_file_id = ? AND edge_kind = 'renders'
-       INTERSECT
-       SELECT DISTINCT target_name FROM symbol_edges WHERE source_file_id = ? AND edge_kind = 'renders'
-     )`
-  );
+  // Preload renders edges once into Map<fileId, Set<target_name>> to avoid N+1 SQL INTERSECT queries.
+  const rendersByFile = new Map<number, Set<string>>();
+  const renderRows = db
+    .query(`SELECT DISTINCT source_file_id, target_name FROM symbol_edges WHERE edge_kind = 'renders'`)
+    .all() as Array<{ source_file_id: number; target_name: string }>;
+  for (const row of renderRows) {
+    let set = rendersByFile.get(row.source_file_id);
+    if (!set) {
+      set = new Set();
+      rendersByFile.set(row.source_file_id, set);
+    }
+    set.add(row.target_name);
+  }
+  const countSharedRenders = (fileA: number, fileB: number): number => {
+    const setA = rendersByFile.get(fileA);
+    const setB = rendersByFile.get(fileB);
+    if (!setA || !setB || setA.size === 0 || setB.size === 0) return 0;
+    const [smaller, larger] = setA.size <= setB.size ? [setA, setB] : [setB, setA];
+    let count = 0;
+    for (const target of smaller) {
+      if (larger.has(target)) count++;
+    }
+    return count;
+  };
 
   // Tier 1 shortlist: >= 2 shared symbols, OR 1 shared symbol + >= 3 shared renders,
   // OR 1 substantial shared pure function/composable (>= 180 chars) verified by strict body similarity.
@@ -179,8 +220,7 @@ export function computeDuplicateCandidates(
 
   const shortlist = [...pairMap.values()]
     .map((pair) => {
-      const renderRow = sharedRenderStmt.get(pair.fileIds[0], pair.fileIds[1]) as { cnt: number } | null;
-      const sharedRenderCount = renderRow?.cnt ?? 0;
+      const sharedRenderCount = countSharedRenders(pair.fileIds[0], pair.fileIds[1]);
       return { pair, sharedRenderCount };
     })
     .filter(
@@ -218,6 +258,7 @@ export function computeDuplicateCandidates(
     return cached;
   };
 
+  const directImportEdges = buildDirectImportEdgeSet(db, packageKey);
   const results: DuplicateCandidateItem[] = shortlist
     .map(({ pair, sharedRenderCount }) => {
       const sharedSymbols = [...pair.sharedSymbols.keys()].sort();
@@ -240,6 +281,26 @@ export function computeDuplicateCandidates(
       // Guard against false positives on shared interface/adapter method names or shared UI primitives
       // when zero symbols pass body-similarity verification.
       if (verifiedSimilarSymbols.length === 0) {
+        return null;
+      }
+
+      // Guard against false positives when every verified match is purely a type/interface/enum shape.
+      const hasNonTypeVerified = verifiedSimilarSymbols.some((symName) => {
+        const [occA, occB] = pair.sharedSymbols.get(symName)!;
+        return !TYPE_ONLY_SYMBOL_KINDS.has(occA.symbolKind) || !TYPE_ONLY_SYMBOL_KINDS.has(occB.symbolKind);
+      });
+      if (!hasNonTypeVerified) {
+        return null;
+      }
+
+      // Guard against thin facade delegation where one file directly imports/re-exports the other.
+      const firstOcc = pair.sharedSymbols.get(verifiedSimilarSymbols[0]!)!;
+      const fileIdA = firstOcc[0].fileId;
+      const fileIdB = firstOcc[1].fileId;
+      const isDirectFacadePair =
+        directImportEdges.has(`${fileIdA}->${fileIdB}`) ||
+        directImportEdges.has(`${fileIdB}->${fileIdA}`);
+      if (isDirectFacadePair && sharedRenderCount === 0) {
         return null;
       }
 

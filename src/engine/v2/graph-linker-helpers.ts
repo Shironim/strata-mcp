@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite';
-import { defaultPluginRegistry } from '../../plugins';
-import type { NuxtAutoImportEntry } from '../../plugins/nuxt-auto-imports';
+import { getDefaultPluginRegistry } from '../../contracts/plugin-registry';
+import type { NuxtAutoImportEntry } from '../../contracts/nuxt-auto-imports';
 
 export interface NuxtAutoImportMaps {
   /** packageId -> componentName -> normalized absolute target path */
@@ -124,7 +124,7 @@ export function loadPluginAutoImports(db: Database): NuxtAutoImportMaps {
     .query('SELECT id, root_path FROM packages')
     .all() as Array<{ id: number; root_path: string }>;
 
-  const pluginsWithAutoImports = defaultPluginRegistry
+  const pluginsWithAutoImports = getDefaultPluginRegistry()
     .list()
     .filter((plugin) => typeof plugin.collectPackageAutoImports === 'function');
 

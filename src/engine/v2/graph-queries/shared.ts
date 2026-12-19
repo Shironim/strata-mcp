@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { lineStarts, positionFromLineStarts } from '../../../utils/source-position';
 import { NotFoundError, ValidationError } from '../errors';
 import {
+  createUnindexedFileNotFoundError,
   formatSourceRef,
   resolveIndexedPathWithinWorkspace,
   shortHash,
@@ -118,7 +119,7 @@ export function resolveTarget(
          WHERE f.path = ?`
       )
       .get(absFile) as { file_id: number; file_path: string; package_key: string } | null;
-    if (!fileRow) throw new NotFoundError(`Indexed file not found: "${absFile}"`);
+    if (!fileRow) throw createUnindexedFileNotFoundError(absRoot, absFile);
 
     if (target.line !== undefined) {
       const raw = readFileSync(absFile, 'utf8');

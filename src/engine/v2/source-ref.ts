@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { canonicalizePath, resolveRealOrExistingAncestor } from '../path-resolver';
-import { ValidationError, WorkspaceBoundaryError } from './errors';
+import { isIgnoredDirName, loadWorkspaceIgnoreMatcher } from '../workspace-policy';
+import { NotFoundError, ValidationError, WorkspaceBoundaryError } from './errors';
 
 export { resolveRealOrExistingAncestor };
 
@@ -134,4 +135,30 @@ export function resolveIndexedPathWithinWorkspace(
   }
 
   return candidate;
+}
+
+/**
+ * Builds a deterministic NotFoundError explaining why an existing or missing
+ * workspace file is absent from the indexed graph (e.g. ignored directory or ignore file).
+ */
+export function createUnindexedFileNotFoundError(absRoot: string, targetFile: string): NotFoundError {
+  if (!existsSync(targetFile)) {
+    return new NotFoundError(`File not found: "${targetFile}"`);
+  }
+  const rel = relative(absRoot, targetFile).replace(/\\/g, '/').replace(/^\/+/, '');
+  const segments = rel.split('/').slice(0, -1);
+  const ignoredDir = segments.find((seg) => isIgnoredDirName(seg));
+  if (ignoredDir) {
+    return new NotFoundError(
+      `File "${rel}" is not indexed because it is inside ignored directory "${ignoredDir}/" (use read_slice for direct source access).`
+    );
+  }
+  if (rel && !rel.startsWith('..') && loadWorkspaceIgnoreMatcher(absRoot).ignores(rel)) {
+    return new NotFoundError(
+      `File "${rel}" is not indexed because it matches .gitignore or .strataignore (use read_slice for direct source access).`
+    );
+  }
+  return new NotFoundError(
+    `File is not indexed as a supported source file: "${targetFile}" (use read_slice for direct source access).`
+  );
 }

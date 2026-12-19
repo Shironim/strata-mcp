@@ -40,6 +40,7 @@ Initialize .strata/graph.db (Schema v3), local MCP configs, and agent skills.
 Options:
   --harness, --agent <name>  Target harness (antigravity | claude | codex | opencode | all | skip)
   -y, --yes                  Skip interactive prompts, auto-accept defaults
+  -f, --force                Force full re-index instead of incremental sync
   -p, --path <dir>           Target directory (default: .)
 `);
       break;

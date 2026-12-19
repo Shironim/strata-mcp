@@ -1,7 +1,7 @@
 import { existsSync, watch, type FSWatcher } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import type { Ignore } from 'ignore';
-import { defaultPluginRegistry } from '../../plugins';
+import { getDefaultPluginRegistry } from '../../contracts/plugin-registry';
 import {
   isIgnoredDirName,
   isWorkspaceConfigFile,
@@ -89,7 +89,7 @@ export class WorkspaceSyncCoordinator {
     const existing = this.watched.get(absRoot);
     if (existing?.watcherActive) return true;
 
-    const supportedExts = defaultPluginRegistry.supportedExtensions();
+    const supportedExts = getDefaultPluginRegistry().supportedExtensions();
     const state: WatchedWorkspaceState = existing ?? {
       absRoot,
       watcher: null,
@@ -178,7 +178,9 @@ export class WorkspaceSyncCoordinator {
     if (!state || state.needsFullSync) return;
     const base = basename(filePath);
     if (isWorkspaceConfigTrigger(base)) {
-      if (base !== '.gitignore' && base !== '.strataignore') {
+      if (base === '.gitignore' || base === '.strataignore') {
+        state.ignoreMatcher = loadWorkspaceIgnoreMatcher(absRoot);
+      } else {
         this.semanticPool.invalidateWorkspace(absRoot);
       }
       state.needsFullSync = true;

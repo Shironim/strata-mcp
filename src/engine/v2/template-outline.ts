@@ -1,9 +1,9 @@
-import { defaultPluginRegistry } from '../../plugins';
-import type { SfcTemplateAnalysis } from '../../plugins/types';
+import { getDefaultPluginRegistry } from '../../contracts/plugin-registry';
+import type { SfcTemplateAnalysis } from '../../contracts/plugin-types';
 import { computeJsxBlockMetrics } from '../sfc-metrics';
 
 export { computeJsxBlockMetrics };
-export type { SfcTemplateAnalysis, TemplateOutlineItem, TemplateOutlineKind } from '../../plugins/types';
+export type { SfcTemplateAnalysis, TemplateOutlineItem, TemplateOutlineKind } from '../../contracts/plugin-types';
 
 /**
  * Multi-framework block metrics (`script`, `scriptSetup`, `template`, `style`)
@@ -13,7 +13,7 @@ export function extractSfcTemplateAnalysis(
   rawContent: string,
   filePath: string
 ): SfcTemplateAnalysis {
-  const plugin = defaultPluginRegistry.resolveForFile(filePath);
+  const plugin = getDefaultPluginRegistry().resolveForFile(filePath);
   const extracted = plugin?.extractTemplateOutline?.(rawContent, filePath);
   if (extracted) {
     return extracted;

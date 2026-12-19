@@ -1,4 +1,4 @@
-import type { Tier1TemplateComponentUsage } from '../../../plugins/types';
+import type { Tier1TemplateComponentUsage } from '../../../contracts/plugin-types';
 import { posFromStarts } from './ast-utils';
 import type { Tier1ExtractionContext } from './types';
 

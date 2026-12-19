@@ -60,7 +60,7 @@ export interface ExtractedEdge {
 }
 
 import type ts from 'typescript';
-import type { VirtualDocument } from '../../../plugins/types';
+import type { VirtualDocument } from '../../../contracts/plugin-types';
 
 export interface ImportBinding {
   targetFilePath?: string;

@@ -73,7 +73,7 @@ const RAW_V2_TOOL_CATALOG: StrataToolSpec[] = [
   {
     name: 'map_workspace',
     description:
-      'Start here to orient in a frontend workspace or monorepo without reading file bodies. Supports 6 views: overview, packages, routes, files, flows (outbound HTTP/Inertia), and health (8 architectural signals + snapshots), and opens Strata Explorer UI when supported.',
+      'Start here to orient in a frontend workspace or monorepo without reading file bodies. Supports 6 views: overview, packages, routes, files, flows (outbound HTTP/Inertia), and health (10 architectural signals + snapshots), and opens Strata Explorer UI when supported.',
     annotations: READ_ONLY_ANNOTATIONS,
     _meta: {
       ui: {

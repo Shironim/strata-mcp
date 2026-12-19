@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
+import '../plugins';
+import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { AnalysisSupervisor } from '../analysis-supervisor';
-import { createEngineRuntimeContainer } from '../engine/v2';
-import { createMcpServer } from '../mcp';
+import { createEngineRuntimeContainer, type EngineRuntimeContainer } from '../engine/v2';
 import { STRATA_VERSION } from '../version';
 import {
   appendStrataDaemonLog,
@@ -122,11 +123,22 @@ export function unlinkOwnedDaemonFiles(
   }
 }
 
+export interface StrataDaemonSessionOptions {
+  supervisor: AnalysisSupervisor;
+  runtime: EngineRuntimeContainer;
+  syncCoordinator: EngineRuntimeContainer['syncCoordinator'];
+  daemonSession: boolean;
+  sessionId: string;
+  clientCwd: string;
+  allowedRoot?: string;
+}
+
 export async function runStrataDaemonServer(options: {
   paths?: StrataDaemonPaths;
   idleMs?: number;
   buildHash?: string;
-} = {}): Promise<void> {
+  createServer: (sessionOptions: StrataDaemonSessionOptions) => Server;
+}): Promise<void> {
   const paths = options.paths ?? getStrataDaemonPaths();
   const idleMs = options.idleMs ?? resolveStrataDaemonIdleMs();
   const buildHash = options.buildHash ?? computeStrataBuildHash();
@@ -170,8 +182,12 @@ export async function runStrataDaemonServer(options: {
 
     try {
       await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-        if (activeSessions.size === 0) resolve();
+        const closeTimer = activeSessions.size === 0 ? setTimeout(resolve, 500) : undefined;
+        closeTimer?.unref?.();
+        server.close(() => {
+          if (closeTimer) clearTimeout(closeTimer);
+          resolve();
+        });
       });
       await Promise.allSettled([...activeSessions].map((s) => s.close()));
       await sharedSupervisor.close();
@@ -296,7 +312,7 @@ export async function runStrataDaemonServer(options: {
         const allowedRoot =
           typeof hello.allowedRoot === 'string' && hello.allowedRoot ? hello.allowedRoot : undefined;
 
-        const mcpServer = createMcpServer({
+        const mcpServer = options.createServer({
           supervisor: sharedSupervisor,
           runtime: daemonRuntime,
           syncCoordinator: daemonRuntime.syncCoordinator,

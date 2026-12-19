@@ -3,7 +3,7 @@ export {
   parseNuxtComponentsDts,
   parseNuxtImportsDts,
   type NuxtAutoImportEntry,
-} from '../../plugins/nuxt-auto-imports';
+} from '../../contracts/nuxt-auto-imports';
 import {
   addTargetRef,
   deriveComponentNames,

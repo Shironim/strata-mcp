@@ -32,7 +32,13 @@ export interface ParallelParseResult {
 }
 
 function resolveWorkerScriptUrl(): URL | null {
-  const candidates = ['./parse-worker.ts', './parse-worker.js', './engine/v2/parse-worker.js'];
+  const candidates = [
+    '../../worker-bootstrap.ts',
+    '../../worker-bootstrap.js',
+    './parse-worker.ts',
+    './parse-worker.js',
+    './engine/v2/parse-worker.js',
+  ];
   for (const rel of candidates) {
     try {
       const url = new URL(rel, import.meta.url);

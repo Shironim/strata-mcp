@@ -1,3 +1,7 @@
+import {
+  registerDefaultPluginRegistry,
+  type PluginRegistryPort,
+} from '../contracts/plugin-registry';
 import type { FrameworkPlugin, FrontendFrameworkId, VirtualDocument } from './types';
 import { hashSourceContent } from './virtual-doc';
 import { vuePlugin } from './vue';
@@ -5,7 +9,7 @@ import { sveltePlugin } from './svelte';
 import { astroPlugin } from './astro';
 import { reactPlugin } from './react';
 
-export class FrameworkPluginRegistry {
+export class FrameworkPluginRegistry implements PluginRegistryPort {
   private readonly plugins: FrameworkPlugin[] = [];
   private readonly byId = new Map<FrontendFrameworkId, FrameworkPlugin>();
 
@@ -61,3 +65,5 @@ export const defaultPluginRegistry = new FrameworkPluginRegistry([
   astroPlugin,
   reactPlugin,
 ]);
+
+registerDefaultPluginRegistry(defaultPluginRegistry);

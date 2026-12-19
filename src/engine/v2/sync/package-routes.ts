@@ -1,5 +1,5 @@
-import { defaultPluginRegistry } from '../../../plugins';
-import type { FrontendFrameworkId } from '../../../plugins/types';
+import { getDefaultPluginRegistry } from '../../../contracts/plugin-registry';
+import type { FrontendFrameworkId } from '../../../contracts/plugin-types';
 import type { RouteFramework, RouteInfo, RouteManifestResult } from '../../../types';
 import { computeRouteSummaries, extractRouteParams, scanRoutes } from '../../routes';
 import { resolveProjectOwnership } from '../../project-ownership';
@@ -35,7 +35,7 @@ export async function scanPackageRouteManifest(
   files: string[] = []
 ): Promise<RouteManifestResult> {
   const pluginId = pkg.router ? ROUTER_TO_PLUGIN[pkg.router] : undefined;
-  const plugin = pluginId ? defaultPluginRegistry.getById(pluginId) : undefined;
+  const plugin = pluginId ? getDefaultPluginRegistry().getById(pluginId) : undefined;
 
   if (plugin?.scanPackageRoutes) {
     const entries = await plugin.scanPackageRoutes(pkg.rootPath, files);

@@ -14,6 +14,10 @@ import {
 } from '../../src/engine/path-resolver';
 import { collectPackageSourceFiles } from '../../src/engine/v2/semantic/language-host';
 import { createCallerEndpointResolver } from '../../src/engine/v2/http-boundaries';
+import { mapWorkspace } from '../../src/engine/v2/workspace-map-service';
+import { inspectFile } from '../../src/engine/v2/file-inspection-service';
+import { queryGraph } from '../../src/engine/v2/graph-query-service';
+import { formatWorkspaceMapText } from '../../src/tools/v2/formatters/workspace-map';
 
 describe('Audit regression guards', () => {
   const tempDirs: string[] = [];
@@ -146,5 +150,123 @@ describe('Audit regression guards', () => {
 
     expect(resolved).toHaveLength(1);
     expect(resolved[0].url).toBe('/api/v1/items/$&/$1/$$');
+  });
+
+  test('P1: computeOrphanFiles excludes CLI entrypoints from package.json bin/scripts and shebang files', async () => {
+    const projectDir = await mkdtemp(join(tmpdir(), 'strata-audit-cli-orphan-'));
+    tempDirs.push(projectDir);
+
+    await mkdir(join(projectDir, 'src', 'cli'), { recursive: true });
+    await writeFile(
+      join(projectDir, 'package.json'),
+      JSON.stringify({
+        name: 'cli-app',
+        main: 'dist/index.js',
+        bin: {
+          'cli-direct': 'src/cli/bin-entry.ts',
+        },
+        scripts: {
+          build: 'bun build ./src/cli/index.ts --outfile dist/cli.js',
+          start: 'bun run src/cli/runner.ts',
+        },
+      })
+    );
+    await writeFile(join(projectDir, 'src', 'index.ts'), 'export const lib = 1;\n');
+    await writeFile(join(projectDir, 'src', 'cli', 'index.ts'), 'export function mainCli() { return 1; }\n');
+    await writeFile(join(projectDir, 'src', 'cli', 'bin-entry.ts'), 'export const binEntry = true;\n');
+    await writeFile(join(projectDir, 'src', 'cli', 'runner.ts'), 'export const runner = true;\n');
+    await writeFile(
+      join(projectDir, 'src', 'shebang-only.ts'),
+      '#!/usr/bin/env bun\nexport const shebangEntry = true;\n'
+    );
+    await writeFile(join(projectDir, 'src', 'dead-helper.ts'), 'export const unusedHelper = 42;\n');
+
+    const env = await mapWorkspace({
+      workspaceRoot: projectDir,
+      view: 'health',
+      categories: ['orphanFiles'],
+    });
+
+    const orphanRelPaths = (env.data.health?.orphanFiles ?? []).map((o) => o.relPath);
+    expect(orphanRelPaths).not.toContain('src/cli/index.ts');
+    expect(orphanRelPaths).not.toContain('src/cli/bin-entry.ts');
+    expect(orphanRelPaths).not.toContain('src/cli/runner.ts');
+    expect(orphanRelPaths).not.toContain('src/shebang-only.ts');
+    expect(orphanRelPaths).toContain('src/dead-helper.ts');
+  });
+
+  test('P1: inspectFile and queryGraph report ignored directory clearly for unindexed scripts/ files', async () => {
+    const projectDir = await mkdtemp(join(tmpdir(), 'strata-audit-ignored-file-'));
+    tempDirs.push(projectDir);
+
+    await mkdir(join(projectDir, 'src'), { recursive: true });
+    await mkdir(join(projectDir, 'scripts'), { recursive: true });
+    await writeFile(join(projectDir, 'package.json'), JSON.stringify({ name: 'ignored-test-app' }));
+    await writeFile(join(projectDir, 'src', 'index.ts'), 'export const ok = true;\n');
+    await writeFile(join(projectDir, 'scripts', 'package-smoke.ts'), 'export function runSmoke() { return 1; }\n');
+
+    await expect(
+      inspectFile({
+        workspaceRoot: projectDir,
+        path: 'scripts/package-smoke.ts',
+      })
+    ).rejects.toThrow(/ignored directory "scripts\/"/);
+
+    await expect(
+      queryGraph({
+        workspaceRoot: projectDir,
+        query: 'references',
+        target: { file: 'scripts/package-smoke.ts', line: 1 },
+      })
+    ).rejects.toThrow(/ignored directory "scripts\/"/);
+  });
+
+  test('P2: formatWorkspaceMapText omits empty UNUSED COMPONENT CANDIDATES (0) on non-UI health view', async () => {
+    const projectDir = await mkdtemp(join(tmpdir(), 'strata-audit-non-ui-health-'));
+    tempDirs.push(projectDir);
+
+    await mkdir(join(projectDir, 'src'), { recursive: true });
+    await writeFile(join(projectDir, 'package.json'), JSON.stringify({ name: 'non-ui-cli' }));
+    await writeFile(join(projectDir, 'src', 'index.ts'), 'export const version = "1.0.0";\n');
+
+    const env = await mapWorkspace({
+      workspaceRoot: projectDir,
+      view: 'health',
+    });
+
+    expect(env.data.health?.unusedComponents).toEqual([]);
+    const text = formatWorkspaceMapText(env);
+    expect(text).not.toContain('UNUSED COMPONENT CANDIDATES (0):');
+  });
+
+  test('P1: dynamic import() creates imports edge and excludes lazy-loaded module from orphanFiles', async () => {
+    const projectDir = await mkdtemp(join(tmpdir(), 'strata-audit-dyn-import-'));
+    tempDirs.push(projectDir);
+
+    await mkdir(join(projectDir, 'src'), { recursive: true });
+    await writeFile(join(projectDir, 'package.json'), JSON.stringify({ name: 'dyn-import-app' }));
+    await writeFile(
+      join(projectDir, 'src', 'index.ts'),
+      `export async function run() {\n  const mod = await import('./lazy-cmd');\n  return mod.execute();\n}\n`
+    );
+    await writeFile(
+      join(projectDir, 'src', 'lazy-cmd.ts'),
+      `export function execute() { return 'ok'; }\n`
+    );
+
+    const env = await mapWorkspace({
+      workspaceRoot: projectDir,
+      view: 'health',
+      categories: ['orphanFiles'],
+    });
+    const orphanRelPaths = (env.data.health?.orphanFiles ?? []).map((o) => o.relPath);
+    expect(orphanRelPaths).not.toContain('src/lazy-cmd.ts');
+
+    const refs = await queryGraph({
+      workspaceRoot: projectDir,
+      query: 'references',
+      target: { file: 'src/lazy-cmd.ts' },
+    });
+    expect(refs.data.items.some((item) => item.relPath === 'src/index.ts')).toBe(true);
   });
 });

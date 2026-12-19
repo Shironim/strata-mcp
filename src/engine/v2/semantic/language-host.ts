@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, extname, join, relative } from 'node:path';
 import ts from 'typescript';
-import { defaultPluginRegistry } from '../../../plugins';
+import { getDefaultPluginRegistry } from '../../../contracts/plugin-registry';
 import { canonicalizePath, isPathWithinPrefix } from '../../path-resolver';
 import { isIgnoredDirName, loadWorkspaceIgnoreMatcher } from '../../workspace-policy';
 import {
@@ -41,7 +41,7 @@ declare namespace JSX {
 const SFC_EXTENSIONS = new Set(['.vue', '.svelte', '.astro']);
 
 export function collectPackageSourceFiles(packageRoot: string, maxFiles = 4000): string[] {
-  const supported = defaultPluginRegistry.supportedExtensions();
+  const supported = getDefaultPluginRegistry().supportedExtensions();
   const out: string[] = [];
   const ignoreMatcher = loadWorkspaceIgnoreMatcher(packageRoot);
   const visitedDirs = new Set<string>();
@@ -218,7 +218,7 @@ export function createStrataLanguageServiceHost(params: CreateLanguageHostParams
     }
   }
 
-  const supportedExts = defaultPluginRegistry.supportedExtensions();
+  const supportedExts = getDefaultPluginRegistry().supportedExtensions();
 
   const syncScriptFile = (filePath: string): boolean => {
     const abs = canonicalizePath(stripVirtualTsxSuffix(filePath));

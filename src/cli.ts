@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import './plugins';
 import { resolve } from 'node:path';
 import {
   defaultSemanticPool,
@@ -37,8 +38,11 @@ export async function main(argv: string[] = process.argv.slice(2)) {
   const { flags, positional } = parseArgs(argv);
 
   if (flags['daemon-worker'] || flags.daemonWorker) {
-    const { runStrataDaemonServer } = await import('./daemon/daemon-server');
-    await runStrataDaemonServer();
+    const [{ runStrataDaemonServer }, { createMcpServer }] = await Promise.all([
+      import('./daemon/daemon-server'),
+      import('./mcp'),
+    ]);
+    await runStrataDaemonServer({ createServer: createMcpServer });
     return;
   }
 
@@ -84,17 +88,18 @@ export async function main(argv: string[] = process.argv.slice(2)) {
 
   switch (command) {
       case 'init': {
-        const targetDir = parseStringFlag(flags.path ?? flags.p) ?? positional[1] ?? process.cwd();
+        const targetDir = parseStringFlag(flags.path ?? flags.p ?? flags.root) ?? positional[1] ?? process.cwd();
         await handleStrataInit({
           cwd: resolve(targetDir),
           harness: parseStringFlag(flags.harness ?? flags.agent),
           yes: Boolean(flags.yes || flags.y),
+          force: Boolean(flags.force || flags.f),
         });
         break;
       }
 
       case 'sync': {
-        const targetDir = resolve(parseStringFlag(flags.path ?? flags.p) ?? positional[1] ?? process.cwd());
+        const targetDir = resolve(parseStringFlag(flags.path ?? flags.p ?? flags.root) ?? positional[1] ?? process.cwd());
         await handleStrataSync({
           cwd: targetDir,
           packageKey: parseStringFlag(flags.package),
@@ -105,7 +110,7 @@ export async function main(argv: string[] = process.argv.slice(2)) {
       }
 
       case 'map': {
-        const root = resolve(parseStringFlag(flags.path ?? flags.p) ?? positional[1] ?? process.cwd());
+        const root = resolve(parseStringFlag(flags.path ?? flags.p ?? flags.root) ?? positional[1] ?? process.cwd());
         const categories = parseStringList(flags.categories);
         const excludeGlob = parseStringList(flags['exclude-glob']);
         const expectedRevision = parseStringFlag(flags['expected-revision']);
@@ -139,7 +144,7 @@ export async function main(argv: string[] = process.argv.slice(2)) {
           console.error('Error: Please provide a target file path. Example: strata inspect src/Button.vue');
           process.exit(1);
         }
-        const root = resolve(parseStringFlag(flags.path ?? flags.p) ?? process.cwd());
+        const root = resolve(parseStringFlag(flags.path ?? flags.p ?? flags.root) ?? process.cwd());
         const sections = parseStringList(flags.sections);
         const expectedRevision = parseStringFlag(flags['expected-revision']);
         const maxBytes = parseSafePositiveInt(flags['max-bytes']);
@@ -164,7 +169,7 @@ export async function main(argv: string[] = process.argv.slice(2)) {
           );
           process.exit(1);
         }
-        const root = resolve(parseStringFlag(flags.path ?? flags.p) ?? process.cwd());
+        const root = resolve(parseStringFlag(flags.path ?? flags.p ?? flags.root) ?? process.cwd());
         const file = parseStringFlag(flags.file) ?? positional[2];
         const packages = parseStringList(flags.package);
         const excludePaths = parseStringList(flags['exclude-paths']);
@@ -212,7 +217,7 @@ export async function main(argv: string[] = process.argv.slice(2)) {
       }
 
       case 'read': {
-        const root = resolve(parseStringFlag(flags.path ?? flags.p) ?? process.cwd());
+        const root = resolve(parseStringFlag(flags.path ?? flags.p ?? flags.root) ?? process.cwd());
         const linesRaw = parseStringFlag(flags.lines);
         let lines: [number, number] | undefined;
         if (linesRaw) {
@@ -260,7 +265,7 @@ export async function main(argv: string[] = process.argv.slice(2)) {
           console.error('Error: Please provide a search query. Example: strata search formatOrderTotal');
           process.exit(1);
         }
-        const root = resolve(parseStringFlag(flags.path ?? flags.p) ?? process.cwd());
+        const root = resolve(parseStringFlag(flags.path ?? flags.p ?? flags.root) ?? process.cwd());
         const symbolKinds = parseStringList(flags['symbol-kinds']);
         const expectedRevision = parseStringFlag(flags['expected-revision']);
         const maxBytes = parseSafePositiveInt(flags['max-bytes']);
@@ -286,7 +291,7 @@ export async function main(argv: string[] = process.argv.slice(2)) {
 
       case 'stats':
       case 'telemetry': {
-        const targetDir = resolve(parseStringFlag(flags.path ?? flags.p) ?? positional[1] ?? process.cwd());
+        const targetDir = resolve(parseStringFlag(flags.path ?? flags.p ?? flags.root) ?? positional[1] ?? process.cwd());
         const days = parseSafePositiveInt(flags.days) ?? 7;
         const summary = StrataTelemetry.getSummary(targetDir, { days });
         if (isJson) {

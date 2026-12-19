@@ -184,3 +184,51 @@ test('computes contextSavingsPercent when source_bytes is recorded', () => {
   expect(summary.totalSourceBytes).toBe(2000);
   expect(summary.contextSavingsPercent).toBe(90);
 });
+
+test('persists sanitized scalar domain fields such as verification_tier and drops nested values', () => {
+  StrataTelemetry.recordToolResponse(
+    {
+      event: 'tool_call_completed',
+      tool: 'map_workspace',
+      duration_ms: 8,
+      status: 'success',
+      input: { view: 'health' },
+      domain: {
+        verification_tier: 'graph',
+        ok: true,
+        count: 3,
+        nested: { secret: 'must-be-dropped' },
+        long_value: 'v'.repeat(128),
+      },
+    },
+    { content: [{ type: 'text', text: 'VERIFICATION: tier=graph' }] },
+    root
+  );
+
+  const [entry] = entries();
+  expect(entry.domain).toEqual({
+    verification_tier: 'graph',
+    ok: true,
+    count: 3,
+    long_value: 'v'.repeat(64),
+  });
+  expect(Buffer.byteLength(JSON.stringify(entry))).toBeLessThanOrEqual(4095);
+});
+
+test('dispatcher records domain.verification_tier for format=json responses where verification is a string', async () => {
+  writeFileSync(join(root, 'package.json'), '{"dependencies":{"vue":"3"}}');
+  writeFileSync(join(root, 'App.vue'), '<template><div /></template>');
+  const server = createMcpServer();
+  try {
+    const handler = (server as any)._requestHandlers.get('tools/call');
+    await handler({
+      method: 'tools/call',
+      params: { name: 'map_workspace', arguments: { root, view: 'flows', format: 'json', trace_id: 'json-tier-trace' } },
+    });
+    const entry = entries().at(-1);
+    expect(entry.trace_id).toBe('json-tier-trace');
+    expect(entry.domain?.verification_tier).toBe('graph');
+  } finally {
+    await server.close();
+  }
+}, 30000);

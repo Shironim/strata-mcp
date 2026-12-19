@@ -1,6 +1,6 @@
 import { basename, dirname, extname, relative } from 'node:path';
 import ts from 'typescript';
-import { defaultPluginRegistry, hashSourceContent } from '../../plugins';
+import { getDefaultPluginRegistry, hashSourceContent } from '../../contracts/plugin-registry';
 import { lineStarts } from '../../utils/source-position';
 import { parseTypeScript } from '../source-parser';
 import {
@@ -44,7 +44,7 @@ export function extractTier1File(
   importCache?: Map<string, string | undefined>,
   knownFiles?: ReadonlySet<string>
 ): Tier1ExtractionResult | null {
-  const plugin = defaultPluginRegistry.resolveForFile(filePath);
+  const plugin = getDefaultPluginRegistry().resolveForFile(filePath);
   if (!plugin) return null;
 
   const contentHash = precomputedHash ?? hashSourceContent(rawContent);
