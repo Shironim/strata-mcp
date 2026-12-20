@@ -1,6 +1,6 @@
 {
   "name": "@dimassetoid/strata-mcp",
-  "version": "0.14.5",
+  "version": "0.15.0",
   "description": "Static and semantic code analysis MCP server and CLI for AI coding agents across Vue, Nuxt, React, Next.js, Svelte, and Astro codebases.",
   "type": "module",
   "main": "dist/index.js",
@@ -28,12 +28,18 @@
     "access": "public"
   },
   "scripts": {
-    "test": "bun test",
+    "test": "bun test tests/core tests/cli tests/memory tests/sfc tests/*.test.ts",
+    "test:ci": "bun test tests/core tests/cli tests/memory tests/sfc tests/*.test.ts",
+    "test:local": "bun test tests/integration",
     "build": "bun run scripts/build.ts",
     "compile:all": "bun run scripts/compile.ts",
     "prepublishOnly": "bun run typecheck && bun run build && bun test",
     "postinstall": "node scripts/postinstall.mjs || true",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint . --max-warnings=0",
+    "deadcode": "knip",
+    "dupcheck": "jscpd --min-lines 15 --threshold 5 --ignore \"**/node_modules/**,**/dist/**,**/build/**,**/.strata/**,**/tests/**,**/*.test.*,**/*.spec.*\" src scripts",
+    "gate:check": "bun run lint && bun run typecheck && bun run test"
   },
   "repository": {
     "type": "git",
@@ -72,8 +78,17 @@
     "svelte": "^5.57.2"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/bun": "^1.4.0",
     "@types/node": "^22.13.5",
-    "typescript": "^5.7.3"
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "eslint-import-resolver-typescript": "^4.4.6",
+    "eslint-plugin-import-x": "^4.20.4",
+    "eslint-plugin-unused-imports": "^4.4.1",
+    "jscpd": "^5.4.4",
+    "knip": "^6.57.0",
+    "typescript": "^5.7.3",
+    "typescript-eslint": "^8.76.0"
   }
 }

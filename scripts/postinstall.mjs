@@ -17,6 +17,7 @@ function printBanner() {
   const dim = '\x1b[2m';
   const reset = '\x1b[0m';
 
+  // eslint-disable-next-line no-console
   console.log(`
 ${cyan}┌────────────────────────────────────────────────────────────────────────┐
 │                                                                        │

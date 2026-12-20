@@ -16,6 +16,7 @@ const result = await Bun.build({
   ],
   outdir,
   target: 'bun',
+  format: 'esm',
   external: ['@modelcontextprotocol/sdk'],
   plugins: [createMockConsolidatePlugin()],
   define: analysisBuildDefines(root),

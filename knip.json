@@ -1,0 +1,14 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "entry": [
+    "src/index.ts",
+    "src/cli.ts",
+    "src/worker-bootstrap.ts",
+    "src/ui/explorer-client.ts",
+    "src/engine/v2/parse-worker.ts",
+    "scripts/*.ts",
+    "tests/**/*.test.ts"
+  ],
+  "project": ["src/**/*.ts", "scripts/**/*.ts"],
+  "tags": ["-public"]
+}
