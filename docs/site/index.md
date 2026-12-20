@@ -1,7 +1,7 @@
 ---
 title: Introduction
-description: Local static and semantic code analysis MCP server and CLI for Vue, Nuxt, React, Next.js, Svelte, Astro, and Inertia.js.
-badge: v0.14.4
+description: Local static and semantic code analysis MCP server and CLI for Vue, Nuxt, React, Next.js, Angular, Svelte, Astro, and Inertia.js.
+badge: v0.15.0
 ---
 
 **Strata** (`@dimassetoid/strata-mcp`) is a local MCP server and CLI that gives AI coding agents accurate structural and TypeScript-verified context across frontend and fullstack JS/TS repositories without reading entire files.
@@ -41,7 +41,8 @@ See [Installation & CLI](/docs/guide/installation) for Bun/npm/Windows installat
 - **Nuxt**: `pages/`, `app/pages/`, `layers/**/pages/`, layouts, `server/api/` routes, auto-imported components (`Lazy*`), and composables (`use*`, `useState`, `$fetch`, `useFetch`, `useAsyncData`).
 - **React & Next.js**: `.tsx`, `.jsx`, `.ts`, `.js`, `.mts`, `.mjs`, `.cts`, `.cjs` (function/class components, `forwardRef`/`memo`, hooks, Context, Zustand, Nanostores, React Router, `useSWR`, `useQuery`, `'use client'`/`'use server'` directives, App Router, Pages Router, API routes).
 - **Svelte & SvelteKit**: `.svelte`, `.ts`, `.js` (Svelte 5 runes `$state`, `$derived`, `$props`, `$bindable`, Svelte 4 stores, and SvelteKit `+page`/`+layout`/`+server` routes).
-- **Astro**: `.astro` components plus `.astro`, `.md`, `.mdx`, `.ts`, `.js` file-based page and API routes (frontmatter props, slots, component imports, `client:*` islands).
+- **Astro**: `.astro` components plus `.astro`, `.md`, `.mdx`, `.ts`, `.js` file-based page and API routes (frontmatter `interface Props`/`type Props` type enrichment via `enrichContractWithTypes`, slots, component imports, `client:*` islands).
+- **Angular**: `.ts`/`.html` components with `enrichContractWithTypes` support for `@Input`, `@Output`, `input()`, `input.required()`, `output()`, `model()`, and `model.required()`.
 - **Inertia.js**: Vue 3, React, and Svelte pages in `resources/{js,ts}/Pages` (persistent layouts via `defineOptions({ layout })` / `Page.layout`, `router`/`useForm`/`<Link>` + Ziggy `route()` flows, and `usePage()` / `$page.props` shared state).
 
 ## Static Analysis Boundaries

@@ -8,7 +8,7 @@
 [![Database: SQLite WAL](https://img.shields.io/badge/Database-SQLite%20(bun:sqlite)-003B57?logo=sqlite)](https://sqlite.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
-Strata is a local static and semantic analysis MCP server and CLI for Vue, Nuxt, React, Next.js, Svelte, and Astro codebases. Instead of grepping blindly or loading entire files into context, AI coding agents query an embedded SQLite symbol graph (`.strata/graph.db`) paired with a scoped TypeScript Language Service across single-repo apps, fullstack projects, monoliths, and monorepos—100% in-process with zero external binary dependencies.
+Strata is a local static and semantic analysis MCP server and CLI for Vue, Nuxt, React, Next.js, Angular, Svelte, and Astro codebases. Instead of grepping blindly or loading entire files into context, AI coding agents query an embedded SQLite symbol graph (`.strata/graph.db`) paired with a scoped TypeScript Language Service across single-repo apps, fullstack projects, monoliths, and monorepos—100% in-process with zero external binary dependencies.
 
 ---
 
@@ -34,7 +34,8 @@ Strata exposes **12 MCP tools** over the Model Context Protocol (MCP) — 5 core
 | **React.js** | `.tsx`, `.jsx`, `.ts`, `.js` | Function & class components, JSX elements, hooks (`useState`, `useReducer`), Context (`createContext`/`useContext`), React Router, `useSWR`, `useQuery`, Zustand stores |
 | **Next.js** | `.tsx`, `.jsx`, `.ts`, `.js` | App Router (`app/**`), Pages Router (`pages/**`), Server & Client components (`'use client'`), API routes (`app/api/**`) |
 | **Inertia (Vue / React / Svelte)** | `.vue`, `.tsx`, `.jsx`, `.svelte` | `resources/{js,ts}/Pages` routing, persistent layouts, `router` / `useForm` / `<Link>` / `usePage` state & Ziggy `route()` flows |
-| **Astro** | `.astro`, `.ts`, `.js` | Islands architecture (`client:*` directives), component imports, frontmatter props & slots |
+| **Astro** | `.astro`, `.ts`, `.js` | Islands architecture (`client:*` directives), component imports, frontmatter `interface Props` / `type Props` type enrichment (`enrichContractWithTypes`) & slots |
+| **Angular** | `.ts`, `.html` | Component contract enrichment (`enrichContractWithTypes`) for `@Input`, `@Output`, `input()`, `input.required()`, `output()`, `model()`, and `model.required()` |
 | **Svelte (4 & 5)** | `.svelte`, `.ts`, `.js` | Svelte 5 Runes (`$state`, `$derived`, `$props`, `$bindable`), Svelte 4 reactive statements (`$:`), SvelteKit routes (`+page.svelte`, `+server.ts`) |
 
 > **Static Analysis Scope:** Strata analyzes source files and configuration statically—it does not execute the application or guarantee exhaustive runtime coverage. Dynamic expressions, forwarding, and runtime behavior still require verification in your project. See the [Official Documentation](https://strata.dimasseto.id) ([`docs/site/`](docs/site/index.md)) for full tool contracts, response budgets, and known limits.
@@ -133,6 +134,8 @@ cd strata-mcp
 bun install
 
 # Build the Explorer asset used by the MCP integration test
+bun run lint
+bun run typecheck
 bun run build
 bun test
 ```
