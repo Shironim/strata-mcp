@@ -168,7 +168,7 @@ async function configureCodexHooks(
       {
         type: 'command',
         command:
-          'sh -c \'ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)"; case "$ROOT" in */.claude|*/.codex|*/.agents|*/.gemini|*/opencode) ROOT="$(dirname "$ROOT")" ;; esac; for d in .codex .agents; do if [ -x "$ROOT/$d/hooks/strata-post-write.sh" ]; then exec "$ROOT/$d/hooks/strata-post-write.sh" --codex "$@"; fi; done; exit 0\'',
+          'sh -c \'ROOT="${CODEX_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)}"; case "$ROOT" in */.claude|*/.codex|*/.agents|*/.gemini|*/opencode) ROOT="$(dirname "$ROOT")" ;; esac; for d in .codex .agents; do if [ -x "$ROOT/$d/hooks/strata-post-write.sh" ]; then exec "$ROOT/$d/hooks/strata-post-write.sh" --codex "$@"; fi; done; exit 0\'',
         timeout: 10,
       },
     ],
