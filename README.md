@@ -100,7 +100,7 @@ strata init --harness opencode      # OpenCode (opencode.json, .opencode/skills/
 | `strata stats [dir]` | View local MCP telemetry (latency, request counts, errors) |
 | `strata update [version]` | Update `strata` across standalone binary, `bun` global, or `npm` global installs (`--check`, `--json`) |
 
-### Analysis Commands (1:1 with MCP Tools)
+### Analysis Commands (Core 5 Primitives)
 
 | Command | Description |
 |---|---|
@@ -109,6 +109,8 @@ strata init --harness opencode      # OpenCode (opencode.json, .opencode/skills/
 | `strata graph <query> [file]` | Query `definition`, `references`, `call_hierarchy`, `component_tree`, `state_flow`, or `impact` |
 | `strata read [file]` | Read a bounded, hash-verified source slice (`--ref`, `--symbol-id`, `--symbol`, `--block`, `--lines`) |
 | `strata search <query>` | Search symbols, `component_usage`, `prop_usage`, or scoped text |
+
+The remaining 7 tools (`get_wake_up`, `plan_task`, `explain_component`, `get_change_impact`, `get_untested_components`, `remember_decision`, `query_decisions`) are exposed over MCP (`strata serve`).
 
 ---
 
