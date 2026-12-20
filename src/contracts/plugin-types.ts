@@ -7,6 +7,7 @@ export type FrontendFrameworkId =
   | 'next'
   | 'svelte'
   | 'astro'
+  | 'angular'
   | 'ts';
 
 export type VirtualSegmentKind =
@@ -140,9 +141,19 @@ export interface SfcTemplateAnalysis {
   templateOutline: TemplateOutlineItem[];
 }
 
+export interface FrameworkPluginCapabilities {
+  readonly routes: 'supported' | 'partial' | 'unsupported';
+  readonly component: 'supported' | 'partial' | 'unsupported';
+  readonly httpFlows: 'supported' | 'partial' | 'unsupported';
+}
+
 export interface FrameworkPlugin {
   readonly id: FrontendFrameworkId;
   readonly extensions: readonly string[];
+  /** Router identifiers owned by this plugin (used for registry lookup instead of core switch tables). */
+  readonly routers?: readonly string[];
+  /** Explicit support matrix so core engines can surface diagnostics without framework branches. */
+  readonly capabilities?: FrameworkPluginCapabilities;
 
   /** Returns true when this plugin owns the given file path. */
   matchesFile(filePath: string): boolean;
