@@ -134,6 +134,12 @@ function extractReactTier1Facts(filePath: string, rawContent: string): Tier1File
 export const reactPlugin: FrameworkPlugin = {
   id: 'react',
   extensions: REACT_EXTENSIONS,
+  routers: ['next-app', 'next-pages', 'react-router'] as const,
+  capabilities: {
+    routes: 'supported',
+    component: 'partial',
+    httpFlows: 'supported',
+  },
 
   matchesFile(filePath: string): boolean {
     const ext = extname(filePath).toLowerCase();
@@ -331,9 +337,14 @@ export const reactPlugin: FrameworkPlugin = {
       }
     }
 
+    const props = propsType ? extractPropsFromType(checker, sf, propsType) : [];
+    const emits = props
+      .filter((p) => /^on[A-Z]/.test(p.name))
+      .map((p) => ({ name: p.name }));
+
     return {
-      props: propsType ? extractPropsFromType(checker, sf, propsType) : [],
-      emits: [],
+      props,
+      emits,
       slots: baseFacts.slots,
       models: [],
     };

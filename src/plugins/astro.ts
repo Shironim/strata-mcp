@@ -7,8 +7,11 @@ import { blockLineCount as astroBlockLineCount, offsetSpanLines } from '../engin
 import { isOverlayRootComponent } from '../engine/compound-family';
 import { lineStarts } from '../utils/source-position';
 import { classifyTagLandmark } from './template-outline-helpers';
+import { extractPropsFromType } from './ts-prop-helpers';
 import { VirtualDocumentBuilder } from './virtual-doc';
+import ts from 'typescript';
 import type {
+  EnrichedComponentContract,
   FrameworkPlugin,
   ProjectionOmission,
   SfcBlockKind,
@@ -250,6 +253,12 @@ function buildAstroTier1Facts(scan: ReturnType<typeof projectAstroFile>['scan'])
 export const astroPlugin: FrameworkPlugin = {
   id: 'astro',
   extensions: ['.astro'] as const,
+  routers: ['astro'] as const,
+  capabilities: {
+    routes: 'supported',
+    component: 'partial',
+    httpFlows: 'supported',
+  },
 
   matchesFile(filePath: string): boolean {
     return extname(filePath).toLowerCase() === '.astro';
@@ -346,6 +355,28 @@ export const astroPlugin: FrameworkPlugin = {
 
     templateOutline.sort((a, b) => a.startLine - b.startLine);
     return { blockMetrics, templateOutline: templateOutline.slice(0, 40) };
+  },
+
+  enrichContractWithTypes(
+    _doc: VirtualDocument,
+    checker: ts.TypeChecker,
+    sf: ts.SourceFile,
+    baseFacts: Tier1FileFacts,
+  ): EnrichedComponentContract {
+    let props: EnrichedComponentContract['props'] = [];
+    for (const stmt of sf.statements) {
+      if ((ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt)) && stmt.name.text === 'Props') {
+        const propsType = checker.getTypeAtLocation(stmt);
+        props = extractPropsFromType(checker, sf, propsType);
+        break;
+      }
+    }
+    return {
+      props,
+      emits: [],
+      slots: [...baseFacts.slots],
+      models: [],
+    };
   },
 
   async scanPackageRoutes(packageRoot: string) {

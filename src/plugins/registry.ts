@@ -7,6 +7,7 @@ import { hashSourceContent } from './virtual-doc';
 import { vuePlugin } from './vue';
 import { sveltePlugin } from './svelte';
 import { astroPlugin } from './astro';
+import { angularPlugin } from './angular';
 import { reactPlugin } from './react';
 
 export class FrameworkPluginRegistry implements PluginRegistryPort {
@@ -32,6 +33,10 @@ export class FrameworkPluginRegistry implements PluginRegistryPort {
 
   getById(id: FrontendFrameworkId): FrameworkPlugin | undefined {
     return this.byId.get(id);
+  }
+
+  getByRouter(router: string): FrameworkPlugin | undefined {
+    return this.plugins.find((p) => p.routers?.includes(router));
   }
 
   resolveForFile(filePath: string): FrameworkPlugin | undefined {
@@ -63,6 +68,7 @@ export const defaultPluginRegistry = new FrameworkPluginRegistry([
   vuePlugin,
   sveltePlugin,
   astroPlugin,
+  angularPlugin,
   reactPlugin,
 ]);
 

@@ -25,6 +25,12 @@ import type {
 export const vuePlugin: FrameworkPlugin = {
   id: 'vue',
   extensions: ['.vue'] as const,
+  routers: ['nuxt', 'vue-router'] as const,
+  capabilities: {
+    routes: 'supported',
+    component: 'supported',
+    httpFlows: 'supported',
+  },
 
   matchesFile(filePath: string): boolean {
     return extname(filePath).toLowerCase() === '.vue';
@@ -287,36 +293,64 @@ export const vuePlugin: FrameworkPlugin = {
     let runtimeVueProps: EnrichedPropInfo[] | null = null;
     const emits = new Set<string>();
 
+    const propsTypeRef = { value: undefined as ts.Type | undefined };
+    const models = new Set<string>();
+
     const visit = (node: ts.Node) => {
       if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
-        if (node.expression.text === 'defineProps' && !propsType && !runtimeVueProps) {
+        if (node.expression.text === 'defineProps' && !propsTypeRef.value && !runtimeVueProps) {
           const firstTypeArg = node.typeArguments?.[0];
           if (firstTypeArg) {
-            propsType = checker.getTypeFromTypeNode(firstTypeArg);
+            propsTypeRef.value = checker.getTypeFromTypeNode(firstTypeArg);
           } else if (node.arguments.length > 0) {
             const parsed = extractVueRuntimeProps(node.arguments[0]!);
             if (parsed.length > 0) runtimeVueProps = parsed;
-            else propsType = checker.getTypeAtLocation(node);
+            else propsTypeRef.value = checker.getTypeAtLocation(node);
           } else {
-            propsType = checker.getTypeAtLocation(node);
+            propsTypeRef.value = checker.getTypeAtLocation(node);
           }
-        } else if (node.expression.text === 'defineEmits' && node.typeArguments?.length) {
-          const emitsType = checker.getTypeFromTypeNode(node.typeArguments[0]!);
-          for (const prop of checker.getPropertiesOfType(emitsType)) {
-            emits.add(prop.getName());
-          }
-          for (const sig of emitsType.getCallSignatures()) {
-            const firstParam = sig.getParameters()[0];
-            if (firstParam) {
-              const pType = checker.getTypeOfSymbolAtLocation(firstParam, node);
-              if (pType.isStringLiteral()) {
-                emits.add(pType.value);
-              } else if (pType.isUnion()) {
-                for (const u of pType.types) {
-                  if (u.isStringLiteral()) emits.add(u.value);
+        } else if (node.expression.text === 'defineEmits') {
+          if (node.typeArguments?.length) {
+            const emitsType = checker.getTypeFromTypeNode(node.typeArguments[0]!);
+            for (const prop of checker.getPropertiesOfType(emitsType)) {
+              emits.add(prop.getName());
+            }
+            for (const sig of emitsType.getCallSignatures()) {
+              const firstParam = sig.getParameters()[0];
+              if (firstParam) {
+                const pType = checker.getTypeOfSymbolAtLocation(firstParam, node);
+                if (pType.isStringLiteral()) {
+                  emits.add(pType.value);
+                } else if (pType.isUnion()) {
+                  for (const u of pType.types) {
+                    if (u.isStringLiteral()) emits.add(u.value);
+                  }
                 }
               }
             }
+          } else if (node.arguments.length > 0) {
+            const arg = node.arguments[0]!;
+            if (ts.isArrayLiteralExpression(arg)) {
+              for (const el of arg.elements) {
+                if (ts.isStringLiteralLike(el) && el.text) emits.add(el.text);
+              }
+            } else if (ts.isObjectLiteralExpression(arg)) {
+              for (const prop of arg.properties) {
+                if (
+                  (ts.isPropertyAssignment(prop) || ts.isMethodDeclaration(prop)) &&
+                  (ts.isIdentifier(prop.name) || ts.isStringLiteralLike(prop.name))
+                ) {
+                  emits.add(prop.name.text);
+                }
+              }
+            }
+          }
+        } else if (node.expression.text === 'defineModel') {
+          const firstArg = node.arguments[0];
+          if (firstArg && ts.isStringLiteralLike(firstArg) && firstArg.text) {
+            models.add(firstArg.text);
+          } else {
+            models.add('modelValue');
           }
         }
       }
@@ -326,15 +360,15 @@ export const vuePlugin: FrameworkPlugin = {
 
     const props = runtimeVueProps
       ? runtimeVueProps
-      : propsType
-        ? extractPropsFromType(checker, sf, propsType)
+      : propsTypeRef.value
+        ? extractPropsFromType(checker, sf, propsTypeRef.value)
         : [];
 
     return {
       props,
       emits: [...emits].map((name) => ({ name })),
       slots: baseFacts.slots,
-      models: [],
+      models: [...models],
     };
   },
 

@@ -131,6 +131,16 @@ function projectSvelteSfc(
         slots.add(slotName);
       }
 
+      if (node.type === 'RenderTag' && node.expression) {
+        const expr = node.expression;
+        const callee = expr.type === 'CallExpression' || expr.type === 'ChainExpression'
+          ? (expr.expression?.callee ?? expr.callee)
+          : undefined;
+        if (callee?.type === 'Identifier' && typeof callee.name === 'string') {
+          slots.add(callee.name);
+        }
+      }
+
       if (node.type === 'Component') {
         const tagName: string = node.name;
         const tagStart: number = node.start + 1;
@@ -312,6 +322,12 @@ function buildSvelteTier1Facts(scan: ReturnType<typeof projectSvelteSfc>['scan']
 export const sveltePlugin: FrameworkPlugin = {
   id: 'svelte',
   extensions: ['.svelte'] as const,
+  routers: ['sveltekit'] as const,
+  capabilities: {
+    routes: 'supported',
+    component: 'supported',
+    httpFlows: 'supported',
+  },
 
   matchesFile(filePath: string): boolean {
     return extname(filePath).toLowerCase() === '.svelte';
@@ -455,8 +471,8 @@ export const sveltePlugin: FrameworkPlugin = {
     baseFacts: Tier1FileFacts
   ): EnrichedComponentContract {
     let propsType: ts.Type | undefined;
+    const models = new Set<string>();
     const visit = (node: ts.Node) => {
-      if (propsType) return;
       if (
         ts.isVariableDeclaration(node) &&
         node.initializer &&
@@ -464,15 +480,29 @@ export const sveltePlugin: FrameworkPlugin = {
         ts.isIdentifier(node.initializer.expression) &&
         node.initializer.expression.text === '$props'
       ) {
-        if (node.type) {
-          propsType = checker.getTypeFromTypeNode(node.type);
-          return;
+        if (!propsType) {
+          if (node.type) {
+            propsType = checker.getTypeFromTypeNode(node.type);
+          } else if (node.initializer.typeArguments?.[0]) {
+            propsType = checker.getTypeFromTypeNode(node.initializer.typeArguments[0]);
+          }
         }
-        const firstTypeArg = node.initializer.typeArguments?.[0];
-        if (firstTypeArg) {
-          propsType = checker.getTypeFromTypeNode(firstTypeArg);
-          return;
+        if (ts.isObjectBindingPattern(node.name)) {
+          for (const el of node.name.elements) {
+            if (
+              el.initializer &&
+              ts.isCallExpression(el.initializer) &&
+              ts.isIdentifier(el.initializer.expression) &&
+              el.initializer.expression.text === '$bindable'
+            ) {
+              const nameNode = el.propertyName ?? el.name;
+              if (ts.isIdentifier(nameNode) || ts.isStringLiteralLike(nameNode)) {
+                models.add(nameNode.text);
+              }
+            }
+          }
         }
+        return;
       }
       ts.forEachChild(node, visit);
     };
@@ -482,7 +512,7 @@ export const sveltePlugin: FrameworkPlugin = {
       props: propsType ? extractPropsFromType(checker, sf, propsType) : [],
       emits: [],
       slots: baseFacts.slots,
-      models: [],
+      models: [...models],
     };
   },
 

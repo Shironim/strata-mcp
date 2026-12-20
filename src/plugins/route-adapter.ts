@@ -1,5 +1,5 @@
 import { scanRoutes } from '../engine/routes';
-import type { RouteFramework } from '../types';
+import type { RouteFramework } from '../contracts/types';
 import type { RouteEntry } from './types';
 
 const ROUTE_TYPE_MAP: Record<string, RouteEntry['routeType']> = {
