@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
-import { extname, resolve } from 'node:path';
-import { ANALYSIS_FINGERPRINT } from '../../version';
-import { getDefaultPluginRegistry } from '../../contracts/plugin-registry';
+import { resolve } from 'node:path';
+import { ANALYSIS_FINGERPRINT } from '../../contracts/version';
+import { getDefaultPluginRegistry, matchesSupportedExtension } from '../../contracts/plugin-registry';
 import { canonicalizePath } from '../path-resolver';
 import { iterateFiles } from '../collector';
 import { scanPackageRouteManifest } from './sync/package-routes';
-import type { RouteManifestResult } from '../../types';
+import type { RouteManifestResult } from '../../contracts/types';
 import { defaultWarmDbPool } from './schema-v3';
 import { defaultSemanticPool } from './semantic';
 import {
@@ -14,7 +14,7 @@ import {
   type WorkspacePackageInfo,
 } from './workspace-packages';
 import { extractTier1File } from './symbol-extractor';
-import { DEFAULT_PARALLEL_PARSE_THRESHOLD, parseFilesInWorkerPool } from './parse-pool';
+import { createPersistentParsePool, DEFAULT_PARALLEL_PARSE_THRESHOLD, type PersistentParsePool } from './parse-pool';
 import { linkWorkspaceEdges } from './graph-linker';
 import { persistSyncBatch } from './sync/db-writer';
 import { executeDirtySyncV3 } from './sync/dirty-sync';
@@ -255,8 +255,7 @@ export async function syncWorkspaceV3(
         : [];
 
     for await (const rawPath of iterateFiles(pkg.rootPath, { ignoreRoot: absRoot })) {
-      const ext = extname(rawPath).toLowerCase();
-      if (!supportedExts.has(ext)) continue;
+      if (!matchesSupportedExtension(rawPath, supportedExts)) continue;
       const filePath = canonicalizePath(rawPath);
       // Skip files owned by a nested sub-package (O(1) when no nested sub-packages exist)
       if (nestedChildRoots.length > 0) {
@@ -383,6 +382,7 @@ export async function syncWorkspaceV3(
     }
   };
 
+  let sharedPool: PersistentParsePool | null = null;
   const parseChunk = async (
     chunkItems: typeof toExtract,
     chunkIndex: number
@@ -393,9 +393,9 @@ export async function syncWorkspaceV3(
     const baseCompleted = parsedCount;
 
     const parallelResult =
-      chunkItems.length >= parallelThreshold
-        ? await parseFilesInWorkerPool({
-            items: chunkItems.map((item) => {
+      chunkItems.length >= parallelThreshold && sharedPool
+        ? await sharedPool.parse(
+            chunkItems.map((item) => {
               const prev = existingFiles.get(item.filePath);
               return {
                 filePath: item.filePath,
@@ -407,19 +407,15 @@ export async function syncWorkspaceV3(
                 prevContentHash: prev?.contentHash,
               };
             }),
-            allPackages,
-            knownFiles,
-            force: effectiveForce,
-            maxWorkers: options.maxWorkers,
-            onProgress: (completed) => {
+            (completed) => {
               emitProgress?.({
                 stage: 'parse',
                 status: 'progress',
                 completed: baseCompleted + completed,
                 total: toExtract.length,
               });
-            },
-          })
+            }
+          )
         : null;
 
     if (parallelResult) {
@@ -543,14 +539,29 @@ export async function syncWorkspaceV3(
     }
   };
 
-  if (useChunkedStreaming) {
-    setMeta(db, 'sync_state', 'in_progress');
-    let chunkIndex = 0;
-    for (let i = 0; i < toExtract.length; i += SYNC_CHUNK_SIZE) {
-      await parseChunk(toExtract.slice(i, i + SYNC_CHUNK_SIZE), chunkIndex++);
+  const parallelThreshold = options.parallelThreshold ?? DEFAULT_PARALLEL_PARSE_THRESHOLD;
+  if (toExtract.length >= parallelThreshold) {
+    sharedPool = createPersistentParsePool({
+      expectedTotalItems: toExtract.length,
+      allPackages,
+      knownFiles,
+      force: effectiveForce,
+      maxWorkers: options.maxWorkers,
+    });
+  }
+  try {
+    if (useChunkedStreaming) {
+      setMeta(db, 'sync_state', 'in_progress');
+      let chunkIndex = 0;
+      for (let i = 0; i < toExtract.length; i += SYNC_CHUNK_SIZE) {
+        await parseChunk(toExtract.slice(i, i + SYNC_CHUNK_SIZE), chunkIndex++);
+      }
+    } else if (toExtract.length > 0) {
+      await parseChunk(toExtract, 0);
     }
-  } else if (toExtract.length > 0) {
-    await parseChunk(toExtract, 0);
+  } finally {
+    sharedPool?.close();
+    sharedPool = null;
   }
 
   emitProgress?.({

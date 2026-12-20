@@ -79,7 +79,7 @@ export async function queryGraph(
     omissions,
     diagnostics,
     workspaceRevision,
-    builder: createLocationItemBuilder(db),
+    builder: createLocationItemBuilder(db, absRoot),
   };
 
   const withSchemaVersion = (env: QueryEnvelope<GraphQueryData>): QueryEnvelope<GraphQueryData> =>

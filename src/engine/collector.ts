@@ -187,7 +187,7 @@ async function* iterateFilesInternal(
   // If domainOnly is requested and dirPath has a standard domain layout,
   // anchor traversal to detected domain directories and root entry files.
   if (options?.domainOnly) {
-    let domainRes = await detectCodeDomains(dirPath);
+    const domainRes = await detectCodeDomains(dirPath);
     let scopedDomainRoots: string[] = [];
     let isStandardLayout = domainRes.isStandardLayout;
     if (isStandardLayout && domainRes.activeDomainRoots.length > 0) {

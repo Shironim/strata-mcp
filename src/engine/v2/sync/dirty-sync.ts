@@ -1,11 +1,10 @@
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
-import { extname } from 'node:path';
-import { ANALYSIS_FINGERPRINT } from '../../../version';
-import { getDefaultPluginRegistry } from '../../../contracts/plugin-registry';
+import { ANALYSIS_FINGERPRINT } from '../../../contracts/version';
+import { getDefaultPluginRegistry, matchesSupportedExtension } from '../../../contracts/plugin-registry';
 import { canonicalizePath } from '../../path-resolver';
 import { scanPackageRouteManifest } from './package-routes';
-import type { RouteManifestResult } from '../../../types';
+import type { RouteManifestResult } from '../../../contracts/types';
 import { defaultWarmDbPool } from '../schema-v3';
 import { defaultSemanticPool } from '../semantic';
 import { extractTier1File } from '../symbol-extractor';
@@ -80,8 +79,7 @@ export async function executeDirtySyncV3(
 
   const uniqueDirty = new Set<string>();
   for (const raw of dirtyPaths) {
-    const ext = extname(raw).toLowerCase();
-    if (!supportedExts.has(ext)) continue;
+    if (!matchesSupportedExtension(raw, supportedExts)) continue;
     uniqueDirty.add(canonicalizePath(raw));
   }
 

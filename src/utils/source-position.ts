@@ -1,4 +1,8 @@
-import type { SourcePosition } from '../types';
+export interface SourcePosition {
+  line: number;
+  column: number;
+  offset: number;
+}
 
 export function lineStarts(content: string): number[] {
   const starts = [0];

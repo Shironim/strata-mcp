@@ -1,6 +1,6 @@
 import { parse } from 'svelte/compiler';
 import { getSourcePosition } from '../utils/source-position';
-import type { ComponentSlotDetail, SfcBlock, SvelteDescriptor } from '../types';
+import type { ComponentSlotDetail, SfcBlock, SvelteDescriptor } from '../contracts/types';
 
 export interface SvelteEventDirective {
   name: string;

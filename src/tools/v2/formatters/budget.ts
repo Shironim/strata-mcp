@@ -273,6 +273,18 @@ export function fitEnvelopeResponseToBudget<T>(
             ...(Array.isArray(rawHealth.templateClones) ? { templateClones: slicedClones } : {}),
             ...(Array.isArray(rawHealth.untypedVueScripts) ? { untypedVueScripts: slicedUntypedVue } : {}),
             ...(Array.isArray(rawHealth.directStorageAccess) ? { directStorageAccess: slicedDirectStorage } : {}),
+            summaryTotals: {
+              unused: totalUnused,
+              orphans: orphanList.length,
+              hotspots: hotspotList.length,
+              cycles: cycleList.length,
+              stateCoupling: stateCouplingList.length,
+              extraction: extList.length,
+              duplicates: dupList.length,
+              templateClones: cloneList.length,
+              untypedVue: untypedVueList.length,
+              directStorage: directStorageList.length,
+            },
           },
         } as T,
         ...(env.pagination
@@ -519,6 +531,58 @@ export function fitEnvelopeResponseToBudget<T>(
           {
             code: 'BUDGET_AUTO_PAGINATED',
             message: `Component explanation trimmed to fit max_bytes=${budget} (ancestors=${slicedAncestors.length}/${ancLen}, routes=${slicedRoutes.length}/${routeLen}${testsArr.length > 0 ? `, tests=${(slicedTests ?? []).length}/${testsArr.length}` : ''}). Increase max_bytes for full lists.`,
+          },
+        ],
+      };
+      const candidate = buildEnvelopeResponse(trimmedEnv, format, renderText);
+      if (measureTransport(candidate) <= budget) {
+        return candidate;
+      }
+    }
+  }
+
+  if (typeof rec?.filePath === 'string' && Array.isArray(rec.outline)) {
+    const outlineArr = rec.outline as unknown[];
+    const trimVariants: Array<{
+      keepBoundaries: boolean;
+      keepImports: boolean;
+      keepExports: boolean;
+      outlineCap: number;
+    }> = [
+      { keepBoundaries: false, keepImports: true, keepExports: true, outlineCap: outlineArr.length },
+      { keepBoundaries: false, keepImports: false, keepExports: true, outlineCap: outlineArr.length },
+      { keepBoundaries: false, keepImports: false, keepExports: false, outlineCap: outlineArr.length },
+      { keepBoundaries: false, keepImports: false, keepExports: false, outlineCap: Math.min(outlineArr.length, 40) },
+      { keepBoundaries: false, keepImports: false, keepExports: false, outlineCap: Math.min(outlineArr.length, 20) },
+      { keepBoundaries: false, keepImports: false, keepExports: false, outlineCap: Math.min(outlineArr.length, 10) },
+    ];
+    for (const v of trimVariants) {
+      const dropped: string[] = [];
+      const nextData: Record<string, unknown> = { ...rec };
+      if (!v.keepBoundaries && 'boundaries' in nextData) {
+        delete nextData.boundaries;
+        dropped.push('boundaries');
+      }
+      if (!v.keepImports && 'imports' in nextData) {
+        delete nextData.imports;
+        dropped.push('imports');
+      }
+      if (!v.keepExports && 'exports' in nextData) {
+        delete nextData.exports;
+        dropped.push('exports');
+      }
+      const trimmedOutline = outlineArr.slice(0, v.outlineCap);
+      if (v.outlineCap < outlineArr.length) {
+        nextData.outline = trimmedOutline;
+      }
+      const trimmedEnv: QueryEnvelope<T> = {
+        ...env,
+        data: nextData as T,
+        diagnostics: [
+          ...(env.diagnostics ?? []),
+          {
+            code: 'BUDGET_AUTO_TRIMMED',
+            message: `File inspection auto-trimmed to fit max_bytes=${budget}${dropped.length > 0 ? ` (dropped: ${dropped.join(', ')})` : ''}${v.outlineCap < outlineArr.length ? ` (outline=${trimmedOutline.length}/${outlineArr.length})` : ''}. Increase max_bytes or pass sections for full output.`,
           },
         ],
       };

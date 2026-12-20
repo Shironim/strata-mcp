@@ -96,11 +96,11 @@ export function buildTaskPlan(input: PlanTaskInput): PlanTaskOutput {
   } else if (/(bug|trace|error|state|store|pinia|flow|caller)/.test(intent)) {
     intentCategory = 'bug_and_state_trace';
     estimatedTokens = 2000;
-    if (!hasSymbol && !hasFile) {
+    if (!hasSymbol) {
       steps.push({
         tool: 'search_code',
         args: { ...(root ? { root } : {}), query: extractCandidateQuery(input.intent), kind: 'symbol' },
-        rationale: 'Find the symbol_id and source_ref involved in the issue.',
+        rationale: 'Resolve the target symbol name (state_flow requires target.symbol).',
       });
     }
     steps.push({
@@ -108,7 +108,9 @@ export function buildTaskPlan(input: PlanTaskInput): PlanTaskOutput {
       args: {
         ...(root ? { root } : {}),
         query: 'state_flow',
-        target: hasFile || hasSymbol ? targetArg : { symbol: '<resolved-symbol>' },
+        target: hasSymbol
+          ? targetArg
+          : { ...(hasFile ? { file: target.file } : {}), symbol: '<resolved-symbol>' },
         summary_only: true,
       },
       rationale: 'Check readers/writers counts before pulling full graph items.',

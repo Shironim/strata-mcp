@@ -4,6 +4,7 @@ import {
   extractTemplateEventEdges,
   tryHandleContextCallEdge,
   tryHandleIdentifierCallEdge,
+  tryHandleNamespaceCallEdge,
   tryHandleObjectRefRenderEdge,
 } from './call-edges';
 import {
@@ -93,6 +94,7 @@ export function extractAstUsageEdges(ctx: Tier1ExtractionContext): void {
           tryHandleContextCallEdge(node, 'useContext', false, ctx);
         }
         tryHandlePropertyHttpOrInertiaCall(node, expr, bindings, ctx);
+        tryHandleNamespaceCallEdge(node, expr, ctx);
       }
     }
 

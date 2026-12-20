@@ -76,7 +76,7 @@ export interface StrataToolCallEvent {
   server?: 'strata';
   trace_id?: string;
   session_id?: string;
-  event: 'tool_call_completed' | 'tool_call_failed';
+  event: 'tool_call_started' | 'tool_call_completed' | 'tool_call_failed';
   tool: string;
   action?: string;
   stage?: string;
@@ -97,7 +97,7 @@ export interface StrataToolCallEvent {
   };
   bloat_alert?: boolean;
   output_digest?: { summary?: string; sample_preview?: string };
-  status: 'success' | 'error';
+  status: 'started' | 'success' | 'error';
   domain?: Record<string, unknown>;
   error?: {
     code?: string;
@@ -273,7 +273,9 @@ export class StrataTelemetry {
         } else if (payload.duration_ms >= this.SLOW_EXECUTION_THRESHOLD_MS) {
           process.stderr.write(`[strata-telemetry SLOW_WARN] ${jsonLine}\n`);
         }
-      } catch {}
+      } catch {
+        // Ignore telemetry write failure.
+      }
 
       // Sink 2: Append-only persistent file recorder in .strata/strata.log (only if .strata already exists)
       try {

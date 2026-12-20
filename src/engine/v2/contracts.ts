@@ -69,10 +69,10 @@ export function encodeOffsetCursor(offset: number, workspaceRevision?: string): 
   return workspaceRevision ? `o_${safeOffset}@${workspaceRevision}` : `o_${safeOffset}`;
 }
 
-export function decodeCursorMetadata(cursor?: string): { offset: number; revision?: string } {
+export function decodeCursorMetadata(cursor?: string): { offset: number; revision?: string; invalid?: boolean } {
   if (!cursor) return { offset: 0 };
   const match = /^o_(\d+)(?:@(.+))?$/.exec(cursor.trim());
-  if (!match?.[1]) return { offset: 0 };
+  if (!match?.[1]) return { offset: 0, invalid: true };
   const parsed = Number.parseInt(match[1], 10);
   const offset = Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
   const revision = match[2]?.trim() || undefined;
@@ -85,7 +85,8 @@ export function decodeOffsetCursor(cursor?: string): number {
 
 /**
  * Pure pagination helper used uniformly across all services (SSOT).
- * Emits a `STALE_CURSOR` diagnostic when a cursor's revision mismatches the active workspaceRevision.
+ * Emits a `STALE_CURSOR` diagnostic when a cursor's revision mismatches the active workspaceRevision,
+ * and `INVALID_CURSOR` when a non-empty cursor is malformed.
  */
 export function paginateItems<T>(
   items: readonly T[],
@@ -95,7 +96,13 @@ export function paginateItems<T>(
   diagnostics?: DiagnosticRecord[]
 ): { page: T[]; pagination: PaginationMeta } {
   const safeLimit = Math.max(1, Math.min(500, Math.trunc(limit)));
-  const { offset, revision: cursorRevision } = decodeCursorMetadata(cursor);
+  const { offset, revision: cursorRevision, invalid } = decodeCursorMetadata(cursor);
+  if (invalid && diagnostics) {
+    diagnostics.push({
+      code: 'INVALID_CURSOR',
+      message: `Malformed pagination cursor "${cursor}"; falling back to page 1 (offset 0).`,
+    });
+  }
   if (cursorRevision && workspaceRevision && cursorRevision !== workspaceRevision && diagnostics) {
     diagnostics.push({
       code: 'STALE_CURSOR',

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
-import type { ProjectOwnershipInfo } from '../types';
+import type { ProjectOwnershipInfo } from '../contracts/types';
 
 const configs = {
   next: ['next.config.js', 'next.config.mjs', 'next.config.ts'],

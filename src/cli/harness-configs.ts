@@ -74,7 +74,7 @@ async function configureClaudeHooks(
  */
 async function cleanupLegacyGeminiHooks(projectRoot: string): Promise<void> {
   const legacyPath = join(projectRoot, '.gemini', 'hooks.json');
-  const result = await readJsonConfigFile<Record<string, any>>(legacyPath);
+  const result = await readJsonConfigFile(legacyPath);
   if (result.status !== 'valid') return;
   if (!('strata-autosync' in result.data)) return;
 
@@ -103,7 +103,7 @@ async function configureAntigravityAgentsHooks(
   await cleanupLegacyGeminiHooks(projectRoot);
 
   const hooksPath = join(agentsDir, 'hooks.json');
-  const result = await readJsonConfigFile<Record<string, any>>(hooksPath);
+  const result = await readJsonConfigFile(hooksPath);
   if (result.status === 'malformed') {
     console.error(`  ✕ Error: Malformed JSON in '.agents/hooks.json': ${result.error}. Preserving existing file without modification.`);
     return { harness: harnessLabel, file: '.agents/hooks.json', action: 'failed', error: result.error };
@@ -206,7 +206,7 @@ async function configureOpenCodeHooks(
   projectRoot: string
 ): Promise<HarnessConfigResult> {
   const legacyHooksPath = join(projectRoot, 'opencode', 'hooks.json');
-  const legacyResult = await readJsonConfigFile<Record<string, any>>(legacyHooksPath);
+  const legacyResult = await readJsonConfigFile(legacyHooksPath);
   if (legacyResult.status === 'valid' && Array.isArray(legacyResult.data.hooks)) {
     const filtered = legacyResult.data.hooks.filter((h: any) => !isStrataManagedHookEntry(h));
     if (filtered.length !== legacyResult.data.hooks.length) {
@@ -231,7 +231,7 @@ async function configureOpenCodeHooks(
       if (legacySingular.includes('strata-autosync') || legacySingular.includes('strata sync')) {
         await fs.rm(legacySingularPluginPath, { force: true });
       }
-    } catch {}
+    } catch { /* Ignore unreadable or missing config file. */ }
   }
 
   const pluginDir = join(projectRoot, '.opencode', 'plugins');
@@ -357,7 +357,7 @@ async function cleanupLegacyManagedFile(filePath: string, marker: string): Promi
     if (existing.includes(marker)) {
       await fs.rm(filePath, { force: true });
     }
-  } catch {}
+  } catch { /* Ignore unreadable or missing config file. */ }
 }
 
 /**
@@ -420,7 +420,7 @@ export async function setupHarnessArtifacts(
     if (existsSync(dirPath)) {
       try {
         await fs.rm(dirPath, { recursive: true, force: true });
-      } catch {}
+      } catch { /* Ignore unreadable or missing config file. */ }
     }
   };
 

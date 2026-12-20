@@ -1,5 +1,5 @@
 import { basename, extname } from 'node:path';
-import type { RouteType } from '../../types';
+import type { RouteType } from '../../contracts/types';
 
 const NEXT_APP_EXTENSIONS = new Set(['.tsx', '.jsx', '.js', '.ts']);
 const NEXT_APP_TYPES = new Map<string, RouteType>([

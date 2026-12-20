@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { dirname, normalize, resolve } from 'node:path';
 import ts from 'typescript';
-import type { RouteParam } from '../../types';
+import type { RouteParam } from '../../contracts/types';
 import { canonicalizePath } from '../path-resolver';
 import { contains } from '../project-ownership';
 import { readSourceFile } from '../source-file';

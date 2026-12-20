@@ -223,6 +223,31 @@ export function extractUrlText(
       const inner = extractUrlText(arg.left, sf);
       return { url: inner.url, isDynamic: true };
     }
+    if (op === ts.SyntaxKind.PlusToken) {
+      const formatPart = (node: ts.Expression): { text: string; dynamic: boolean } => {
+        if (ts.isParenthesizedExpression(node)) return formatPart(node.expression);
+        if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+          return { text: node.text, dynamic: false };
+        }
+        if (ts.isBinaryExpression(node) || ts.isTemplateExpression(node)) {
+          const inner = extractUrlText(node, sf);
+          return { text: inner.url, dynamic: inner.isDynamic };
+        }
+        if (ts.isPropertyAccessExpression(node)) {
+          return { text: `:${node.name.text}`, dynamic: true };
+        }
+        if (ts.isIdentifier(node)) {
+          return { text: `:${node.text}`, dynamic: true };
+        }
+        return { text: ':param', dynamic: true };
+      };
+      const left = formatPart(arg.left);
+      const right = formatPart(arg.right);
+      return {
+        url: `${left.text}${right.text}`.replace(/\/{2,}/g, '/').slice(0, 120),
+        isDynamic: left.dynamic || right.dynamic,
+      };
+    }
   }
   // Unwrap ternary expressions like `cond ? '/a' : null`
   if (ts.isConditionalExpression(arg)) {

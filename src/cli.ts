@@ -38,11 +38,15 @@ export async function main(argv: string[] = process.argv.slice(2)) {
   const { flags, positional } = parseArgs(argv);
 
   if (flags['daemon-worker'] || flags.daemonWorker) {
-    const [{ runStrataDaemonServer }, { createMcpServer }] = await Promise.all([
+    const [{ runStrataDaemonServer }, { createMcpServer }, { AnalysisSupervisor }] = await Promise.all([
       import('./daemon/daemon-server'),
       import('./mcp'),
+      import('./analysis-supervisor'),
     ]);
-    await runStrataDaemonServer({ createServer: createMcpServer });
+    await runStrataDaemonServer<typeof AnalysisSupervisor.prototype>({
+      createSupervisor: (runtime) => new AnalysisSupervisor({ runtime, ownsRuntime: false }),
+      createServer: createMcpServer,
+    });
     return;
   }
 
@@ -118,7 +122,7 @@ export async function main(argv: string[] = process.argv.slice(2)) {
         const snapshot = parseStringFlag(flags.snapshot);
         const snapshotLabel = parseStringFlag(flags['snapshot-label']);
         const res = await mapWorkspaceTool.handler({
-          root,
+          workspace_path: root,
           view: parseStringFlag(flags.view) ?? 'overview',
           package: parseStringFlag(flags.package),
           path_prefix: parseStringFlag(flags.prefix),
@@ -149,8 +153,8 @@ export async function main(argv: string[] = process.argv.slice(2)) {
         const expectedRevision = parseStringFlag(flags['expected-revision']);
         const maxBytes = parseSafePositiveInt(flags['max-bytes']);
         const res = await inspectFileTool.handler({
-          root,
-          path: filePath,
+          workspace_path: root,
+          file_path: filePath,
           ...(sections?.length ? { sections } : {}),
           resolve_types: flags['types'] !== false && !flags['no-types'],
           ...(expectedRevision ? { expected_revision: expectedRevision } : {}),
@@ -183,10 +187,10 @@ export async function main(argv: string[] = process.argv.slice(2)) {
         const maxBytes = parseSafePositiveInt(flags['max-bytes']);
         const hasScope = Boolean(packages?.length || maxDepth || internalOnly || excludePaths?.length);
         const res = await queryGraphTool.handler({
-          root,
+          workspace_path: root,
           query,
           target: {
-            ...(file ? { file } : {}),
+            ...(file ? { file_path: file } : {}),
             ...(parseStringFlag(flags.symbol) ? { symbol: parseStringFlag(flags.symbol) } : {}),
             ...(parseStringFlag(flags['symbol-id']) ? { symbol_id: parseStringFlag(flags['symbol-id']) } : {}),
             ...(parseStringFlag(flags.member) ? { member: parseStringFlag(flags.member) } : {}),
@@ -242,10 +246,10 @@ export async function main(argv: string[] = process.argv.slice(2)) {
         const expectedRevision = parseStringFlag(flags['expected-revision']);
         const maxBytes = parseSafePositiveInt(flags['max-bytes']);
         const res = await readSliceTool.handler({
-          root,
+          workspace_path: root,
           source_ref: parseStringFlag(flags.ref ?? flags['source-ref']),
           symbol_id: parseStringFlag(flags['symbol-id']),
-          path: positional[1],
+          file_path: positional[1],
           symbol: parseStringFlag(flags.symbol),
           block: parseStringFlag(flags.block),
           ...(lines ? { lines } : {}),
@@ -270,7 +274,7 @@ export async function main(argv: string[] = process.argv.slice(2)) {
         const expectedRevision = parseStringFlag(flags['expected-revision']);
         const maxBytes = parseSafePositiveInt(flags['max-bytes']);
         const res = await searchCodeTool.handler({
-          root,
+          workspace_path: root,
           query,
           kind: parseStringFlag(flags.kind) ?? 'symbol',
           ...(symbolKinds?.length ? { symbol_kinds: symbolKinds } : {}),

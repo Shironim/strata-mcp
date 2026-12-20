@@ -1,4 +1,4 @@
-import type { RouteManifestResult } from '../../types';
+import type { RouteManifestResult } from '../../contracts/types';
 
 /**
  * Formats a RouteManifestResult into a human-readable summary.

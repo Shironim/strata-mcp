@@ -1,7 +1,7 @@
 import { appendFileSync, chmodSync, existsSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { ANALYSIS_FINGERPRINT, STRATA_VERSION } from '../version';
+import { ANALYSIS_FINGERPRINT, STRATA_VERSION } from '../contracts/version';
 
 export interface StrataDaemonPaths {
   dir: string;

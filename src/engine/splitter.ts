@@ -1,5 +1,5 @@
 import { parseVueSource as parse } from './vue-parser';
-import type { SfcDescriptor, SfcBlock, SourceLocation } from '../types';
+import type { SfcDescriptor, SfcBlock, SourceLocation } from '../contracts/types';
 
 function createLocation(loc: {
   start: { line: number; column: number; offset: number };

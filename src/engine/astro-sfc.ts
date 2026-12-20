@@ -1,4 +1,4 @@
-import type { AstroDescriptor, SfcBlock, SourceLocation } from '../types';
+import type { AstroDescriptor, SfcBlock, SourceLocation } from '../contracts/types';
 import { getSourcePosition } from '../utils/source-position';
 import { astroExpressionEnd } from './astro-template';
 

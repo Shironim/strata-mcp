@@ -1,30 +1,20 @@
 import { getDefaultPluginRegistry } from '../../../contracts/plugin-registry';
-import type { FrontendFrameworkId } from '../../../contracts/plugin-types';
-import type { RouteFramework, RouteInfo, RouteManifestResult } from '../../../types';
+import type { RouteFramework, RouteInfo, RouteManifestResult } from '../../../contracts/types';
 import { computeRouteSummaries, extractRouteParams, scanRoutes } from '../../routes';
 import { resolveProjectOwnership } from '../../project-ownership';
 import type { WorkspacePackageInfo } from '../workspace-packages';
 
-const ROUTER_TO_PLUGIN: Record<string, FrontendFrameworkId> = {
-  nuxt: 'vue',
-  'vue-router': 'vue',
-  sveltekit: 'svelte',
-  astro: 'astro',
-  'next-app': 'react',
-  'next-pages': 'react',
-  'react-router': 'react',
-};
-
-const ROUTER_TO_ROUTE_FRAMEWORK: Record<string, RouteFramework> = {
-  nuxt: 'nuxt',
-  'vue-router': 'vue-router',
-  sveltekit: 'sveltekit',
-  astro: 'astro',
-  'next-app': 'next-app',
-  'next-pages': 'next-pages',
-  'react-router': 'react-router',
-  inertia: 'inertia',
-};
+const KNOWN_ROUTE_FRAMEWORKS = new Set<RouteFramework>([
+  'nuxt',
+  'vue-router',
+  'sveltekit',
+  'astro',
+  'next-app',
+  'next-pages',
+  'react-router',
+  'angular-router',
+  'inertia',
+]);
 
 /**
  * Scans routes for a single workspace package, preferring the owning `FrameworkPlugin.scanPackageRoutes`
@@ -34,13 +24,14 @@ export async function scanPackageRouteManifest(
   pkg: WorkspacePackageInfo,
   files: string[] = []
 ): Promise<RouteManifestResult> {
-  const pluginId = pkg.router ? ROUTER_TO_PLUGIN[pkg.router] : undefined;
-  const plugin = pluginId ? getDefaultPluginRegistry().getById(pluginId) : undefined;
+  const plugin = pkg.router ? getDefaultPluginRegistry().getByRouter(pkg.router) : undefined;
 
   if (plugin?.scanPackageRoutes) {
     const entries = await plugin.scanPackageRoutes(pkg.rootPath, files);
     const framework: RouteFramework =
-      (pkg.router ? ROUTER_TO_ROUTE_FRAMEWORK[pkg.router] : undefined) ?? 'unknown';
+      pkg.router && KNOWN_ROUTE_FRAMEWORKS.has(pkg.router as RouteFramework)
+        ? (pkg.router as RouteFramework)
+        : 'unknown';
     const routes: RouteInfo[] = entries.map((entry) => ({
       path: entry.urlPath,
       filePath: entry.filePath,

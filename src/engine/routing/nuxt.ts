@@ -6,7 +6,7 @@ import ts from 'typescript';
 import { unwrapExpression, staticPropertyName } from '../parsers/ts-syntax';
 import { parseSfc } from '../splitter';
 import { collectFiles } from '../collector';
-import type { NuxtPageMetaContract, RouteInfo } from '../../types';
+import type { NuxtPageMetaContract, RouteInfo } from '../../contracts/types';
 import { extractRouteParams, type RouteScanDiagnostic } from './shared';
 
 /**
@@ -98,7 +98,12 @@ export async function scanNuxtPages(
     if (!file.endsWith('.vue')) continue;
 
     const rel = relative(baseDir, file).replace(/\\/g, '/');
-    let routePath = '/' + rel.replace(/\.vue$/, '');
+    // Strip Nuxt route-group segments like (auth)/login -> /login
+    const strippedRel = rel
+      .split('/')
+      .filter((seg) => !/^\([^/()]+\)$/.test(seg))
+      .join('/');
+    let routePath = '/' + strippedRel.replace(/\.vue$/, '');
 
     // Convert index to /
     if (routePath.endsWith('/index')) {

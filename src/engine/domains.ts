@@ -317,7 +317,7 @@ export async function detectCodeDomains(targetDir: string): Promise<CodeDomainRe
 
             activeDomainRoots.push(targetRoot);
             domains.push({
-              name: `${pkg.name}`,
+              name: pkg.name,
               rootPath: targetRoot,
               relativePath: relative(root, targetRoot).replace(/\\/g, '/'),
               type: 'monorepo-package',

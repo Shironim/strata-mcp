@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { Database } from 'bun:sqlite';
 import {
   createQueryEnvelope,
   explainComponent,
@@ -44,20 +47,20 @@ import { enrichStructuredResponse } from './output-contract';
 import { buildTaskPlan } from './planner';
 
 function resolveRoot(args: Record<string, unknown>): string {
-  const explicit = typeof args.root === 'string' && args.root.trim() ? args.root.trim() : undefined;
+  const explicit = typeof args.workspace_path === 'string' && args.workspace_path.trim() ? args.workspace_path.trim() : undefined;
   const known = explicit ?? getLastKnownProjectRoot();
   if (!known) {
     const cwd = process.cwd();
     if (isBroadOrHomeDirectory(cwd)) {
       throw new WorkspaceRootRequiredError(
-        `Refused to auto-scan broad directory "${cwd}" because no explicit "root" argument or MCP client workspace root was provided. Pass { root: "<active-workspace-root>" }.`
+        `Refused to auto-scan broad directory "${cwd}" because no explicit "workspace_path" argument or MCP client workspace root was provided. Pass { workspace_path: "<active-workspace-root>" }.`
       );
     }
     return cwd;
   }
   if (!explicit && isBroadOrHomeDirectory(known)) {
     throw new WorkspaceRootRequiredError(
-      `Refused to auto-scan broad directory "${known}" because no explicit "root" argument or MCP client workspace root was provided. Pass { root: "<active-workspace-root>" }.`
+      `Refused to auto-scan broad directory "${known}" because no explicit "workspace_path" argument or MCP client workspace root was provided. Pass { workspace_path: "<active-workspace-root>" }.`
     );
   }
   return known;
@@ -193,7 +196,7 @@ async function handleInspectFile(args: Record<string, unknown>): Promise<ToolCal
   try {
     const workspaceRoot = resolveRoot(args);
     const format = resolveFormat(args);
-    const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
+    const rawPath = typeof args.file_path === 'string' ? args.file_path.trim() : '';
     const env = await inspectFile({
       workspaceRoot,
       path: rawPath,
@@ -260,7 +263,7 @@ async function handleQueryGraph(args: Record<string, unknown>): Promise<ToolCall
       query: mappedQuery,
       target: {
         symbolId: typeof rawTarget.symbol_id === 'string' ? rawTarget.symbol_id : undefined,
-        file: typeof rawTarget.file === 'string' ? rawTarget.file : undefined,
+        file: typeof rawTarget.file_path === 'string' ? rawTarget.file_path : undefined,
         symbol: typeof rawTarget.symbol === 'string' ? rawTarget.symbol : undefined,
         member: typeof rawTarget.member === 'string' ? rawTarget.member : undefined,
         line: typeof rawTarget.line === 'number' ? rawTarget.line : undefined,
@@ -380,7 +383,7 @@ async function handleReadSlice(args: Record<string, unknown>): Promise<ToolCallR
       workspaceRoot,
       sourceRef: typeof args.source_ref === 'string' ? args.source_ref : undefined,
       symbolId: typeof args.symbol_id === 'string' ? args.symbol_id : undefined,
-      path: typeof args.path === 'string' ? args.path : undefined,
+      path: typeof args.file_path === 'string' ? args.file_path : undefined,
       symbol: typeof args.symbol === 'string' ? args.symbol : undefined,
       block: typeof args.block === 'string' ? (args.block as SourceBlockKind) : undefined,
       lines,
@@ -447,7 +450,7 @@ async function handleSearchCode(args: Record<string, unknown>): Promise<ToolCall
 async function handlePlanTask(args: Record<string, unknown>): Promise<ToolCallResponse> {
   try {
     const format = resolveFormat(args);
-    const root = typeof args.root === 'string' && args.root.trim() ? resolveRoot(args) : undefined;
+    const root = typeof args.workspace_path === 'string' && args.workspace_path.trim() ? resolveRoot(args) : undefined;
     const rawTarget = (args.target && typeof args.target === 'object' ? args.target : undefined) as
       | Record<string, unknown>
       | undefined;
@@ -456,13 +459,30 @@ async function handlePlanTask(args: Record<string, unknown>): Promise<ToolCallRe
       intent: String(args.intent ?? ''),
       target: rawTarget
         ? {
-            file: typeof rawTarget.file === 'string' ? rawTarget.file : undefined,
+            file: typeof rawTarget.file_path === 'string' ? rawTarget.file_path : undefined,
             symbol: typeof rawTarget.symbol === 'string' ? rawTarget.symbol : undefined,
             symbol_id: typeof rawTarget.symbol_id === 'string' ? rawTarget.symbol_id : undefined,
             member: typeof rawTarget.member === 'string' ? rawTarget.member : undefined,
           }
         : undefined,
     });
+    if (root) {
+      const dbPath = join(root, '.strata', 'graph.db');
+      if (existsSync(dbPath)) {
+        try {
+          const roDb = new Database(dbPath, { readonly: true });
+          const row = roDb.query('SELECT COUNT(*) AS count FROM files').get() as { count?: number } | null;
+          roDb.close();
+          if ((row?.count ?? 0) === 0) {
+            plan.warnings.push(
+              'No supported frontend files (.vue, .tsx, .jsx, .svelte, .astro, .ts, .js) were indexed. Consider using septum or read_slice directly.'
+            );
+          }
+        } catch {
+          // Non-fatal: keep plan output when index cannot be read.
+        }
+      }
+    }
     const env = createQueryEnvelope({
       scope: root ?? 'workspace',
       verification: 'graph',
@@ -507,10 +527,32 @@ async function handleGetChangeImpact(args: Record<string, unknown>): Promise<Too
     const env = await getChangeImpact({
       workspaceRoot,
       target: {
-        symbolId: typeof rawTarget.symbol_id === 'string' ? rawTarget.symbol_id : undefined,
-        file: typeof rawTarget.file === 'string' ? rawTarget.file : undefined,
-        symbol: typeof rawTarget.symbol === 'string' ? rawTarget.symbol : undefined,
-        member: typeof rawTarget.member === 'string' ? rawTarget.member : undefined,
+        symbolId:
+          typeof rawTarget.symbol_id === 'string'
+            ? rawTarget.symbol_id
+            : typeof args.symbol_id === 'string'
+              ? args.symbol_id
+              : undefined,
+        file:
+          typeof rawTarget.file_path === 'string'
+            ? rawTarget.file_path
+            : typeof args.file_path === 'string'
+              ? args.file_path
+              : typeof args.file_path === 'string'
+                ? args.file_path
+                : undefined,
+        symbol:
+          typeof rawTarget.symbol === 'string'
+            ? rawTarget.symbol
+            : typeof args.symbol === 'string'
+              ? args.symbol
+              : undefined,
+        member:
+          typeof rawTarget.member === 'string'
+            ? rawTarget.member
+            : typeof args.member === 'string'
+              ? args.member
+              : undefined,
       },
       maxDepth: typeof args.max_depth === 'number' ? args.max_depth : undefined,
       expectedRevision: resolveExpectedRevision(args),
@@ -559,7 +601,7 @@ async function handleRememberDecision(args: Record<string, unknown>): Promise<To
     const env = rememberDecision({
       workspaceRoot,
       symbolId: typeof args.symbol_id === 'string' ? args.symbol_id : undefined,
-      file: typeof args.file === 'string' ? args.file : undefined,
+      file: typeof args.file_path === 'string' ? args.file_path : undefined,
       symbol: typeof args.symbol === 'string' ? args.symbol : undefined,
       decision: String(args.decision ?? ''),
       reason: String(args.reason ?? ''),
@@ -585,7 +627,7 @@ async function handleQueryDecisions(args: Record<string, unknown>): Promise<Tool
     const env = queryDecisions({
       workspaceRoot,
       symbolId: typeof args.symbol_id === 'string' ? args.symbol_id : undefined,
-      file: typeof args.file === 'string' ? args.file : undefined,
+      file: typeof args.file_path === 'string' ? args.file_path : undefined,
       symbol: typeof args.symbol === 'string' ? args.symbol : undefined,
       tag: typeof args.tag === 'string' ? args.tag : undefined,
       asOf: typeof args.as_of === 'string' ? args.as_of : undefined,
@@ -618,7 +660,7 @@ async function handleExplainComponent(args: Record<string, unknown>): Promise<To
     const format = resolveFormat(args);
     const env = await explainComponent({
       workspaceRoot,
-      path: String(args.path ?? ''),
+      path: String(args.file_path ?? ''),
       resolveTypes: typeof args.resolve_types === 'boolean' ? args.resolve_types : true,
       expectedRevision: resolveExpectedRevision(args),
     });
@@ -710,6 +752,14 @@ async function handleGetWakeUp(args: Record<string, unknown>): Promise<ToolCallR
         if (d.warnings.length > 0) {
           lines.push(`WARNINGS: ${d.warnings.join('; ')}`);
         }
+        if (
+          d.totals.files === 0 &&
+          !d.warnings.some((w) => w.includes('No supported frontend files'))
+        ) {
+          lines.push(
+            'WARNINGS: No supported frontend files (.vue, .tsx, .jsx, .svelte, .astro, .ts, .js) were indexed.'
+          );
+        }
         appendEnvelopeFooter(lines, e);
         return lines.join('\n');
       },
@@ -731,7 +781,7 @@ async function handleGetUntestedComponents(args: Record<string, unknown>): Promi
     const env = await getUntestedComponents({
       workspaceRoot,
       packageKey: typeof args.package === 'string' ? args.package : undefined,
-      targetFile: typeof args.file === 'string' ? args.file : undefined,
+      targetFile: typeof args.file_path === 'string' ? args.file_path : undefined,
       includeCovered: args.include_covered === true,
       limit: typeof args.limit === 'number' ? args.limit : undefined,
       cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
@@ -745,6 +795,11 @@ async function handleGetUntestedComponents(args: Record<string, unknown>): Promi
         const lines = [
           `TEST COVERAGE: total=${d.summary.totalComponents} covered=${d.summary.coveredCount} weak=${d.summary.weakCount} untested=${d.summary.untestedCount}`,
         ];
+        if (d.summary.totalComponents === 0) {
+          lines.push(
+            'WARNING: No supported frontend components were indexed (0 components analyzed).'
+          );
+        }
         for (const item of d.items) {
           const testSummary = item.tests.length > 0
             ? ` (${item.tests.map((t) => `${t.testRelPath}:${t.status}`).join(', ')})`

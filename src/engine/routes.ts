@@ -2,7 +2,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
 import { collectFiles } from './collector';
 import { resolveProjectOwnership } from './project-ownership';
-import type { ResolveRouteEntryResult, RouteFramework, RouteInfo, RouteManifestResult, ScanRoutesOptions } from '../types';
+import type { ResolveRouteEntryResult, RouteFramework, RouteInfo, RouteManifestResult, ScanRoutesOptions } from '../contracts/types';
 import { extractRouteParams, type RouteScanDiagnostic } from './routing/shared';
 import { nextAppFileType, scanNextAppRouter } from './routing/next';
 import { scanNuxtPages, scanNuxtWorkspaceRoutes } from './routing/nuxt';

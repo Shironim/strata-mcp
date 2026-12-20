@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { readSourceFile } from '../source-file';
 import { basename, dirname, extname, normalize, relative, resolve } from 'node:path';
 import { collectFiles } from '../collector';
-import type { RouteInfo, RouteType } from '../../types';
+import type { RouteInfo, RouteType } from '../../contracts/types';
 import { collectLayoutChain, extractRouteParams, extractApiHandlers } from './shared';
 
 /**

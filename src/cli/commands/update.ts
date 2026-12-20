@@ -210,6 +210,9 @@ export async function handleStrataUpdate(
   const channel = detectInstallChannel(execPath, entryPath);
 
   const requestedVersion = options.version ? normalizeVersion(options.version) : null;
+  if (requestedVersion && !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(requestedVersion)) {
+    throw new Error(`Invalid target version "${options.version}". Expected semver (e.g. 0.15.0).`);
+  }
   const targetVersion =
     requestedVersion ??
     (channel === 'standalone'

@@ -67,6 +67,55 @@ export function extractPositionalHttpArgs(
   };
 }
 
+function bindingPatternContainsName(pattern: ts.BindingName, name: string): boolean {
+  if (ts.isIdentifier(pattern)) return pattern.text === name;
+  for (const el of pattern.elements) {
+    if (ts.isOmittedExpression(el)) continue;
+    if (bindingPatternContainsName(el.name, name)) return true;
+  }
+  return false;
+}
+
+function isLocalBindingShadowing(node: ts.Node, identifier: string): boolean {
+  let cur: ts.Node | undefined = node.parent;
+  while (cur) {
+    if (
+      ts.isFunctionLike(cur) &&
+      cur.parameters.some((p) => bindingPatternContainsName(p.name, identifier))
+    ) {
+      return true;
+    }
+    if (ts.isBlock(cur) || ts.isSourceFile(cur) || ts.isModuleBlock(cur)) {
+      for (const stmt of cur.statements) {
+        if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === identifier) return true;
+        if (ts.isClassDeclaration(stmt) && stmt.name?.text === identifier) return true;
+        if (ts.isVariableStatement(stmt)) {
+          for (const decl of stmt.declarationList.declarations) {
+            if (bindingPatternContainsName(decl.name, identifier)) return true;
+          }
+        }
+        if (ts.isImportDeclaration(stmt) && stmt.importClause) {
+          if (stmt.importClause.name?.text === identifier) return true;
+          const nb = stmt.importClause.namedBindings;
+          if (nb && ts.isNamespaceImport(nb) && nb.name.text === identifier) return true;
+          if (
+            nb &&
+            ts.isNamedImports(nb) &&
+            nb.elements.some((el) => el.name.text === identifier)
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+    if (ts.isCatchClause(cur) && cur.variableDeclaration && bindingPatternContainsName(cur.variableDeclaration.name, identifier)) {
+      return true;
+    }
+    cur = cur.parent;
+  }
+  return false;
+}
+
 /**
  * Handles `fetch`, `$fetch`, `useFetch`, `useLazyFetch`, `useSWR`, and `useSWRMutation` calls.
  * Returns true if handled.
@@ -79,6 +128,9 @@ export function tryHandleFetchOrSwrCall(
   const { doc, rawContent, rawLineStarts, sf, edges, findEnclosingSymbolUid } = ctx;
 
   if (callee === 'fetch' || callee === '$fetch' || callee === 'useFetch' || callee === 'useLazyFetch') {
+    if (callee === 'fetch' && isLocalBindingShadowing(node, 'fetch')) {
+      return false;
+    }
     const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
     const { url, isDynamic } = extractUrlText(node.arguments[0], sf);
     const { method, isDynamicMethod } = extractMethodFromOptionsArg(node.arguments[1]);

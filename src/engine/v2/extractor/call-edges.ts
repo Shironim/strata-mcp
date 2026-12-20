@@ -5,11 +5,13 @@ import type { Tier1ExtractionContext } from './types';
 
 const JS_BUILTIN_PASCAL_GLOBALS = new Set<string>([
   'Object', 'Number', 'String', 'Boolean', 'Array', 'Function', 'Symbol', 'BigInt',
+  'Infinity', 'NaN', 'AggregateError', 'EvalError', 'URIError',
   'Date', 'RegExp', 'Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError',
   'Map', 'Set', 'WeakMap', 'WeakSet', 'Promise', 'Proxy', 'Reflect', 'Intl', 'JSON', 'Math',
   'URL', 'URLSearchParams', 'Headers', 'Request', 'Response', 'FormData', 'Blob', 'File',
   'AbortController', 'Event', 'CustomEvent', 'HTMLElement', 'Element', 'Node', 'Document',
-  'Window', 'Buffer', 'Uint8Array', 'ArrayBuffer', 'DataView', 'WeakRef',
+  'Window', 'Buffer', 'Int8Array', 'Int16Array', 'Int32Array', 'Uint8Array', 'Uint16Array',
+  'Uint32Array', 'Float32Array', 'Float64Array', 'ArrayBuffer', 'DataView', 'WeakRef',
 ]);
 
 const VUE_MACRO_CALLEES = new Set<string>([
@@ -56,6 +58,9 @@ function isInsideVueMacroCall(node: ts.Node): boolean {
  * Tracks PascalCase component identifier references passed in object literals (e.g. `{ ProseImg: DocsProseImg }`).
  */
 export function tryHandleObjectRefRenderEdge(node: ts.Node, ctx: Tier1ExtractionContext): void {
+  if (!/\.(?:vue|tsx|jsx|svelte|astro)$/i.test(ctx.doc.originalPath)) {
+    return;
+  }
   if (
     !(ts.isPropertyAssignment(node) && ts.isIdentifier(node.initializer)) &&
     !ts.isShorthandPropertyAssignment(node)
@@ -131,6 +136,43 @@ export function tryHandleContextCallEdge(
       endOffset: pos.endOffset,
     });
   }
+  return true;
+}
+
+/**
+ * Emits `calls` edges for namespace-imported calls (e.g. `import * as api from './api'; api.fetchUser()`).
+ */
+export function tryHandleNamespaceCallEdge(
+  node: ts.CallExpression,
+  expr: ts.PropertyAccessExpression,
+  ctx: Tier1ExtractionContext
+): boolean {
+  if (!ts.isIdentifier(expr.expression)) return false;
+  const nsName = expr.expression.text;
+  const imp = ctx.importTargetByLocal.get(nsName);
+  if (!imp || imp.exportedName !== '*') return false;
+
+  const { doc, rawContent, rawLineStarts, sf, edges, findEnclosingSymbolUid } = ctx;
+  const pos = mapToOriginal(doc, rawContent, rawLineStarts, node.getStart(sf), node.getEnd());
+  const endpointOptions = extractEndpointOptionsFromCall(node.arguments);
+  const positionalHttp = extractPositionalHttpArgs(node.arguments, sf);
+  const payload: Record<string, unknown> = {
+    viaNamespace: nsName,
+    ...(endpointOptions ? { endpointOptions } : {}),
+    ...(positionalHttp ?? {}),
+  };
+  edges.push({
+    sourceSymbolUid: findEnclosingSymbolUid(pos.startOffset),
+    targetFilePath: imp.targetFilePath,
+    targetName: expr.name.text,
+    edgeKind: 'calls',
+    isDynamic: false,
+    confidence: 'syntax',
+    lineNumber: pos.startLine,
+    startOffset: pos.startOffset,
+    endOffset: pos.endOffset,
+    payload,
+  });
   return true;
 }
 

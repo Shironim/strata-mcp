@@ -163,21 +163,21 @@ async function buildAppsGuide(workspaceRoot: string) {
     actionableActions.push({
       action: 'Verify workspace root or supported frameworks',
       reason: 'No supported frontend files (.vue, .tsx, .jsx, .svelte, .astro, .ts, .js) were indexed.',
-      tool: `map_workspace({ root: "${workspaceRoot}", view: "packages" })`,
+      tool: `map_workspace({ workspace_path: "${workspaceRoot}", view: "packages" })`,
     });
   } else {
     if (unusedCount > 0) {
       actionableActions.push({
         action: 'Triage unused component candidates',
         reason: `${unusedCount} unused component candidate(s) found; verify dynamic/global usages before removing.`,
-        tool: `map_workspace({ root: "${workspaceRoot}", view: "health" })`,
+        tool: `map_workspace({ workspace_path: "${workspaceRoot}", view: "health" })`,
       });
     }
     if (totals.routes > 0) {
       actionableActions.push({
         action: 'Explore route entrypoints in Strata Explorer',
         reason: `${totals.routes} route(s) mapped across ${totals.packages} package(s).`,
-        tool: `map_workspace({ root: "${workspaceRoot}", view: "routes" })`,
+        tool: `map_workspace({ workspace_path: "${workspaceRoot}", view: "routes" })`,
       });
     }
     if (overview.verification !== 'semantic' && overview.verification !== 'graph') {
@@ -253,7 +253,7 @@ export async function readStrataResource(
               diagnostics: [
                 {
                   code: 'WORKSPACE_ROOT_REQUIRED',
-                  message: `Refused to auto-scan broad directory "${workspaceRoot}" because no explicit workspace root or MCP client root was provided. Pass "?workspace=<absolute-path>" or call map_workspace({ root: "<active-workspace-root>" }).`,
+                  message: `Refused to auto-scan broad directory "${workspaceRoot}" because no explicit workspace root or MCP client root was provided. Pass "?workspace=<absolute-path>" or call map_workspace({ workspace_path: "<active-workspace-root>" }).`,
                 },
               ],
             },

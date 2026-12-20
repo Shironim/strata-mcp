@@ -114,7 +114,7 @@ function deriveNextSteps(
     return sc.nextSteps as NextStepRecommendation[];
   }
   const steps: NextStepRecommendation[] = [];
-  const root = typeof args.root === 'string' ? args.root : undefined;
+  const root = typeof args.workspace_path === 'string' ? args.workspace_path : undefined;
 
   const pagination = sc.pagination as { hasMore?: boolean; nextCursor?: string } | undefined;
   if (pagination?.hasMore && pagination.nextCursor) {

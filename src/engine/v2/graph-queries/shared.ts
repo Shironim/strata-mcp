@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { existsSync, readFileSync } from 'node:fs';
+import { isAbsolute, relative } from 'node:path';
 import { lineStarts, positionFromLineStarts } from '../../../utils/source-position';
 import { NotFoundError, ValidationError } from '../errors';
 import {
@@ -319,7 +320,14 @@ interface FileMetaRow {
   contentHash?: string;
 }
 
-export function createLocationItemBuilder(db: Database): LocationItemBuilder {
+function toWorkspaceRelPath(filePath: string, absRoot?: string): string {
+  if (!absRoot || !isAbsolute(filePath)) return filePath;
+  const rel = relative(absRoot, filePath).replace(/\\/g, '/');
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return filePath;
+  return rel;
+}
+
+export function createLocationItemBuilder(db: Database, absRoot?: string): LocationItemBuilder {
   const fileMetaStmt = db.prepare(
     `SELECT f.rel_path, f.content_hash, p.package_key
      FROM files f
@@ -337,7 +345,7 @@ export function createLocationItemBuilder(db: Database): LocationItemBuilder {
         | null;
       meta = {
         packageKey: row?.package_key ?? '.',
-        relPath: row?.rel_path ?? filePath,
+        relPath: row?.rel_path ?? toWorkspaceRelPath(filePath, absRoot),
         contentHash: row?.content_hash ?? undefined,
       };
       metaCache.set(filePath, meta);

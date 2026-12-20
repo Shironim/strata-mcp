@@ -1,5 +1,5 @@
 import { readSourceSnapshot } from './source-file';
-import type { NextEffectiveSegmentConfig, NextSegmentConfigContract } from '../types';
+import type { NextEffectiveSegmentConfig, NextSegmentConfigContract } from '../contracts/types';
 
 /** Observed segment exports only; request-time caching and fetch dataflow are separate. */
 export async function deriveNextEffectiveConfig(

@@ -52,5 +52,12 @@ export function isFrameworkRootEntry(relPath: string): boolean {
   if (/(?:^|\/)(?:src\/)?app\/(?:.+\/)?(?:route|loading|error|global-error|not-found|template|default|opengraph-image|twitter-image)\.(?:ts|tsx|js|jsx)$/.test(norm)) {
     return true;
   }
+  // Nuxt convention components loaded dynamically (OG Image, Nuxt Content MDC, global components)
+  if (/(?:^|\/)components\/(?:ogimage|content|global)\/.+\.(?:vue|tsx|jsx)$/.test(norm)) {
+    return true;
+  }
+  if (/\.takumi\.vue$/.test(norm)) {
+    return true;
+  }
   return false;
 }

@@ -16,6 +16,55 @@ import {
 import type { ExtractedSymbolKind, Tier1ExtractionContext } from './types';
 
 /**
+ * Extracts the static module specifier from a CommonJS `require('<literal>')` expression,
+ * unwrapping member access (`require('./a').b`, `require('./a')[sym]`) and immediate invocation (`require('./a')()`).
+ */
+function unwrapCommonJsRequire(
+  node: ts.Expression | undefined
+): { specifier: string; isDirect: boolean } | null {
+  let cur = node;
+  let isDirect = true;
+  let depth = 0;
+  while (cur && depth < 6) {
+    if (
+      ts.isParenthesizedExpression(cur) ||
+      ts.isAsExpression(cur) ||
+      ts.isNonNullExpression(cur)
+    ) {
+      cur = cur.expression;
+      depth++;
+      continue;
+    }
+    if (
+      ts.isCallExpression(cur) &&
+      ts.isIdentifier(cur.expression) &&
+      cur.expression.text === 'require' &&
+      cur.arguments.length >= 1
+    ) {
+      const arg = cur.arguments[0]!;
+      if (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) {
+        return { specifier: arg.text, isDirect };
+      }
+      return null;
+    }
+    if (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur)) {
+      isDirect = false;
+      cur = cur.expression;
+      depth++;
+      continue;
+    }
+    if (ts.isCallExpression(cur)) {
+      isDirect = false;
+      cur = cur.expression;
+      depth++;
+      continue;
+    }
+    return null;
+  }
+  return null;
+}
+
+/**
  * Phase 1: Extracts top-level imports, re-exports, declarations, default exports,
  * and nested named callables (up to depth 10 for files <= 200KB).
  */
@@ -234,9 +283,47 @@ export function extractTopLevelAndNestedDeclarations(ctx: Tier1ExtractionContext
     if (ts.isVariableStatement(stmt)) {
       const { isExported, isDefault } = hasExportModifier(stmt);
       for (const decl of stmt.declarationList.declarations) {
+        const init = decl.initializer;
+        const cjsReq = unwrapCommonJsRequire(init);
+        if (cjsReq) {
+          const targetFilePath = resolveImportTarget(cjsReq.specifier);
+          const pos = mapToOriginal(doc, rawContent, rawLineStarts, decl.getStart(sf), decl.getEnd());
+          if (ts.isIdentifier(decl.name) && cjsReq.isDirect) {
+            importTargetByLocal.set(decl.name.text, {
+              targetFilePath,
+              exportedName: 'default',
+              specifier: cjsReq.specifier,
+            });
+          } else if (ts.isObjectBindingPattern(decl.name) && cjsReq.isDirect) {
+            for (const el of decl.name.elements) {
+              if (ts.isIdentifier(el.name)) {
+                const exportedName =
+                  el.propertyName && ts.isIdentifier(el.propertyName)
+                    ? el.propertyName.text
+                    : el.name.text;
+                importTargetByLocal.set(el.name.text, {
+                  targetFilePath,
+                  exportedName,
+                  specifier: cjsReq.specifier,
+                });
+              }
+            }
+          }
+          edges.push({
+            sourceSymbolUid: rootComponentUid,
+            targetFilePath,
+            targetName: cjsReq.specifier,
+            edgeKind: 'imports',
+            isDynamic: false,
+            confidence: 'syntax',
+            lineNumber: pos.startLine,
+            startOffset: pos.startOffset,
+            endOffset: pos.endOffset,
+            payload: { isCommonJs: true },
+          });
+        }
         if (!ts.isIdentifier(decl.name)) continue;
         const name = decl.name.text;
-        const init = decl.initializer;
         const unwrapped = unwrapComponentInitializer(init);
         const isContextInit = Boolean(
           init &&
@@ -278,6 +365,44 @@ export function extractTopLevelAndNestedDeclarations(ctx: Tier1ExtractionContext
         });
       }
       continue;
+    }
+
+    if (ts.isExpressionStatement(stmt)) {
+      const expr = stmt.expression;
+      const cjsReq = unwrapCommonJsRequire(expr);
+      if (cjsReq) {
+        const pos = mapToOriginal(doc, rawContent, rawLineStarts, stmt.getStart(sf), stmt.getEnd());
+        edges.push({
+          sourceSymbolUid: rootComponentUid,
+          targetFilePath: resolveImportTarget(cjsReq.specifier),
+          targetName: cjsReq.specifier,
+          edgeKind: 'imports',
+          isDynamic: false,
+          confidence: 'syntax',
+          lineNumber: pos.startLine,
+          startOffset: pos.startOffset,
+          endOffset: pos.endOffset,
+          payload: { isCommonJs: true },
+        });
+        continue;
+      }
+      if (
+        ts.isBinaryExpression(expr) &&
+        expr.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        ts.isPropertyAccessExpression(expr.left) &&
+        ts.isIdentifier(expr.left.expression) &&
+        expr.left.expression.text === 'module' &&
+        expr.left.name.text === 'exports' &&
+        ts.isIdentifier(expr.right)
+      ) {
+        const rightName = expr.right.text;
+        const targetSym = symbols.find((s) => s.name === rightName && !s.parentSymbolUid);
+        if (targetSym) {
+          targetSym.isExported = true;
+          targetSym.isDefault = true;
+        }
+        continue;
+      }
     }
 
     if (ts.isExportAssignment(stmt) && !stmt.isExportEquals) {

@@ -22,7 +22,7 @@ export interface WorkspacePackageInfo {
   name: string | null;           // package.json "name"
   rootPath: string;              // canonical absolute path
   tsconfigPath: string | null;   // nearest tsconfig.json / jsconfig.json
-  framework: FrontendFrameworkId | 'unknown';
+  framework: FrontendFrameworkId | 'js' | 'unknown';
   router: string;
   exportsMap: Record<string, string>; // subpath (".", "./types") -> relative source file
   manifestHash: string;
@@ -275,8 +275,23 @@ function extractExportsMap(pkg: Record<string, any> | null): Record<string, stri
   return map;
 }
 
-function hasFileWithExtension(dir: string, targetExt: string, maxDepth = 3): boolean {
+function hasFileWithExtension(
+  dir: string,
+  targetExt: string,
+  maxDepth = 3,
+  excludeDeclarationFiles = false,
+  excludeNonSourceDirs = false
+): boolean {
   const skipDirs = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', '.strata']);
+  if (excludeNonSourceDirs) {
+    skipDirs.add('examples');
+    skipDirs.add('example');
+    skipDirs.add('test');
+    skipDirs.add('tests');
+    skipDirs.add('__tests__');
+    skipDirs.add('fixtures');
+    skipDirs.add('e2e');
+  }
   const walk = (currentDir: string, depth: number): boolean => {
     if (depth > maxDepth) return false;
     let entries;
@@ -287,6 +302,7 @@ function hasFileWithExtension(dir: string, targetExt: string, maxDepth = 3): boo
     }
     for (const entry of entries) {
       if (entry.isFile() && extname(entry.name) === targetExt) {
+        if (excludeDeclarationFiles && entry.name.endsWith('.d.ts')) continue;
         return true;
       }
       if (entry.isDirectory() && !skipDirs.has(entry.name) && !entry.name.startsWith('.')) {
@@ -301,7 +317,7 @@ function hasFileWithExtension(dir: string, targetExt: string, maxDepth = 3): boo
 function detectPackageFrameworkAndRouter(
   pkgRoot: string,
   pkg: Record<string, any> | null
-): { framework: FrontendFrameworkId | 'unknown'; router: string } {
+): { framework: FrontendFrameworkId | 'js' | 'unknown'; router: string } {
   const deps: Record<string, unknown> = {
     ...(pkg?.dependencies ?? {}),
     ...(pkg?.devDependencies ?? {}),
@@ -370,6 +386,28 @@ function detectPackageFrameworkAndRouter(
       router: 'inertia',
     };
   }
+  if (deps['@angular/core'] || has('angular.json')) {
+    return {
+      framework: 'angular',
+      router: deps['@angular/router'] ? 'angular-router' : 'none',
+    };
+  }
+  const hasTsConfig = has('tsconfig.json') || has('tsconfig.base.json');
+  if (
+    !hasTsConfig &&
+    !hasFileWithExtension(pkgRoot, '.ts', 3, true, true) &&
+    !hasFileWithExtension(pkgRoot, '.tsx', 3, true, true)
+  ) {
+    const hasJsOrTemplateSources =
+      hasFileWithExtension(pkgRoot, '.js', 3, true, true) ||
+      hasFileWithExtension(pkgRoot, '.jsx', 3, true, true) ||
+      hasFileWithExtension(pkgRoot, '.mjs', 3, true, true) ||
+      hasFileWithExtension(pkgRoot, '.cjs', 3, true, true);
+    return {
+      framework: hasJsOrTemplateSources ? 'js' : 'unknown',
+      router: 'none',
+    };
+  }
   return { framework: 'ts', router: 'none' };
 }
 
@@ -394,7 +432,11 @@ function buildPackageInfo(workspaceRoot: string, pkgRoot: string): WorkspacePack
   const { framework, router } = detectPackageFrameworkAndRouter(canonicalPkgRoot, pkg);
   const exportsMap = extractExportsMap(pkg);
   const { aliasBaseUrl, pathAliases, pathAliasSources, extraManifestTexts } =
-    extractTsconfigAliases(canonicalPkgRoot, tsconfigPath, framework);
+    extractTsconfigAliases(
+      canonicalPkgRoot,
+      tsconfigPath,
+      framework === 'js' || framework === 'angular' ? 'unknown' : framework
+    );
 
   const hash = createHash('sha256')
     .update(rawPkg)
@@ -439,6 +481,7 @@ const FRONTEND_CONFIG_FILES = [
   'vite.config.ts',
   'vite.config.js',
   'vite.config.mjs',
+  'angular.json',
 ] as const;
 
 function hasFrontendProjectMarkers(dir: string): boolean {
@@ -459,7 +502,8 @@ function hasFrontendProjectMarkers(dir: string): boolean {
       deps.next ||
       deps.svelte ||
       deps['@sveltejs/kit'] ||
-      deps.astro
+      deps.astro ||
+      deps['@angular/core']
   );
 }
 
@@ -502,6 +546,18 @@ function discoverMonolithSubprojects(absRoot: string): string[] {
         continue;
       }
       if (!isDir) continue;
+      const nestedPatterns = new Set<string>([
+        ...parsePnpmWorkspacePatterns(full),
+        ...parsePackageJsonWorkspaces(full),
+      ]);
+      if (nestedPatterns.size > 0) {
+        for (const pattern of nestedPatterns) {
+          for (const pkgRoot of expandWorkspacePattern(full, pattern)) {
+            found.push(canonicalizePath(pkgRoot));
+          }
+        }
+        continue;
+      }
       if (existsSync(join(full, 'package.json')) && hasFrontendProjectMarkers(full)) {
         found.push(canonicalizePath(full));
       } else if (depth < 2) {

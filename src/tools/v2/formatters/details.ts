@@ -49,11 +49,23 @@ export function formatFileInspectionText(env: QueryEnvelope<FileInspectionData>)
       lines.push(`RENDERS: ${data.contract.renderedComponents.join(', ')}`);
     }
     if (data.contract.renderedEdges && data.contract.renderedEdges.length > 0) {
-      lines.push(`RENDERED EDGES (${data.contract.renderedEdges.length}):`);
+      const grouped = new Map<string, { target: string; lines: number[]; confidence: string }>();
       for (const re of data.contract.renderedEdges) {
-        const owner = re.ownerName ?? '(module)';
         const target = re.targetRelPath ? `${re.targetName} (${re.targetRelPath})` : re.targetName;
-        lines.push(`- ${owner} -> ${target} @ L${re.line}:${re.column} [${re.confidence}] (${re.sourceRef})`);
+        const entry = grouped.get(target);
+        if (entry) {
+          entry.lines.push(re.line);
+        } else {
+          grouped.set(target, { target, lines: [re.line], confidence: re.confidence });
+        }
+      }
+      lines.push(`RENDERED EDGES (${data.contract.renderedEdges.length} total, ${grouped.size} unique):`);
+      for (const entry of grouped.values()) {
+        const lineSummary =
+          entry.lines.length <= 4
+            ? entry.lines.map((l) => `L${l}`).join(', ')
+            : `${entry.lines.slice(0, 3).map((l) => `L${l}`).join(', ')}, +${entry.lines.length - 3} more`;
+        lines.push(`- ${entry.target} (x${entry.lines.length}) @ ${lineSummary} [${entry.confidence}]`);
       }
     }
   }

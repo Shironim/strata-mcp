@@ -58,7 +58,7 @@ interface CachedPackagesEntry {
 }
 
 const MAX_PACKAGE_CACHE_ENTRIES = 24;
-const PACKAGE_CACHE_STAT_TTL_MS = 1_500;
+const PACKAGE_CACHE_STAT_TTL_MS = 0;
 
 const DEFAULT_POOL_CONFIG: SemanticPoolConfig = {
   maxActiveProjects: 3,
@@ -395,18 +395,19 @@ export class SemanticProjectPool {
         ? [ownerPkg.packageKey]
         : [];
 
-    const entry = this.virtualRegistry.getForOriginal(absFile);
-    if (!entry) return [];
-
-    const virtOffset = entry.doc.toVirtualOffset(originalOffset);
-    if (virtOffset === null) return [];
-
+    let entry = this.virtualRegistry.getForOriginal(absFile);
     const results: SemanticReference[] = [];
     const seen = new Set<string>();
 
     for (const pkgKey of keysToSearch) {
       const project = this.acquireProject(workspaceRoot, pkgKey);
       if (!project) continue;
+      if (!entry) {
+        entry = this.virtualRegistry.getForOriginal(absFile);
+        if (!entry) continue;
+      }
+      const virtOffset = entry.doc.toVirtualOffset(originalOffset);
+      if (virtOffset === null) return [];
 
       const refSymbols =
         project.languageService.findReferences(entry.doc.virtualPath, virtOffset) ?? [];

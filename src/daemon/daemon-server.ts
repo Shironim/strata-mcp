@@ -3,9 +3,8 @@ import { chmodSync, existsSync, readFileSync, unlinkSync, writeFileSync } from '
 import { createServer, type Socket } from 'node:net';
 import '../plugins';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { AnalysisSupervisor } from '../analysis-supervisor';
 import { createEngineRuntimeContainer, type EngineRuntimeContainer } from '../engine/v2';
-import { STRATA_VERSION } from '../version';
+import { STRATA_VERSION } from '../contracts/version';
 import {
   appendStrataDaemonLog,
   computeStrataBuildHash,
@@ -123,8 +122,12 @@ export function unlinkOwnedDaemonFiles(
   }
 }
 
-export interface StrataDaemonSessionOptions {
-  supervisor: AnalysisSupervisor;
+export interface DaemonSupervisorLike {
+  close(): Promise<void>;
+}
+
+export interface StrataDaemonSessionOptions<TSupervisor extends DaemonSupervisorLike = DaemonSupervisorLike> {
+  supervisor: TSupervisor;
   runtime: EngineRuntimeContainer;
   syncCoordinator: EngineRuntimeContainer['syncCoordinator'];
   daemonSession: boolean;
@@ -133,11 +136,12 @@ export interface StrataDaemonSessionOptions {
   allowedRoot?: string;
 }
 
-export async function runStrataDaemonServer(options: {
+export async function runStrataDaemonServer<TSupervisor extends DaemonSupervisorLike = DaemonSupervisorLike>(options: {
   paths?: StrataDaemonPaths;
   idleMs?: number;
   buildHash?: string;
-  createServer: (sessionOptions: StrataDaemonSessionOptions) => Server;
+  createSupervisor: (runtime: EngineRuntimeContainer) => TSupervisor;
+  createServer: (sessionOptions: StrataDaemonSessionOptions<TSupervisor>) => Server;
 }): Promise<void> {
   const paths = options.paths ?? getStrataDaemonPaths();
   const idleMs = options.idleMs ?? resolveStrataDaemonIdleMs();
@@ -153,10 +157,7 @@ export async function runStrataDaemonServer(options: {
   }
 
   const daemonRuntime = createEngineRuntimeContainer();
-  const sharedSupervisor = new AnalysisSupervisor({
-    runtime: daemonRuntime,
-    ownsRuntime: false,
-  });
+  const sharedSupervisor = options.createSupervisor(daemonRuntime);
   const activeSessions = new Set<{ sessionId: string; close: () => Promise<void> }>();
   let draining = false;
   let shuttingDown = false;

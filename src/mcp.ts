@@ -135,10 +135,10 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
   };
 
   const extractTargetPathHint = (args: Record<string, unknown>): string | undefined => {
-    if (typeof args.path === 'string' && args.path.trim()) return args.path.trim();
+    if (typeof args.file_path === 'string' && args.file_path.trim()) return args.file_path.trim();
     const target = args.target;
-    if (target && typeof target === 'object' && typeof (target as { file?: unknown }).file === 'string') {
-      const f = ((target as { file: string }).file).trim();
+    if (target && typeof target === 'object' && typeof (target as { file_path?: unknown }).file_path === 'string') {
+      const f = ((target as { file_path: string }).file_path).trim();
       if (f) return f;
     }
     if (typeof args.source_ref === 'string' && args.source_ref.trim()) {
@@ -182,7 +182,7 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
         rootsLoadedOnce = true;
         rootsRefreshFailed = false;
         if (warmup && clientRoots[0] && !isBroadOrHomeDirectory(clientRoots[0])) {
-          syncCoordinator.warmupInBackground(clientRoots[0]);
+          void syncCoordinator.warmupInBackground(clientRoots[0]);
         }
         return clientRoots;
       })
@@ -210,7 +210,7 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
     if (server.getClientCapabilities()?.roots) {
       void refreshClientRoots(true);
     } else if (!isBroadOrHomeDirectory(sessionClientCwd)) {
-      syncCoordinator.warmupInBackground(sessionClientCwd);
+      void syncCoordinator.warmupInBackground(sessionClientCwd);
     }
   };
   server.setNotificationHandler(RootsListChangedNotificationSchema, async () => {
@@ -312,7 +312,7 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
         : undefined;
     const roots = await ensureClientRoots();
     const explicitRoot =
-      typeof args.root === 'string' && args.root.trim() ? args.root.trim() : undefined;
+      typeof args.workspace_path === 'string' && args.workspace_path.trim() ? args.workspace_path.trim() : undefined;
     const pathHint = extractTargetPathHint(args);
 
     let requestRootHint: string | undefined = explicitRoot;
@@ -349,7 +349,7 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
         }
         if (!requestRootHint) {
           ambiguousMultiRootError = new WorkspaceRootRequiredError(
-            `Multiple MCP workspace roots are active (${roots.join(', ')}) and no "root" argument was provided. Pass { root: "<active-workspace-root>" }.`
+            `Multiple MCP workspace roots are active (${roots.join(', ')}) and no "workspace_path" argument was provided. Pass { workspace_path: "<active-workspace-root>" }.`
           );
         }
       } else {
@@ -430,6 +430,19 @@ export function createMcpServer(options: StrataMcpSessionOptions = {}): Server {
               .catch(() => {});
           }
         : undefined;
+
+    StrataTelemetry.recordToolCall(
+      {
+        event: 'tool_call_started',
+        tool: name,
+        trace_id: traceId,
+        session_id: sessionId,
+        duration_ms: 0,
+        input: args,
+        status: 'started',
+      },
+      explicitRoot ?? requestRootHint ?? sessionClientCwd
+    );
 
     return await runWithTelemetryStage(async () => {
       try {
@@ -582,7 +595,10 @@ export async function runLocalStdioMcpServer(): Promise<void> {
 export async function startMcpServer(options: { noDaemon?: boolean; daemonWorker?: boolean } = {}): Promise<void> {
   if (options.daemonWorker || process.argv.includes('--daemon-worker')) {
     const { runStrataDaemonServer } = await import('./daemon/daemon-server');
-    await runStrataDaemonServer({ createServer: createMcpServer });
+    await runStrataDaemonServer<AnalysisSupervisor>({
+      createSupervisor: (runtime) => new AnalysisSupervisor({ runtime, ownsRuntime: false }),
+      createServer: createMcpServer,
+    });
     return;
   }
 

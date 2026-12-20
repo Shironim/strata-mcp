@@ -28,13 +28,13 @@ interface SlicePreviewState {
 }
 
 interface WorkspaceViewState {
-  overview: QueryEnvelope<any> | null;
-  routes: QueryEnvelope<any> | null;
-  health: QueryEnvelope<any> | null;
+  overview: QueryEnvelope | null;
+  routes: QueryEnvelope | null;
+  health: QueryEnvelope | null;
   selectedComponentPath: string;
-  treeData: QueryEnvelope<any> | null;
-  impactData: QueryEnvelope<any> | null;
-  inspectData: QueryEnvelope<any> | null;
+  treeData: QueryEnvelope | null;
+  impactData: QueryEnvelope | null;
+  inspectData: QueryEnvelope | null;
   slicePreview: SlicePreviewState | null;
   searchQuery: string;
   searchResults: Array<{ name: string; kind: string; filePath: string; relPath: string; line: number }>;
@@ -207,15 +207,15 @@ function setStatus(msg: string): void {
   if (el) el.textContent = loading ? 'Loading...' : msg;
 }
 
-function extractEnvelope(result: AnyRecord): QueryEnvelope<any> | null {
+function extractEnvelope(result: AnyRecord): QueryEnvelope | null {
   if (result?.structuredContent && typeof result.structuredContent === 'object') {
-    return result.structuredContent as QueryEnvelope<any>;
+    return result.structuredContent as QueryEnvelope;
   }
   if (Array.isArray(result?.content)) {
     const textBlock = result.content.find((c: AnyRecord) => c?.type === 'text' && typeof c.text === 'string');
     if (textBlock) {
       try {
-        return JSON.parse(textBlock.text) as QueryEnvelope<any>;
+        return JSON.parse(textBlock.text) as QueryEnvelope;
       } catch {
         return null;
       }
@@ -228,7 +228,7 @@ async function callStrataTool(
   name: string,
   args: Record<string, unknown>,
   targetWorkspace = activeWorkspace
-): Promise<QueryEnvelope<any> | null> {
+): Promise<QueryEnvelope | null> {
   loading = true;
   lastError = null;
   render();

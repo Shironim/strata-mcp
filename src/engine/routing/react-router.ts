@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join, normalize } from 'node:path';
 import ts from 'typescript';
-import type { RouteInfo } from '../../types';
+import type { RouteInfo } from '../../contracts/types';
 import {
   collectRouterImports,
   extractRouteParams,
@@ -119,6 +119,55 @@ export async function scanReactRouterFromConfig(
     }
   }
 
+  function walkJsxRoute(node: ts.JsxElement | ts.JsxSelfClosingElement, parentPath: string) {
+    const opening = ts.isJsxElement(node) ? node.openingElement : node;
+    const tag = opening.tagName.getText(sf);
+    if (tag === 'Route') {
+      let segment: string | undefined;
+      let isIndex = false;
+      let compFile: string | null = null;
+      for (const attr of opening.attributes.properties) {
+        if (!ts.isJsxAttribute(attr) || !ts.isIdentifier(attr.name)) continue;
+        if (attr.name.text === 'index') {
+          isIndex = true;
+        } else if (attr.name.text === 'path' && attr.initializer) {
+          if (ts.isStringLiteral(attr.initializer)) {
+            segment = attr.initializer.text;
+          } else if (
+            ts.isJsxExpression(attr.initializer) &&
+            attr.initializer.expression &&
+            ts.isStringLiteralLike(attr.initializer.expression)
+          ) {
+            segment = attr.initializer.expression.text;
+          }
+        } else if ((attr.name.text === 'element' || attr.name.text === 'Component') && attr.initializer && ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+          compFile = compFile ?? extractComponentFromExpr(attr.initializer.expression);
+        }
+      }
+      const nextPath =
+        segment !== undefined ? joinPaths(parentPath, segment) : isIndex ? (parentPath || '/') : parentPath;
+      const hasChildren = ts.isJsxElement(node) && node.children.some((c) => ts.isJsxElement(c) || ts.isJsxSelfClosingElement(c));
+      if ((segment !== undefined || isIndex) && (compFile || !hasChildren)) {
+        pushRoute(nextPath, compFile);
+      }
+      if (ts.isJsxElement(node)) {
+        for (const child of node.children) {
+          if (ts.isJsxElement(child) || ts.isJsxSelfClosingElement(child)) {
+            walkJsxRoute(child, nextPath);
+          }
+        }
+      }
+      return;
+    }
+    if (ts.isJsxElement(node)) {
+      for (const child of node.children) {
+        if (ts.isJsxElement(child) || ts.isJsxSelfClosingElement(child)) {
+          walkJsxRoute(child, parentPath);
+        }
+      }
+    }
+  }
+
   function visit(node: ts.Node) {
     if (ts.isCallExpression(node)) {
       const callee = node.expression.getText(sf);
@@ -134,6 +183,12 @@ export async function scanReactRouterFromConfig(
             if (ts.isObjectLiteralExpression(el)) walkRouteObject(el, '');
           }
         }
+      }
+    } else if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const opening = ts.isJsxElement(node) ? node.openingElement : node;
+      if (opening.tagName.getText(sf) === 'Routes') {
+        walkJsxRoute(node, '');
+        return;
       }
     }
     ts.forEachChild(node, visit);

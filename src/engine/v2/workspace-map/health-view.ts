@@ -343,6 +343,23 @@ export function buildHealthView(ctx: BasicViewContext): QueryEnvelope<WorkspaceM
   }
 
   const healthDiagnostics = [...extraDiagnostics, ...signalDiagnostics];
+  const fileCountRow = effectivePackageKey
+    ? (db
+        .query(
+          `SELECT COUNT(*) AS count
+           FROM files f
+           JOIN packages p ON p.id = f.package_id
+           WHERE p.package_key = ?`
+        )
+        .get(effectivePackageKey) as { count?: number } | null)
+    : (db.query('SELECT COUNT(*) AS count FROM files').get() as { count?: number } | null);
+  if ((fileCountRow?.count ?? 0) === 0) {
+    healthDiagnostics.push({
+      code: 'EMPTY_INDEX',
+      message:
+        'No supported frontend files (.vue, .tsx, .jsx, .svelte, .astro, .ts, .js) were indexed (0 files analyzed).',
+    });
+  }
   if (
     unusedComponents.length > 0 ||
     orphanFiles.length > 0 ||

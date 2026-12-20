@@ -13,6 +13,7 @@ import {
 import { ValidationError } from './errors';
 import { normalizeRelPrefix, openSyncedWorkspaceDb } from './service-context';
 import { formatSourceRef, shortHashFromFull } from './source-ref';
+import { stripLazyComponentPrefix } from './graph-linker-helpers';
 
 const TEXT_READ_BATCH_SIZE = 32;
 
@@ -160,6 +161,12 @@ export async function searchCode(
     if (kind !== 'text') {
       throw new ValidationError('regex=true is only supported when kind="text".');
     }
+    if (query.length > 256) {
+      throw new ValidationError('Regex pattern exceeds maximum allowed length (256 chars).');
+    }
+    if (/(\([^)]*[+*][^)]*\)[+*]|\([^)]*\|[^)]*\)[+*]{2,})/.test(query)) {
+      throw new ValidationError('Unsafe regex pattern rejected (nested quantifier may cause catastrophic backtracking).');
+    }
     try {
       compiledRegex = new RegExp(query, caseSensitive ? 'g' : 'gi');
     } catch (err) {
@@ -285,9 +292,16 @@ export async function searchCode(
           .join('')
       : query;
 
-    const compNameClause = caseSensitive
-      ? `(e.target_name = ? OR e.target_name = ?)`
-      : `(e.target_name = ? COLLATE NOCASE OR e.target_name = ? COLLATE NOCASE)`;
+    const strippedQuery = stripLazyComponentPrefix(pascalQuery) ?? pascalQuery;
+    const lazyQuery = strippedQuery.startsWith('Lazy') ? strippedQuery : `Lazy${strippedQuery}`;
+    const compNameCandidates = Array.from(new Set([query, pascalQuery, strippedQuery, lazyQuery]));
+    const placeholders = compNameCandidates.map(() => '?').join(', ');
+    const colCmp = caseSensitive ? '' : ' COLLATE NOCASE';
+
+    const compNameClause =
+      kind === 'componentUsage'
+        ? `(e.target_name IN (${compNameCandidates.map(() => `?${colCmp}`).join(', ')}) OR ts.name IN (${placeholders.split(', ').map(() => `?${colCmp}`).join(', ')}))`
+        : `(e.target_name = ?${colCmp} OR e.target_name = ?${colCmp})`;
 
     const rows =
       kind === 'componentUsage'
@@ -310,8 +324,8 @@ export async function searchCode(
                ORDER BY p.package_key ASC, f.rel_path ASC, e.line_number ASC`
             )
             .all(
-              query,
-              pascalQuery,
+              ...compNameCandidates,
+              ...compNameCandidates,
               effectivePackageKey ?? null,
               effectivePackageKey ?? null,
               prefix,

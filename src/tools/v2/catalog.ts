@@ -1,19 +1,8 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { StrataToolName } from '../../contracts/tool-names';
 import { STRATIFIED_OUTPUT_SCHEMA } from './output-contract';
 
-export type StrataToolName =
-  | 'map_workspace'
-  | 'inspect_file'
-  | 'query_graph'
-  | 'read_slice'
-  | 'search_code'
-  | 'plan_task'
-  | 'get_change_impact'
-  | 'remember_decision'
-  | 'query_decisions'
-  | 'explain_component'
-  | 'get_wake_up'
-  | 'get_untested_components';
+export type { StrataToolName };
 
 export type StrataToolSpec = Tool & {
   name: StrataToolName;
@@ -91,7 +80,7 @@ const RAW_V2_TOOL_CATALOG: StrataToolSpec[] = [
       type: 'object',
       additionalProperties: false,
       properties: {
-        root: {
+        workspace_path: {
           type: 'string',
           description: 'Workspace root directory (optional if already established in session).',
         },
@@ -195,13 +184,13 @@ const RAW_V2_TOOL_CATALOG: StrataToolSpec[] = [
     inputSchema: {
       type: 'object',
       additionalProperties: false,
-      required: ['path'],
+      required: ['file_path'],
       properties: {
-        path: {
+        file_path: {
           type: 'string',
           description: 'Absolute or workspace-relative path to the target file (.vue, .tsx, .jsx, .svelte, .astro, .ts, .js).',
         },
-        root: {
+        workspace_path: {
           type: 'string',
           description: 'Optional workspace root directory.',
         },
@@ -262,7 +251,7 @@ const RAW_V2_TOOL_CATALOG: StrataToolSpec[] = [
           description: 'Target symbol, file, member, or source position.',
           properties: {
             symbol_id: { type: 'string', description: 'Stable symbolId handle from inspect_file or search_code.' },
-            file: { type: 'string', description: 'Absolute or workspace-relative file path.' },
+            file_path: { type: 'string', description: 'Absolute or workspace-relative file path.' },
             symbol: { type: 'string', description: 'Symbol or state identifier name.' },
             member: { type: 'string', description: 'Component prop, event, slot, or object member name.' },
             line: { type: 'integer', minimum: 1, description: '1-based line number.' },
@@ -347,7 +336,7 @@ const RAW_V2_TOOL_CATALOG: StrataToolSpec[] = [
           type: 'string',
           description: 'Pagination cursor returned by a previous call.',
         },
-        root: {
+        workspace_path: {
           type: 'string',
           description: 'Optional workspace root directory.',
         },
@@ -383,7 +372,7 @@ const RAW_V2_TOOL_CATALOG: StrataToolSpec[] = [
           type: 'string',
           description: 'Stable symbolId handle to read its exact implementation body.',
         },
-        path: {
+        file_path: {
           type: 'string',
           description: 'Absolute or workspace-relative file path (used with symbol, block, or lines).',
         },
@@ -417,7 +406,7 @@ const RAW_V2_TOOL_CATALOG: StrataToolSpec[] = [
           default: 80,
           description: 'Maximum lines returned in one slice.',
         },
-        root: {
+        workspace_path: {
           type: 'string',
           description: 'Optional workspace root directory.',
         },
@@ -498,7 +487,7 @@ const RAW_V2_TOOL_CATALOG: StrataToolSpec[] = [
           type: 'string',
           description: 'Pagination cursor returned by a previous call.',
         },
-        root: {
+        workspace_path: {
           type: 'string',
           description: 'Optional workspace root directory.',
         },
@@ -530,13 +519,13 @@ const RAW_V2_TOOL_CATALOG: StrataToolSpec[] = [
         target: {
           type: 'object',
           properties: {
-            file: { type: 'string' },
+            file_path: { type: 'string' },
             symbol: { type: 'string' },
             symbol_id: { type: 'string' },
             member: { type: 'string' },
           },
         },
-        root: { type: 'string', description: 'Optional workspace root directory.' },
+        workspace_path: { type: 'string', description: 'Optional workspace root directory.' },
         format: { type: 'string', enum: ['text', 'json'], default: 'text' },
         max_bytes: MAX_BYTES_PROPERTY,
         ...SHARED_RUNTIME_PROPERTIES,
@@ -556,13 +545,13 @@ const RAW_V2_TOOL_CATALOG: StrataToolSpec[] = [
           type: 'object',
           properties: {
             symbol_id: { type: 'string' },
-            file: { type: 'string' },
+            file_path: { type: 'string' },
             symbol: { type: 'string' },
             member: { type: 'string' },
           },
         },
         max_depth: { type: 'integer', minimum: 1, maximum: 12 },
-        root: { type: 'string', description: 'Optional workspace root directory.' },
+        workspace_path: { type: 'string', description: 'Optional workspace root directory.' },
         format: { type: 'string', enum: ['text', 'json'], default: 'text' },
         expected_revision: EXPECTED_REVISION_PROPERTY,
         max_bytes: MAX_BYTES_PROPERTY,
@@ -585,7 +574,7 @@ const RAW_V2_TOOL_CATALOG: StrataToolSpec[] = [
       required: ['decision', 'reason'],
       properties: {
         symbol_id: { type: 'string' },
-        file: { type: 'string' },
+        file_path: { type: 'string' },
         symbol: { type: 'string' },
         decision: { type: 'string', description: 'Concise architectural decision statement.' },
         reason: { type: 'string', description: 'Why this decision was made or constraints behind it.' },
@@ -595,7 +584,7 @@ const RAW_V2_TOOL_CATALOG: StrataToolSpec[] = [
           default: false,
           description: 'When true, marks prior active decisions for the same target as invalidated.',
         },
-        root: { type: 'string', description: 'Optional workspace root directory.' },
+        workspace_path: { type: 'string', description: 'Optional workspace root directory.' },
         format: { type: 'string', enum: ['text', 'json'], default: 'text' },
         max_bytes: MAX_BYTES_PROPERTY,
         ...SHARED_RUNTIME_PROPERTIES,
@@ -611,13 +600,13 @@ const RAW_V2_TOOL_CATALOG: StrataToolSpec[] = [
       type: 'object',
       properties: {
         symbol_id: { type: 'string' },
-        file: { type: 'string' },
+        file_path: { type: 'string' },
         symbol: { type: 'string' },
         tag: { type: 'string' },
         as_of: { type: 'string', description: 'Optional ISO-8601 timestamp for point-in-time recall.' },
         include_invalidated: { type: 'boolean', default: false },
         limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 },
-        root: { type: 'string', description: 'Optional workspace root directory.' },
+        workspace_path: { type: 'string', description: 'Optional workspace root directory.' },
         format: { type: 'string', enum: ['text', 'json'], default: 'text' },
         max_bytes: MAX_BYTES_PROPERTY,
         ...SHARED_RUNTIME_PROPERTIES,
@@ -631,12 +620,12 @@ const RAW_V2_TOOL_CATALOG: StrataToolSpec[] = [
     annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: 'object',
-      required: ['path'],
+      required: ['file_path'],
       properties: {
-        path: { type: 'string', description: 'Component file path relative to workspace root or absolute path.' },
+        file_path: { type: 'string', description: 'Component file path relative to workspace root or absolute path.' },
         resolve_types: { type: 'boolean', default: true },
         expected_revision: EXPECTED_REVISION_PROPERTY,
-        root: { type: 'string', description: 'Optional workspace root directory.' },
+        workspace_path: { type: 'string', description: 'Optional workspace root directory.' },
         format: { type: 'string', enum: ['text', 'json'], default: 'text' },
         max_bytes: MAX_BYTES_PROPERTY,
         ...SHARED_RUNTIME_PROPERTIES,
@@ -653,7 +642,7 @@ const RAW_V2_TOOL_CATALOG: StrataToolSpec[] = [
       properties: {
         max_decisions: { type: 'integer', minimum: 1, maximum: 25, default: 8 },
         max_routes: { type: 'integer', minimum: 1, maximum: 30, default: 10 },
-        root: { type: 'string', description: 'Optional workspace root directory.' },
+        workspace_path: { type: 'string', description: 'Optional workspace root directory.' },
         format: { type: 'string', enum: ['text', 'json'], default: 'text' },
         max_bytes: MAX_BYTES_PROPERTY,
         ...SHARED_RUNTIME_PROPERTIES,
@@ -669,12 +658,12 @@ const RAW_V2_TOOL_CATALOG: StrataToolSpec[] = [
       type: 'object',
       properties: {
         package: { type: 'string', description: 'Optional package key filter.' },
-        file: { type: 'string', description: 'Optional target component file to inspect tests for.' },
+        file_path: { type: 'string', description: 'Optional target component file to inspect tests for.' },
         include_covered: { type: 'boolean', default: false },
         limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 },
         cursor: { type: 'string', description: 'Pagination cursor returned by a previous call.' },
         expected_revision: EXPECTED_REVISION_PROPERTY,
-        root: { type: 'string', description: 'Optional workspace root directory.' },
+        workspace_path: { type: 'string', description: 'Optional workspace root directory.' },
         format: { type: 'string', enum: ['text', 'json'], default: 'text' },
         max_bytes: MAX_BYTES_PROPERTY,
         ...SHARED_RUNTIME_PROPERTIES,

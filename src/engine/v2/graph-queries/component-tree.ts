@@ -167,324 +167,477 @@ export function executeComponentTreeQuery(
   };
 
   /**
-   * Executes a single SQLite `WITH RECURSIVE` CTE query to traverse component render edges
-   * (`down` or `up`) up to `maxDepth` with cycle prevention and helper/barrel resolution.
+   * Traverses component render edges (`down` or `up`) up to `maxDepth` using root-seeded
+   * iterative BFS with explicit `visited` cycle guards and indexed per-node SQL lookups
+   * (O(V_sub + E_sub)), avoiding global recursive CTE scans on large workspaces.
    */
+  const MAX_BFS_EDGE_ROWS = 2500;
+  const UI_EXT_RE = /\.(?:vue|tsx|jsx|svelte|astro)$/i;
+  const compareEdgeRows = (a: CteEdgeRow, b: CteEdgeRow): number => {
+    if (a.line_number !== b.line_number) return a.line_number - b.line_number;
+    if (a.start_offset !== b.start_offset) return a.start_offset - b.start_offset;
+    return a.node_key < b.node_key ? -1 : a.node_key > b.node_key ? 1 : 0;
+  };
+
+  type FileStatRow = {
+    file_id: number;
+    path: string;
+    rel_path: string;
+    is_page: number;
+    content_hash: string;
+    package_key: string;
+  };
+  type SymbolMiniRow = {
+    id: number;
+    symbol_uid: string;
+    name: string;
+    kind: string;
+    file_id: number;
+    parent_symbol_id: number | null;
+    is_default: number;
+    is_exported: number;
+    start_offset: number;
+  };
+  type CachedFileStats = FileStatRow & {
+    compCount: number;
+    primaryComp: SymbolMiniRow | null;
+    components: SymbolMiniRow[];
+  };
+  type RawRenderEdgeRow = {
+    source_file_id: number;
+    source_symbol_id: number | null;
+    target_file_id: number | null;
+    target_symbol_id: number | null;
+    target_name: string | null;
+    line_number: number;
+    start_offset: number;
+    end_offset: number;
+    confidence: string;
+  };
+
+  const stmtFileInfo = db.query(
+    `SELECT f.id AS file_id, f.path, f.rel_path, f.is_page, f.content_hash, p.package_key
+     FROM files f
+     JOIN packages p ON p.id = f.package_id
+     WHERE f.id = ?`
+  );
+  const stmtFileComponents = db.query(
+    `SELECT id, symbol_uid, name, kind, file_id, parent_symbol_id, is_default, is_exported, start_offset
+     FROM symbols
+     WHERE file_id = ? AND kind = 'component'
+     ORDER BY is_default DESC, is_exported DESC, start_offset ASC`
+  );
+  const stmtSymbolById = db.query(
+    `SELECT id, symbol_uid, name, kind, file_id, parent_symbol_id, is_default, is_exported, start_offset
+     FROM symbols
+     WHERE id = ?`
+  );
+  const stmtChildNonCompSymbols = db.query(
+    `SELECT id
+     FROM symbols
+     WHERE parent_symbol_id = ? AND kind != 'component'`
+  );
+  const stmtSameFileNonCompCallees = db.query(
+    `SELECT e.target_symbol_id AS id
+     FROM symbol_edges e
+     JOIN symbols ts ON ts.id = e.target_symbol_id AND ts.kind != 'component'
+     WHERE e.source_symbol_id = ?
+       AND e.source_file_id = e.target_file_id
+       AND e.edge_kind = 'calls'`
+  );
+  const stmtSameFileCallers = db.query(
+    `SELECT e.source_symbol_id AS id
+     FROM symbol_edges e
+     WHERE e.target_symbol_id = ?
+       AND e.source_file_id = e.target_file_id
+       AND e.edge_kind = 'calls'
+       AND e.source_symbol_id IS NOT NULL`
+  );
+  const stmtReexportTargets = db.query(
+    `SELECT target_file_id
+     FROM symbol_edges
+     WHERE source_file_id = ?
+       AND edge_kind = 'reexports'
+       AND target_file_id IS NOT NULL`
+  );
+  const stmtDownEdgesBySym = db.query(
+    `SELECT source_file_id, source_symbol_id, target_file_id, target_symbol_id, target_name,
+            line_number, start_offset, end_offset, confidence
+     FROM symbol_edges
+     WHERE source_symbol_id = ? AND edge_kind = 'renders'`
+  );
+  const stmtDownEdgesByFileNullSym = db.query(
+    `SELECT source_file_id, source_symbol_id, target_file_id, target_symbol_id, target_name,
+            line_number, start_offset, end_offset, confidence
+     FROM symbol_edges
+     WHERE source_file_id = ? AND edge_kind = 'renders' AND source_symbol_id IS NULL`
+  );
+  const stmtUpEdgesByTargetSym = db.query(
+    `SELECT source_file_id, source_symbol_id, target_file_id, target_symbol_id, target_name,
+            line_number, start_offset, end_offset, confidence
+     FROM symbol_edges
+     WHERE target_symbol_id = ? AND edge_kind = 'renders'`
+  );
+  const stmtUpEdgesByTargetFileNullSym = db.query(
+    `SELECT source_file_id, source_symbol_id, target_file_id, target_symbol_id, target_name,
+            line_number, start_offset, end_offset, confidence
+     FROM symbol_edges
+     WHERE target_file_id = ? AND edge_kind = 'renders' AND target_symbol_id IS NULL`
+  );
+  const stmtUpEdgesByTargetFileAny = db.query(
+    `SELECT source_file_id, source_symbol_id, target_file_id, target_symbol_id, target_name,
+            line_number, start_offset, end_offset, confidence
+     FROM symbol_edges
+     WHERE target_file_id = ? AND edge_kind = 'renders'`
+  );
+  const stmtUpEdgesByTargetNameNullFile = db.query(
+    `SELECT source_file_id, source_symbol_id, target_file_id, target_symbol_id, target_name,
+            line_number, start_offset, end_offset, confidence
+     FROM symbol_edges
+     WHERE target_name = ? AND edge_kind = 'renders' AND target_file_id IS NULL`
+  );
+
+  const fileStatsCache = new Map<number, CachedFileStats | null>();
+  const symbolCache = new Map<number, SymbolMiniRow | null>();
+  const barrelCache = new Map<number, number[]>();
+
+  const getFileStats = (fileId: number): CachedFileStats | null => {
+    if (fileStatsCache.has(fileId)) return fileStatsCache.get(fileId)!;
+    const row = stmtFileInfo.get(fileId) as FileStatRow | null;
+    if (!row) {
+      fileStatsCache.set(fileId, null);
+      return null;
+    }
+    const components = stmtFileComponents.all(fileId) as SymbolMiniRow[];
+    const cached: CachedFileStats = {
+      ...row,
+      compCount: components.length,
+      primaryComp: components[0] ?? null,
+      components,
+    };
+    fileStatsCache.set(fileId, cached);
+    return cached;
+  };
+
+  const getSymbol = (symbolId: number): SymbolMiniRow | null => {
+    if (symbolCache.has(symbolId)) return symbolCache.get(symbolId)!;
+    const row = stmtSymbolById.get(symbolId) as SymbolMiniRow | null;
+    symbolCache.set(symbolId, row ?? null);
+    return row ?? null;
+  };
+
+  const getBarrelTargetFiles = (startFileId: number): number[] => {
+    const cached = barrelCache.get(startFileId);
+    if (cached) return cached;
+    const startStats = getFileStats(startFileId);
+    if (!startStats || startStats.compCount > 0) {
+      const single = [startFileId];
+      barrelCache.set(startFileId, single);
+      return single;
+    }
+    const visitedFiles = new Set<number>([startFileId]);
+    const queue: Array<{ fileId: number; hop: number }> = [{ fileId: startFileId, hop: 0 }];
+    const targets: number[] = [startFileId];
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++]!;
+      if (cur.hop >= 2) continue;
+      const rows = stmtReexportTargets.all(cur.fileId) as Array<{ target_file_id: number }>;
+      for (const row of rows) {
+        if (visitedFiles.has(row.target_file_id)) continue;
+        visitedFiles.add(row.target_file_id);
+        targets.push(row.target_file_id);
+        queue.push({ fileId: row.target_file_id, hop: cur.hop + 1 });
+      }
+    }
+    barrelCache.set(startFileId, targets);
+    return targets;
+  };
+
+  const collectDownOwnerSymbols = (rootCompId: number): number[] => {
+    const lexicalVisited = new Set<number>([rootCompId]);
+    const queue: Array<{ symId: number; hop: number }> = [{ symId: rootCompId, hop: 0 }];
+    const ownerSyms = new Set<number>([rootCompId]);
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++]!;
+      if (cur.hop >= 5) continue;
+      const children = stmtChildNonCompSymbols.all(cur.symId) as Array<{ id: number }>;
+      for (const ch of children) {
+        if (!lexicalVisited.has(ch.id)) {
+          lexicalVisited.add(ch.id);
+          ownerSyms.add(ch.id);
+          queue.push({ symId: ch.id, hop: cur.hop + 1 });
+        }
+      }
+    }
+    for (const symId of lexicalVisited) {
+      const callees = stmtSameFileNonCompCallees.all(symId) as Array<{ id: number }>;
+      for (const callee of callees) {
+        ownerSyms.add(callee.id);
+      }
+    }
+    return [...ownerSyms];
+  };
+
+  const collectLexicalOwnerComponents = (startSymId: number, out: Map<number, SymbolMiniRow>): void => {
+    const seen = new Set<number>();
+    let curId: number | null = startSymId;
+    for (let hop = 0; hop <= 5 && curId !== null; hop++) {
+      if (seen.has(curId)) break;
+      seen.add(curId);
+      const sym = getSymbol(curId);
+      if (!sym) break;
+      if (sym.kind === 'component') {
+        out.set(sym.id, sym);
+        return;
+      }
+      curId = sym.parent_symbol_id;
+    }
+  };
+
+  const resolveUpOwnerComponents = (sourceSymbolId: number): SymbolMiniRow[] => {
+    const owners = new Map<number, SymbolMiniRow>();
+    collectLexicalOwnerComponents(sourceSymbolId, owners);
+    const callers = stmtSameFileCallers.all(sourceSymbolId) as Array<{ id: number }>;
+    for (const caller of callers) {
+      collectLexicalOwnerComponents(caller.id, owners);
+    }
+    return [...owners.values()];
+  };
+
   const queryCteEdges = (root: TreeNodeIdentity, walkDir: 'up' | 'down'): CteEdgeRow[] => {
+    const result: CteEdgeRow[] = [];
+    const visited = new Set<string>([root.key]);
+
     if (walkDir === 'down') {
-      const sql = `
-        WITH RECURSIVE
-        file_comp_stats AS (
-          SELECT f.id AS file_id,
-                 f.path,
-                 f.rel_path,
-                 f.is_page,
-                 p.package_key,
-                 (SELECT count(*) FROM symbols s WHERE s.file_id = f.id AND s.kind = 'component') AS comp_count
-          FROM files f
-          JOIN packages p ON p.id = f.package_id
-        ),
-        lexical_children(root_comp_id, sym_id, hop) AS (
-          SELECT id, id, 0 FROM symbols WHERE kind = 'component'
-          UNION ALL
-          SELECT lc.root_comp_id, ch.id, lc.hop + 1
-          FROM lexical_children lc
-          JOIN symbols ch ON ch.parent_symbol_id = lc.sym_id AND ch.kind != 'component'
-          WHERE lc.hop < 5
-        ),
-        down_owner_syms(root_comp_id, sym_id) AS (
-          SELECT root_comp_id, sym_id FROM lexical_children
-          UNION
-          SELECT lc.root_comp_id, e.target_symbol_id
-          FROM lexical_children lc
-          JOIN symbol_edges e ON e.source_symbol_id = lc.sym_id
-           AND e.source_file_id = e.target_file_id
-           AND e.edge_kind = 'calls'
-          JOIN symbols ts ON ts.id = e.target_symbol_id AND ts.kind != 'component'
-        ),
-        barrel_chain(start_file_id, file_id, hop) AS (
-          SELECT f.id, f.id, 0
-          FROM files f
-          JOIN file_comp_stats fcs ON fcs.file_id = f.id
-          WHERE fcs.comp_count = 0
-          UNION ALL
-          SELECT bc.start_file_id, e.target_file_id, bc.hop + 1
-          FROM barrel_chain bc
-          JOIN symbol_edges e ON e.source_file_id = bc.file_id
-           AND e.edge_kind = 'reexports'
-           AND e.target_file_id IS NOT NULL
-          WHERE bc.hop < 2
-        ),
-        resolved_down_edges AS (
-          SELECT
-            CASE
-              WHEN e.source_symbol_id IS NOT NULL THEN 'sym:' || dos.root_comp_id
-              ELSE 'file:' || e.source_file_id
-            END AS from_key,
-            'sym:' || ts.id AS to_key,
-            ts.id AS to_symbol_id,
-            ts.symbol_uid AS to_symbol_uid,
-            tf.file_id AS to_file_id,
-            tf.package_key AS to_package_key,
-            tf.path AS to_file_path,
-            tf.rel_path AS to_rel_path,
-            ts.name AS to_component_name,
-            tf.is_page AS to_is_page,
-            sf.path AS src_file_path,
-            sf.content_hash AS src_content_hash,
-            e.line_number,
-            e.start_offset,
-            e.end_offset,
-            e.confidence
-          FROM symbol_edges e
-          JOIN files sf ON sf.id = e.source_file_id
-          LEFT JOIN down_owner_syms dos ON dos.sym_id = e.source_symbol_id
-          LEFT JOIN file_comp_stats sfcs ON sfcs.file_id = e.source_file_id
-          LEFT JOIN barrel_chain bc ON e.target_symbol_id IS NULL AND bc.start_file_id = e.target_file_id
-          JOIN symbols ts ON (
-            (e.target_symbol_id IS NOT NULL AND ts.id = e.target_symbol_id AND ts.kind = 'component')
-            OR (
-              e.target_symbol_id IS NULL
-              AND ts.file_id = COALESCE(bc.file_id, e.target_file_id)
-              AND ts.kind = 'component'
-              AND (
-                ts.name = e.target_name
-                OR (SELECT count(*) FROM symbols s2 WHERE s2.file_id = ts.file_id AND s2.kind = 'component') = 1
-              )
-            )
-          )
-          JOIN file_comp_stats tf ON tf.file_id = ts.file_id
-          WHERE e.edge_kind = 'renders'
-            AND (
-              (e.source_symbol_id IS NOT NULL AND dos.root_comp_id IS NOT NULL)
-              OR (e.source_symbol_id IS NULL AND sfcs.comp_count <= 1)
-            )
-        ),
-        tree_walk(
-          depth, parent_key, node_key, symbol_id, symbol_uid, file_id, package_key,
-          file_path, rel_path, component_name, is_page,
-          src_file_path, src_content_hash, line_number, start_offset, end_offset, confidence, path_keys
-        ) AS (
-          SELECT
-            0,
-            CAST(NULL AS TEXT),
-            ?,
-            CAST(? AS INTEGER),
-            CAST(NULL AS TEXT),
-            ?,
-            '',
-            '',
-            '',
-            '',
-            0,
-            '',
-            '',
-            0,
-            0,
-            0,
-            '',
-            '|' || ? || '|'
-          UNION ALL
-          SELECT
-            w.depth + 1,
-            w.node_key,
-            r.to_key,
-            r.to_symbol_id,
-            r.to_symbol_uid,
-            r.to_file_id,
-            r.to_package_key,
-            r.to_file_path,
-            r.to_rel_path,
-            r.to_component_name,
-            r.to_is_page,
-            r.src_file_path,
-            r.src_content_hash,
-            r.line_number,
-            r.start_offset,
-            r.end_offset,
-            r.confidence,
-            w.path_keys || r.to_key || '|'
-          FROM tree_walk w
-          JOIN resolved_down_edges r ON r.from_key = w.node_key
-          WHERE w.depth < ?
-            AND r.to_key != w.node_key
-            AND instr(w.path_keys, '|' || r.to_key || '|') = 0
-        )
-        SELECT depth, parent_key, node_key, symbol_id, symbol_uid, file_id, package_key,
-               file_path, rel_path, component_name, is_page,
-               src_file_path, src_content_hash, line_number, start_offset, end_offset, confidence
-        FROM tree_walk
-        WHERE depth > 0
-        ORDER BY depth ASC, line_number ASC, start_offset ASC, node_key ASC
-        LIMIT 2500
-      `;
-      return db
-        .query(sql)
-        .all(root.key, root.symbolId, root.fileId, root.key, maxDepth) as CteEdgeRow[];
+      const queue: Array<{ key: string; symbolId: number | null; fileId: number; depth: number }> = [
+        { key: root.key, symbolId: root.symbolId, fileId: root.fileId, depth: 0 },
+      ];
+      let head = 0;
+
+      while (head < queue.length && result.length < MAX_BFS_EDGE_ROWS) {
+        const cur = queue[head++]!;
+        if (cur.depth >= maxDepth) continue;
+
+        const rawEdges: RawRenderEdgeRow[] = [];
+        if (cur.symbolId !== null) {
+          const ownerSyms = collectDownOwnerSymbols(cur.symbolId);
+          for (const ownerSymId of ownerSyms) {
+            const rows = stmtDownEdgesBySym.all(ownerSymId) as RawRenderEdgeRow[];
+            if (rows.length > 0) rawEdges.push(...rows);
+          }
+        } else {
+          const sfStats = getFileStats(cur.fileId);
+          if (sfStats && sfStats.compCount <= 1) {
+            const rows = stmtDownEdgesByFileNullSym.all(cur.fileId) as RawRenderEdgeRow[];
+            if (rows.length > 0) rawEdges.push(...rows);
+          }
+        }
+        if (rawEdges.length === 0) continue;
+
+        const nextRows: CteEdgeRow[] = [];
+        for (const edge of rawEdges) {
+          const sfStats = getFileStats(edge.source_file_id);
+          if (!sfStats) continue;
+
+          const targetComponents: SymbolMiniRow[] = [];
+          if (edge.target_symbol_id !== null) {
+            const ts = getSymbol(edge.target_symbol_id);
+            if (ts && ts.kind === 'component') targetComponents.push(ts);
+          } else if (edge.target_file_id !== null) {
+            const candidateFiles = getBarrelTargetFiles(edge.target_file_id);
+            for (const candFileId of candidateFiles) {
+              const tfStats = getFileStats(candFileId);
+              if (!tfStats || tfStats.compCount === 0) continue;
+              if (tfStats.compCount === 1) {
+                if (tfStats.primaryComp) targetComponents.push(tfStats.primaryComp);
+              } else if (edge.target_name !== null) {
+                for (const comp of tfStats.components) {
+                  if (comp.name === edge.target_name) targetComponents.push(comp);
+                }
+              }
+            }
+          }
+
+          for (const ts of targetComponents) {
+            const nodeKey = `sym:${ts.id}`;
+            if (nodeKey === cur.key || visited.has(nodeKey)) continue;
+            const tfStats = getFileStats(ts.file_id);
+            if (!tfStats) continue;
+            visited.add(nodeKey);
+            nextRows.push({
+              depth: cur.depth + 1,
+              parent_key: cur.key,
+              node_key: nodeKey,
+              symbol_id: ts.id,
+              symbol_uid: ts.symbol_uid,
+              file_id: tfStats.file_id,
+              package_key: tfStats.package_key,
+              file_path: tfStats.path,
+              rel_path: tfStats.rel_path,
+              component_name: ts.name,
+              is_page: tfStats.is_page,
+              src_file_path: sfStats.path,
+              src_content_hash: sfStats.content_hash,
+              line_number: edge.line_number,
+              start_offset: edge.start_offset,
+              end_offset: edge.end_offset,
+              confidence: edge.confidence,
+            });
+          }
+        }
+
+        nextRows.sort(compareEdgeRows);
+        for (const row of nextRows) {
+          if (result.length >= MAX_BFS_EDGE_ROWS) {
+            truncated = true;
+            break;
+          }
+          result.push(row);
+          if (row.depth < maxDepth) {
+            queue.push({ key: row.node_key, symbolId: row.symbol_id, fileId: row.file_id, depth: row.depth });
+          }
+        }
+      }
+      return result;
     }
 
     // walkDir === 'up'
-    const sql = `
-      WITH RECURSIVE
-      file_comp_stats AS (
-        SELECT f.id AS file_id,
-               f.path,
-               f.rel_path,
-               f.is_page,
-               p.package_key,
-               (SELECT count(*) FROM symbols s WHERE s.file_id = f.id AND s.kind = 'component') AS comp_count,
-               (SELECT s.id FROM symbols s WHERE s.file_id = f.id AND s.kind = 'component'
-                ORDER BY s.is_default DESC, s.is_exported DESC, s.start_offset ASC LIMIT 1) AS primary_comp_id,
-               (SELECT s.symbol_uid FROM symbols s WHERE s.file_id = f.id AND s.kind = 'component'
-                ORDER BY s.is_default DESC, s.is_exported DESC, s.start_offset ASC LIMIT 1) AS primary_comp_uid,
-               (SELECT s.name FROM symbols s WHERE s.file_id = f.id AND s.kind = 'component'
-                ORDER BY s.is_default DESC, s.is_exported DESC, s.start_offset ASC LIMIT 1) AS primary_comp_name
-        FROM files f
-        JOIN packages p ON p.id = f.package_id
-      ),
-      lexical_ancestors(sym_id, comp_id, hop) AS (
-        SELECT id, id, 0 FROM symbols WHERE kind = 'component'
-        UNION ALL
-        SELECT ch.id, la.comp_id, la.hop + 1
-        FROM lexical_ancestors la
-        JOIN symbols ch ON ch.parent_symbol_id = la.sym_id AND ch.kind != 'component'
-        WHERE la.hop < 5
-      ),
-      up_owner_syms(sym_id, owner_comp_id) AS (
-        SELECT sym_id, comp_id FROM lexical_ancestors
-        UNION
-        SELECT e.target_symbol_id, la.comp_id
-        FROM symbol_edges e
-        JOIN lexical_ancestors la ON la.sym_id = e.source_symbol_id
-        WHERE e.source_file_id = e.target_file_id
-          AND e.edge_kind = 'calls'
-          AND e.target_symbol_id IS NOT NULL
-      ),
-      tree_walk(
-        depth, parent_key, node_key, symbol_id, symbol_uid, file_id, package_key,
-        file_path, rel_path, component_name, is_page,
-        src_file_path, src_content_hash, line_number, start_offset, end_offset, confidence, path_keys
-      ) AS (
-        SELECT
-          0,
-          CAST(NULL AS TEXT),
-          ?,
-          CAST(? AS INTEGER),
-          CAST(NULL AS TEXT),
-          ?,
-          '',
-          '',
-          '',
-          ?,
-          0,
-          '',
-          '',
-          0,
-          0,
-          0,
-          '',
-          '|' || ? || '|'
-        UNION ALL
-        SELECT
-          w.depth + 1,
-          w.node_key,
-          COALESCE(
-            'sym:' || owner_sym.id,
-            CASE
-              WHEN sfcs.comp_count = 1 AND sfcs.primary_comp_id IS NOT NULL THEN 'sym:' || sfcs.primary_comp_id
-              ELSE 'file:' || sfcs.file_id
-            END
-          ) AS next_key,
-          COALESCE(owner_sym.id, CASE WHEN sfcs.comp_count = 1 THEN sfcs.primary_comp_id ELSE NULL END),
-          COALESCE(owner_sym.symbol_uid, CASE WHEN sfcs.comp_count = 1 THEN sfcs.primary_comp_uid ELSE NULL END),
-          sfcs.file_id,
-          sfcs.package_key,
-          sfcs.path,
-          sfcs.rel_path,
-          COALESCE(owner_sym.name, CASE WHEN sfcs.comp_count = 1 THEN sfcs.primary_comp_name ELSE sfcs.rel_path END),
-          sfcs.is_page,
-          sfcs.path,
-          sf.content_hash,
-          e.line_number,
-          e.start_offset,
-          e.end_offset,
-          e.confidence,
-          w.path_keys || COALESCE(
-            'sym:' || owner_sym.id,
-            CASE
-              WHEN sfcs.comp_count = 1 AND sfcs.primary_comp_id IS NOT NULL THEN 'sym:' || sfcs.primary_comp_id
-              ELSE 'file:' || sfcs.file_id
-            END
-          ) || '|'
-        FROM tree_walk w
-        JOIN symbol_edges e ON e.edge_kind = 'renders'
-          AND (
-            (
-              w.symbol_id IS NOT NULL
-              AND (
-                e.target_symbol_id = w.symbol_id
-                OR (
-                  e.target_symbol_id IS NULL
-                  AND e.target_file_id = w.file_id
-                  AND (
-                    e.target_name = w.component_name
-                    OR (SELECT count(*) FROM symbols cs WHERE cs.file_id = w.file_id AND cs.kind = 'component') <= 1
-                  )
-                )
-                OR (e.target_file_id IS NULL AND e.target_name = w.component_name)
-              )
-            )
-            OR (w.symbol_id IS NULL AND e.target_file_id = w.file_id)
-          )
-        JOIN files sf ON sf.id = e.source_file_id
-        JOIN file_comp_stats sfcs ON sfcs.file_id = e.source_file_id
-        LEFT JOIN up_owner_syms uos ON uos.sym_id = e.source_symbol_id
-        LEFT JOIN symbols owner_sym ON owner_sym.id = uos.owner_comp_id
-        WHERE w.depth < ?
-          AND (
-            owner_sym.id IS NOT NULL
-            OR (sfcs.comp_count = 1 AND sfcs.primary_comp_id IS NOT NULL)
-            OR (
-              sfcs.comp_count = 0
-              AND (
-                sfcs.is_page = 1
-                OR sfcs.rel_path LIKE '%.vue'
-                OR sfcs.rel_path LIKE '%.tsx'
-                OR sfcs.rel_path LIKE '%.jsx'
-                OR sfcs.rel_path LIKE '%.svelte'
-                OR sfcs.rel_path LIKE '%.astro'
-              )
-            )
-          )
-          AND COALESCE(
-            'sym:' || owner_sym.id,
-            CASE
-              WHEN sfcs.comp_count = 1 AND sfcs.primary_comp_id IS NOT NULL THEN 'sym:' || sfcs.primary_comp_id
-              ELSE 'file:' || sfcs.file_id
-            END
-          ) != w.node_key
-          AND instr(
-            w.path_keys,
-            '|' || COALESCE(
-              'sym:' || owner_sym.id,
-              CASE
-                WHEN sfcs.comp_count = 1 AND sfcs.primary_comp_id IS NOT NULL THEN 'sym:' || sfcs.primary_comp_id
-                ELSE 'file:' || sfcs.file_id
-              END
-            ) || '|'
-          ) = 0
-      )
-      SELECT depth, parent_key, node_key, symbol_id, symbol_uid, file_id, package_key,
-             file_path, rel_path, component_name, is_page,
-             src_file_path, src_content_hash, line_number, start_offset, end_offset, confidence
-      FROM tree_walk
-      WHERE depth > 0
-      ORDER BY depth ASC, line_number ASC, start_offset ASC, node_key ASC
-      LIMIT 2500
-    `;
-    return db
-      .query(sql)
-      .all(root.key, root.symbolId, root.fileId, root.componentName, root.key, maxDepth) as CteEdgeRow[];
+    const queue: Array<{ key: string; symbolId: number | null; fileId: number; componentName: string; depth: number }> = [
+      { key: root.key, symbolId: root.symbolId, fileId: root.fileId, componentName: root.componentName, depth: 0 },
+    ];
+    let head = 0;
+
+    while (head < queue.length && result.length < MAX_BFS_EDGE_ROWS) {
+      const cur = queue[head++]!;
+      if (cur.depth >= maxDepth) continue;
+
+      const matched: RawRenderEdgeRow[] = [];
+      if (cur.symbolId !== null) {
+        const direct = stmtUpEdgesByTargetSym.all(cur.symbolId) as RawRenderEdgeRow[];
+        if (direct.length > 0) matched.push(...direct);
+        const byFile = stmtUpEdgesByTargetFileNullSym.all(cur.fileId) as RawRenderEdgeRow[];
+        if (byFile.length > 0) {
+          const curFileStats = getFileStats(cur.fileId);
+          const singleCompFile = (curFileStats?.compCount ?? 0) <= 1;
+          for (const edge of byFile) {
+            if (singleCompFile || edge.target_name === cur.componentName) {
+              matched.push(edge);
+            }
+          }
+        }
+        const byName = stmtUpEdgesByTargetNameNullFile.all(cur.componentName) as RawRenderEdgeRow[];
+        if (byName.length > 0) matched.push(...byName);
+      } else {
+        const byFile = stmtUpEdgesByTargetFileAny.all(cur.fileId) as RawRenderEdgeRow[];
+        if (byFile.length > 0) matched.push(...byFile);
+      }
+      if (matched.length === 0) continue;
+
+      const nextRows: CteEdgeRow[] = [];
+      for (const edge of matched) {
+        const sfStats = getFileStats(edge.source_file_id);
+        if (!sfStats) continue;
+
+        const ownerComps = edge.source_symbol_id !== null ? resolveUpOwnerComponents(edge.source_symbol_id) : [];
+        if (ownerComps.length > 0) {
+          for (const owner of ownerComps) {
+            const nodeKey = `sym:${owner.id}`;
+            if (nodeKey === cur.key || visited.has(nodeKey)) continue;
+            visited.add(nodeKey);
+            nextRows.push({
+              depth: cur.depth + 1,
+              parent_key: cur.key,
+              node_key: nodeKey,
+              symbol_id: owner.id,
+              symbol_uid: owner.symbol_uid,
+              file_id: sfStats.file_id,
+              package_key: sfStats.package_key,
+              file_path: sfStats.path,
+              rel_path: sfStats.rel_path,
+              component_name: owner.name,
+              is_page: sfStats.is_page,
+              src_file_path: sfStats.path,
+              src_content_hash: sfStats.content_hash,
+              line_number: edge.line_number,
+              start_offset: edge.start_offset,
+              end_offset: edge.end_offset,
+              confidence: edge.confidence,
+            });
+          }
+          continue;
+        }
+
+        if (sfStats.compCount === 1 && sfStats.primaryComp) {
+          const owner = sfStats.primaryComp;
+          const nodeKey = `sym:${owner.id}`;
+          if (nodeKey === cur.key || visited.has(nodeKey)) continue;
+          visited.add(nodeKey);
+          nextRows.push({
+            depth: cur.depth + 1,
+            parent_key: cur.key,
+            node_key: nodeKey,
+            symbol_id: owner.id,
+            symbol_uid: owner.symbol_uid,
+            file_id: sfStats.file_id,
+            package_key: sfStats.package_key,
+            file_path: sfStats.path,
+            rel_path: sfStats.rel_path,
+            component_name: owner.name,
+            is_page: sfStats.is_page,
+            src_file_path: sfStats.path,
+            src_content_hash: sfStats.content_hash,
+            line_number: edge.line_number,
+            start_offset: edge.start_offset,
+            end_offset: edge.end_offset,
+            confidence: edge.confidence,
+          });
+        } else if (sfStats.compCount === 0 && (sfStats.is_page === 1 || UI_EXT_RE.test(sfStats.rel_path))) {
+          const nodeKey = `file:${sfStats.file_id}`;
+          if (nodeKey === cur.key || visited.has(nodeKey)) continue;
+          visited.add(nodeKey);
+          nextRows.push({
+            depth: cur.depth + 1,
+            parent_key: cur.key,
+            node_key: nodeKey,
+            symbol_id: null,
+            symbol_uid: null,
+            file_id: sfStats.file_id,
+            package_key: sfStats.package_key,
+            file_path: sfStats.path,
+            rel_path: sfStats.rel_path,
+            component_name: sfStats.rel_path,
+            is_page: sfStats.is_page,
+            src_file_path: sfStats.path,
+            src_content_hash: sfStats.content_hash,
+            line_number: edge.line_number,
+            start_offset: edge.start_offset,
+            end_offset: edge.end_offset,
+            confidence: edge.confidence,
+          });
+        }
+      }
+
+      nextRows.sort(compareEdgeRows);
+      for (const row of nextRows) {
+        if (result.length >= MAX_BFS_EDGE_ROWS) {
+          truncated = true;
+          break;
+        }
+        result.push(row);
+        if (row.depth < maxDepth) {
+          queue.push({
+            key: row.node_key,
+            symbolId: row.symbol_id,
+            fileId: row.file_id,
+            componentName: row.component_name,
+            depth: row.depth,
+          });
+        }
+      }
+    }
+    return result;
   };
 
   const assembleBranchFromCte = (

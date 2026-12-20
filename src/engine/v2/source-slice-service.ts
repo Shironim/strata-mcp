@@ -9,7 +9,7 @@ import {
   type QueryEnvelope,
   type ServiceRuntimeOptions,
 } from './contracts';
-import { NotFoundError, StaleSourceError, ValidationError } from './errors';
+import { NotFoundError, StaleSourceError, ValidationError, WorkspaceBoundaryError } from './errors';
 import { getWorkspaceRevision } from './fast-sync';
 import { getActiveEngineRuntime } from './runtime-container';
 import { openSyncedWorkspaceDb } from './service-context';
@@ -21,6 +21,18 @@ import {
   shortHash,
 } from './source-ref';
 import { resolveMonorepoScope } from './workspace-packages';
+
+const SAFE_ENV_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.template']);
+
+function isSensitiveSourcePath(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, '/').replace(/^\.\//, '');
+  const segments = normalized.toLowerCase().split('/');
+  if (segments.includes('.git')) return true;
+  const base = segments[segments.length - 1] ?? '';
+  if (base === '.env') return true;
+  if (base.startsWith('.env.') && !SAFE_ENV_TEMPLATES.has(base)) return true;
+  return false;
+}
 
 export type SourceBlockKind = 'script' | 'scriptSetup' | 'template' | 'style';
 
@@ -158,7 +170,12 @@ export async function readSlice(
       startOffset = row.start_offset;
       endOffset = row.end_offset;
     } else if (request.block) {
-      await assertReadableRegularFile(targetFile);
+      if (isSensitiveSourcePath(targetFile)) {
+    throw new WorkspaceBoundaryError(
+      `Access to sensitive VCS/environment file "${request.path ?? targetFile}" is blocked.`
+    );
+  }
+  await assertReadableRegularFile(targetFile);
       const raw = await readSourceFile(targetFile);
       cachedRawContent = raw;
       const blockRange = locateSfcBlock(targetFile, raw, request.block);
@@ -180,6 +197,11 @@ export async function readSlice(
     throw new ValidationError('Provide one of: source_ref, symbol_id, or path.');
   }
 
+  if (isSensitiveSourcePath(targetFile)) {
+    throw new WorkspaceBoundaryError(
+      `Access to sensitive VCS/environment file "${request.path ?? targetFile}" is blocked.`
+    );
+  }
   await assertReadableRegularFile(targetFile);
 
   const rawContent = cachedRawContent ?? (await readSourceFile(targetFile));

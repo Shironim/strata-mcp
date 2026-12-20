@@ -1,7 +1,7 @@
 import { existsSync, watch, type FSWatcher } from 'node:fs';
-import { basename, extname, join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { Ignore } from 'ignore';
-import { getDefaultPluginRegistry } from '../../contracts/plugin-registry';
+import { getDefaultPluginRegistry, matchesSupportedExtension } from '../../contracts/plugin-registry';
 import {
   isIgnoredDirName,
   isWorkspaceConfigFile,
@@ -125,8 +125,7 @@ export class WorkspaceSyncCoordinator {
         const normalizedRel = rel.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
         if (normalizedRel && state.ignoreMatcher.ignores(normalizedRel)) return;
 
-        const ext = extname(base).toLowerCase();
-        if (!supportedExts.has(ext)) return;
+        if (!matchesSupportedExtension(base, supportedExts)) return;
 
         if (state.needsFullSync) return;
         state.dirtyFiles.add(canonicalizePath(join(absRoot, rel)));
@@ -240,6 +239,8 @@ export class WorkspaceSyncCoordinator {
         }
 
         let forcedPromise!: Promise<FastSyncStats>;
+        // Avoid TDZ if inFlight is empty and line 249 runs synchronously inside the async executor.
+        // eslint-disable-next-line prefer-const
         forcedPromise = (async (): Promise<FastSyncStats> => {
           try {
             while (true) {

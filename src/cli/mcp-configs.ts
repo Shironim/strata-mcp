@@ -70,7 +70,7 @@ export async function updateJsonConfigFile(
     await fs.mkdir(dir, { recursive: true });
   }
 
-  const result = await readJsonConfigFile<Record<string, any>>(filePath);
+  const result = await readJsonConfigFile(filePath);
   if (result.status === 'malformed') {
     console.error(`  ✕ Error: Malformed JSON in '${displayLabel}': ${result.error}. Preserving existing file without modification.`);
     return { action: 'failed', error: result.error };

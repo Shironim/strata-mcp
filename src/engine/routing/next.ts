@@ -6,7 +6,7 @@ import ts from 'typescript';
 import { unwrapExpression } from '../parsers/ts-syntax';
 import { collectFiles } from '../collector';
 import { deriveNextEffectiveConfig } from '../next-effective-config';
-import type { NextSegmentConfigContract, RouteInfo } from '../../types';
+import type { NextSegmentConfigContract, RouteInfo } from '../../contracts/types';
 import { collectLayoutChain, extractRouteParams, extractApiHandlers, type RouteScanDiagnostic } from './shared';
 
 /**

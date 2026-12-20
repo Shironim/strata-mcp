@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, extname, join, relative } from 'node:path';
 import ts from 'typescript';
-import { getDefaultPluginRegistry } from '../../../contracts/plugin-registry';
+import { getDefaultPluginRegistry, matchesSupportedExtension } from '../../../contracts/plugin-registry';
 import { canonicalizePath, isPathWithinPrefix } from '../../path-resolver';
 import { isIgnoredDirName, loadWorkspaceIgnoreMatcher } from '../../workspace-policy';
 import {
@@ -89,8 +89,7 @@ export function collectPackageSourceFiles(packageRoot: string, maxFiles = 4000):
         }
         walk(full);
       } else if (st.isFile()) {
-        const ext = extname(entry).toLowerCase();
-        if (supported.has(ext) || entry.endsWith('.d.ts')) {
+        if (matchesSupportedExtension(entry, supported) || entry.endsWith('.d.ts')) {
           out.push(canonicalizePath(full));
         }
       }
@@ -257,7 +256,7 @@ export function createStrataLanguageServiceHost(params: CreateLanguageHostParams
       return !had;
     }
 
-    if (supportedExts.has(ext)) {
+    if (matchesSupportedExtension(abs, supportedExts)) {
       const had = rootScriptNames.has(abs);
       rootScriptNames.add(abs);
       return !had;

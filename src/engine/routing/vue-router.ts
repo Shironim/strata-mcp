@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { dirname, join, normalize, relative, resolve } from 'node:path';
 import ts from 'typescript';
 import { collectFiles } from '../collector';
-import type { RouteInfo } from '../../types';
+import type { RouteInfo } from '../../contracts/types';
 import {
   collectRouterImports,
   extractRouteParams,

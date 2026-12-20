@@ -4,8 +4,8 @@ import { closeSync, constants, existsSync, openSync, readFileSync, unlinkSync, w
 import { createConnection, type Socket } from 'node:net';
 import { resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { V2_TOOL_CATALOG } from '../tools/v2/catalog';
-import { STRATA_VERSION } from '../version';
+import { IDEMPOTENT_TOOL_NAMES } from '../contracts/tool-names';
+import { STRATA_VERSION } from '../contracts/version';
 import type { StrataHelloMessage, StrataHelloResponse } from './daemon-server';
 import {
   appendStrataDaemonLog,
@@ -178,35 +178,24 @@ async function connectAndHandshake(
 
 const MAX_PROXY_LINE_BUFFER_BYTES = 4 * 1024 * 1024;
 
-function isDaemonDraining(pidPath: string): boolean {
-  try {
-    if (!existsSync(pidPath)) return false;
-    const parsed = JSON.parse(readFileSync(pidPath, 'utf8')) as { pid?: unknown; draining?: unknown };
-    return parsed.draining === true && typeof parsed.pid === 'number' && isPidAlive(parsed.pid);
-  } catch {
-    return false;
-  }
-}
-
 async function acquireConnectedDaemon(
   paths: StrataDaemonPaths,
   hello: StrataHelloMessage
 ): Promise<ConnectedDaemonSocket> {
   ensureStrataDaemonDir(paths);
 
-  // Match daemon-server.ts version-mismatch drain window (5000ms) with headroom.
+  // When an older daemon returns hello_mismatch it synchronously unlinks sockPath
+  // and drains existing sessions in the background. Do not block new clients for the
+  // full 5s drain window—once sockPath is gone, acquire the lock and spawn immediately.
   const mismatchDeadline = Date.now() + 6_500;
   for (let mismatchAttempt = 0; mismatchAttempt < 40 && Date.now() < mismatchDeadline; mismatchAttempt++) {
     if (existsSync(paths.sockPath)) {
       const attempt = await connectAndHandshake(paths, hello);
       if (attempt.ok) return attempt.conn;
       if (attempt.mismatch) {
-        await sleepMs(150 + Math.floor(Math.random() * 100));
+        await sleepMs(40 + Math.floor(Math.random() * 40));
         continue;
       }
-    } else if (isDaemonDraining(paths.pidPath)) {
-      await sleepMs(150 + Math.floor(Math.random() * 100));
-      continue;
     }
 
     const acquired = tryAcquireDaemonLock(paths.lockPath);
@@ -216,7 +205,7 @@ async function acquireConnectedDaemon(
           const check = await connectAndHandshake(paths, hello);
           if (check.ok) return check.conn;
           if (!check.mismatch) {
-            try { unlinkSync(paths.sockPath); } catch {}
+            try { unlinkSync(paths.sockPath); } catch { /* Ignore stale socket cleanup failure. */ }
           }
         }
         spawnDetachedDaemonWorker(paths);
@@ -251,12 +240,6 @@ async function acquireConnectedDaemon(
 
   throw new Error('Unable to connect or spawn Strata shared daemon.');
 }
-
-const IDEMPOTENT_TOOL_NAMES = new Set<string>(
-  V2_TOOL_CATALOG.filter(
-    (spec) => spec.annotations?.readOnlyHint === true || spec.annotations?.idempotentHint === true
-  ).map((spec) => spec.name)
-);
 
 function isIdempotentMethodOrTool(msg: Record<string, unknown>): boolean {
   const method = msg.method;
@@ -337,6 +320,12 @@ export async function runStrataDaemonProxy(options: {
         pendingClientInitId = undefined;
       } else if (parsed.method === 'notifications/initialized') {
         cachedInitializedLine = line;
+      } else if (parsed.method === 'notifications/cancelled') {
+        const params = parsed.params as { requestId?: unknown } | undefined;
+        const cancelledId = params?.requestId;
+        if (typeof cancelledId === 'string' || typeof cancelledId === 'number') {
+          inFlight.delete(cancelledId);
+        }
       }
       if (parsed.id !== undefined && parsed.id !== null && typeof parsed.method === 'string') {
         inFlight.set(parsed.id as string | number, {
@@ -677,8 +666,8 @@ export function stopStrataDaemon(paths: StrataDaemonPaths = getStrataDaemonPaths
     if (!existsSync(paths.pidPath)) return { stopped: false };
     const meta = JSON.parse(readFileSync(paths.pidPath, 'utf8')) as { pid?: number };
     if (typeof meta.pid !== 'number' || !isPidAlive(meta.pid)) {
-      try { unlinkSync(paths.pidPath); } catch {}
-      try { if (existsSync(paths.sockPath)) unlinkSync(paths.sockPath); } catch {}
+      try { unlinkSync(paths.pidPath); } catch { /* Ignore stale pid cleanup failure. */ }
+      try { if (existsSync(paths.sockPath)) unlinkSync(paths.sockPath); } catch { /* Ignore stale socket cleanup failure. */ }
       return { stopped: false };
     }
     process.kill(meta.pid, 'SIGTERM');

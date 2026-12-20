@@ -40,7 +40,7 @@ export function formatWorkspaceMapText(env: QueryEnvelope<WorkspaceMapData>): st
         .join(',');
       const metrics: string[] = [];
       if (f.lineCount > 0) metrics.push(`${f.lineCount}L`);
-      if (f.templateLines > 0) metrics.push(`tpl=${f.templateLines}L`);
+      if (f.templateLines > 0) metrics.push(`file_tpl=${f.templateLines}L`);
       if (f.fanOut > 0) metrics.push(`fanOut=${f.fanOut}`);
       const metricsPart = metrics.length > 0 ? ` [${metrics.join(', ')}]` : '';
       lines.push(
@@ -78,18 +78,32 @@ export function formatWorkspaceMapText(env: QueryEnvelope<WorkspaceMapData>): st
         lines.push(`- ${ps.packageKey}: ${parts.join(', ')}`);
       }
     }
+    const totals = (data.health as { summaryTotals?: Record<string, number> }).summaryTotals;
+    const fmtCount = (shown: number, total?: number): string =>
+      total !== undefined && total > shown ? `${shown}/${total}` : `${shown}`;
     const summaryParts = [
-      `unused=${data.health.unusedComponents.length}`,
-      `orphans=${data.health.orphanFiles?.length ?? 0}`,
-      `hotspots=${data.health.couplingHotspots?.length ?? 0}`,
-      `cycles=${data.health.circularDependencies?.length ?? 0}`,
-      `extraction=${data.health.extractionCandidates?.length ?? 0}`,
-      `duplicates=${data.health.duplicateCandidates?.length ?? 0}`,
-      `templateClones=${data.health.templateClones?.length ?? 0}`,
-      `untypedVue=${data.health.untypedVueScripts?.length ?? 0}`,
-      `directStorage=${data.health.directStorageAccess?.length ?? 0}`,
+      `unused=${fmtCount(data.health.unusedComponents.length, totals?.unused)}`,
+      `orphans=${fmtCount(data.health.orphanFiles?.length ?? 0, totals?.orphans)}`,
+      `hotspots=${fmtCount(data.health.couplingHotspots?.length ?? 0, totals?.hotspots)}`,
+      `cycles=${fmtCount(data.health.circularDependencies?.length ?? 0, totals?.cycles)}`,
+      `extraction=${fmtCount(data.health.extractionCandidates?.length ?? 0, totals?.extraction)}`,
+      `duplicates=${fmtCount(data.health.duplicateCandidates?.length ?? 0, totals?.duplicates)}`,
+      `templateClones=${fmtCount(data.health.templateClones?.length ?? 0, totals?.templateClones)}`,
+      `untypedVue=${fmtCount(data.health.untypedVueScripts?.length ?? 0, totals?.untypedVue)}`,
+      `directStorage=${fmtCount(data.health.directStorageAccess?.length ?? 0, totals?.directStorage)}`,
     ];
     lines.push(`SUMMARY: ${summaryParts.join(', ')}`);
+    const emptyIndexDiag = env.diagnostics.find((d) => d.code === 'EMPTY_INDEX');
+    if (emptyIndexDiag) {
+      lines.push(`WARNING: ${emptyIndexDiag.message}`);
+    } else if (
+      data.totals?.files === 0 ||
+      (data.packages && data.packages.length > 0 && data.packages.every((p) => p.fileCount === 0))
+    ) {
+      lines.push(
+        'WARNING: No supported frontend files (.vue, .tsx, .jsx, .svelte, .astro, .ts, .js) were indexed (0 files analyzed).'
+      );
+    }
     if (data.health.unusedComponents.length > 0) {
       lines.push(`UNUSED COMPONENT CANDIDATES (${data.health.unusedComponents.length}):`);
       for (const c of data.health.unusedComponents) {
@@ -130,7 +144,7 @@ export function formatWorkspaceMapText(env: QueryEnvelope<WorkspaceMapData>): st
     if (data.health.extractionCandidates && data.health.extractionCandidates.length > 0) {
       lines.push(`EXTRACTION CANDIDATES (${data.health.extractionCandidates.length}):`);
       for (const e of data.health.extractionCandidates) {
-        const tplPart = e.templateLines > 0 ? `, tpl=${e.templateLines}L` : '';
+        const tplPart = e.templateLines > 0 ? `, file_tpl=${e.templateLines}L` : '';
         lines.push(
           `- [${e.packageKey}] ${e.componentName} (${e.relPath}, ${e.lineCount} lines${tplPart}, score=${e.score}, ${e.severity}) — ${e.reasons.join('; ')}`
         );

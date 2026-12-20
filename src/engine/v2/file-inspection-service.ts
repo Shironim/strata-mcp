@@ -29,6 +29,7 @@ import {
   createUnindexedFileNotFoundError,
   formatSourceRef,
   resolveIndexedPathWithinWorkspace,
+  resolvePathWithinWorkspace,
   shortHashFromFull,
 } from './source-ref';
 import {
@@ -200,7 +201,7 @@ export async function inspectFile(
   request: InspectFileRequest
 ): Promise<QueryEnvelope<FileInspectionData>> {
   if (!request.path || !request.path.trim()) {
-    throw new ValidationError('inspect_file requires a non-empty file "path".');
+    throw new ValidationError('inspect_file requires a non-empty file "file_path".');
   }
   const sections: InspectSection[] = request.sections?.length
     ? request.sections
@@ -258,7 +259,15 @@ export async function inspectFile(
     throw createUnindexedFileNotFoundError(absRoot, targetFile);
   }
 
-  const rawContent = readFileSync(targetFile, 'utf8');
+  const targetStat = statSync(targetFile);
+  if (targetStat.size > 5 * 1024 * 1024) {
+    throw new ValidationError(`File exceeds 5 MiB inspection limit (${targetStat.size} bytes): ${targetFile}`);
+  }
+  const rawBuffer = readFileSync(targetFile);
+  if (rawBuffer.subarray(0, 8192).includes(0)) {
+    throw new ValidationError(`Binary file cannot be inspected as source text: ${targetFile}`);
+  }
+  const rawContent = rawBuffer.toString('utf8');
   const hash8 = shortHashFromFull(fileRow.content_hash);
   const resolveTypes = request.resolveTypes !== false;
   const semanticPool = request.semanticPool ?? getActiveEngineRuntime().semanticPool;
@@ -501,7 +510,22 @@ export async function inspectFile(
     const getCalleeRaw = (calleePath: string): string => {
       let cached = calleeRawCache.get(calleePath);
       if (cached === undefined) {
-        cached = existsSync(calleePath) ? readFileSync(calleePath, 'utf8') : '';
+        try {
+          const safePath = resolvePathWithinWorkspace(absRoot, calleePath);
+          if (existsSync(safePath)) {
+            const st = statSync(safePath);
+            if (st.size <= 2 * 1024 * 1024) {
+              const buf = readFileSync(safePath);
+              cached = buf.subarray(0, 4096).includes(0) ? '' : buf.toString('utf8');
+            } else {
+              cached = '';
+            }
+          } else {
+            cached = '';
+          }
+        } catch {
+          cached = '';
+        }
         calleeRawCache.set(calleePath, cached);
       }
       return cached;
