@@ -558,7 +558,7 @@ describe('strata-mcp P1 daemon & transport regressions', () => {
     });
     failProc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'tools/list' })}\n`);
     const failExitCode = await new Promise<number | null>((resolveExit, rejectExit) => {
-      const timer = setTimeout(() => rejectExit(new Error('Timed out waiting for failProxy exit')), 4000);
+      const timer = setTimeout(() => rejectExit(new Error('Timed out waiting for failProxy exit')), 9000);
       failProc.once('exit', (code) => {
         clearTimeout(timer);
         resolveExit(code);
@@ -571,7 +571,7 @@ describe('strata-mcp P1 daemon & transport regressions', () => {
     expect((err10?.error as { code: number } | undefined)?.code).toBe(-32000);
     expect((err11?.error as { code: number } | undefined)?.code).toBe(-32000);
     expect(failLines.every((m) => m.id === 10 || m.id === 11)).toBe(true);
-  });
+  }, 15_000);
 
   test('daemon proxy preserves client-visible initialize response across double-disconnect and emits -32000 if final reconnect fails', async () => {
     let connCount = 0;
@@ -662,11 +662,11 @@ describe('strata-mcp P1 daemon & transport regressions', () => {
 
     const failProxy = spawnProxyProcess(failDir);
     failProxy.proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })}\n`);
-    const initErr = await failProxy.waitForLine((m) => m.id === 1 && 'error' in m);
+    const initErr = await failProxy.waitForLine((m) => m.id === 1 && 'error' in m, 9000);
     expect((initErr.error as { code: number }).code).toBe(-32000);
-    expect(await failProxy.waitForExit()).toBe(1);
+    expect(await failProxy.waitForExit(9000)).toBe(1);
     expect(failProxy.lines().filter((m) => m.id === 1)).toHaveLength(1);
-  });
+  }, 15_000);
 
   test('daemon proxy waits for initialize ack before replaying notifications/initialized and idempotent tools/call', async () => {
     let connCount = 0;

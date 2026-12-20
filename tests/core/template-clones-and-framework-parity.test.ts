@@ -384,8 +384,8 @@ describe('Phase 1 + Phase 2: Vue HTML-homonym components, search enhancements, h
     // MCP handler integration check
     const inspectTool = findV2Tool('inspect_file')!;
     const inspectResp = await inspectTool.handler({
-      root,
-      path: 'src/ProductFormWizard.vue',
+      workspace_path: root,
+      file_path: 'src/ProductFormWizard.vue',
       sections: ['template_outline'],
       resolve_types: false,
     });
@@ -397,7 +397,7 @@ describe('Phase 1 + Phase 2: Vue HTML-homonym components, search enhancements, h
 
     const searchTool = findV2Tool('search_code')!;
     const searchResp = await searchTool.handler({
-      root,
+      workspace_path: root,
       query: '<Dialog\\b',
       kind: 'text',
       case_sensitive: true,
@@ -409,7 +409,7 @@ describe('Phase 1 + Phase 2: Vue HTML-homonym components, search enhancements, h
 
     const mapTool = findV2Tool('map_workspace')!;
     const mapResp = await mapTool.handler({
-      root,
+      workspace_path: root,
       view: 'files',
       sort_by: 'template_lines',
     });
@@ -524,7 +524,7 @@ describe('Phase 1 + Phase 2: Vue HTML-homonym components, search enhancements, h
     // 3. Force re-index + diff against baseline via MCP handler
     const mapTool = findV2Tool('map_workspace')!;
     const diffResp = await mapTool.handler({
-      root,
+      workspace_path: root,
       view: 'health',
       force_sync: true,
       snapshot: 'diff',

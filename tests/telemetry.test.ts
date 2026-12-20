@@ -108,9 +108,9 @@ test('dispatcher records each of the six tools and unknown/worker failures once,
   const server = createMcpServer();
   const calls = [
     ['map_workspace', { view: 'overview' }],
-    ['inspect_file', { path }],
-    ['query_graph', { query: 'component_tree', target: { file: path }, direction: 'up' }],
-    ['read_slice', { path, lines: [1, 1] }],
+    ['inspect_file', { file_path: path }],
+    ['query_graph', { query: 'component_tree', target: { file_path: path }, direction: 'up' }],
+    ['read_slice', { file_path: path, lines: [1, 1] }],
     ['search_code', { query: 'App', kind: 'symbol' }],
     ['search_code', { query: '   ' }],
     ['unknown_tool', {}],
@@ -119,7 +119,7 @@ test('dispatcher records each of the six tools and unknown/worker failures once,
   try {
     const handler = (server as any)._requestHandlers.get('tools/call');
     for (const [name, args] of calls) {
-      const response = await handler({ method: 'tools/call', params: { name, arguments: { root, ...args, trace_id: 'test-trace' } } });
+      const response = await handler({ method: 'tools/call', params: { name, arguments: { workspace_path: root, ...args, trace_id: 'test-trace' } } });
       const logs = entries();
       const entry = logs[logs.length - 1];
       expect(entry.tool).toBe(name);
@@ -128,11 +128,15 @@ test('dispatcher records each of the six tools and unknown/worker failures once,
       expect(entry.status).toBe(response.isError ? 'error' : 'success');
       expect(response.metrics).toBeUndefined();
     }
-    expect(entries()).toHaveLength(calls.length);
-    expect(entries().slice(0, 5).map(entry => entry.status)).toEqual(['success', 'success', 'success', 'success', 'success']);
-    expect(entries().at(-3).error.code).toBe('VALIDATION_ERROR');
-    expect(entries().at(-2).error.code).toBe('UNKNOWN_TOOL');
-    expect(entries().at(-1).error.message).toContain('REQUEST_TOO_LARGE');
+    const allEntries = entries();
+    const terminalEntries = allEntries.filter(e => e.event !== 'tool_call_started');
+    const startedEntries = allEntries.filter(e => e.event === 'tool_call_started');
+    expect(startedEntries).toHaveLength(calls.length - 1);
+    expect(terminalEntries).toHaveLength(calls.length);
+    expect(terminalEntries.slice(0, 5).map(entry => entry.status)).toEqual(['success', 'success', 'success', 'success', 'success']);
+    expect(terminalEntries.at(-3).error.code).toBe('VALIDATION_ERROR');
+    expect(terminalEntries.at(-2).error.code).toBe('UNKNOWN_TOOL');
+    expect(terminalEntries.at(-1).error.message).toContain('REQUEST_TOO_LARGE');
   } finally { await server.close(); }
 }, 30000);
 
@@ -223,7 +227,7 @@ test('dispatcher records domain.verification_tier for format=json responses wher
     const handler = (server as any)._requestHandlers.get('tools/call');
     await handler({
       method: 'tools/call',
-      params: { name: 'map_workspace', arguments: { root, view: 'flows', format: 'json', trace_id: 'json-tier-trace' } },
+      params: { name: 'map_workspace', arguments: { workspace_path: root, view: 'flows', format: 'json', trace_id: 'json-tier-trace' } },
     });
     const entry = entries().at(-1);
     expect(entry.trace_id).toBe('json-tier-trace');

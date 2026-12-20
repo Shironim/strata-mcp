@@ -39,7 +39,7 @@ describe('Phase 4: Typed Telemetry & MCP Transport Boundary', () => {
       writeFileSync(join(dir, 'index.ts'), content, 'utf8');
 
       const readSliceTool = V2_TOOLS.find((t) => t.name === 'read_slice')!;
-      const res = await readSliceTool.handler({ root: dir, path: 'index.ts', lines: [1, 1] });
+      const res = await readSliceTool.handler({ workspace_path: dir, file_path: 'index.ts', lines: [1, 1] });
       expect(res.isError).toBeFalsy();
       expect(res.telemetry).toEqual({
         itemsFound: 1,

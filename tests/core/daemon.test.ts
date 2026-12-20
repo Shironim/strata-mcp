@@ -179,21 +179,21 @@ describe('strata-mcp shared daemon multiplexer', () => {
 
       const okA = await clientA.request('tools/call', {
         name: 'map_workspace',
-        arguments: { root: repoA },
+        arguments: { workspace_path: repoA },
       });
       expect(okA.result?.isError).toBeFalsy();
       expect(existsSync(join(repoA, '.strata'))).toBe(true);
 
       const okB = await clientB.request('tools/call', {
         name: 'map_workspace',
-        arguments: { root: repoB },
+        arguments: { workspace_path: repoB },
       });
       expect(okB.result?.isError).toBeFalsy();
       expect(existsSync(join(repoB, '.strata'))).toBe(true);
 
       const denied = await clientA.request('tools/call', {
         name: 'map_workspace',
-        arguments: { root: repoB },
+        arguments: { workspace_path: repoB },
       });
       expect(denied.result?.isError).toBe(true);
       expect(JSON.stringify(denied.result)).toContain('PATH_TRAVERSAL_DENIED');
@@ -228,17 +228,35 @@ describe('strata-mcp shared daemon multiplexer', () => {
     expect(pid2Meta.pid).not.toBe(pid1);
     expect(pid2Meta.buildHash).toBe('strata-v2');
 
-    process.kill(pid2Meta.pid, 'SIGKILL');
+    // Verify a v3 client replaces a draining v2 daemon with an active session immediately (no 6.5s drain stall).
+    const t0 = performance.now();
+    const c3 = new StdioStrataClient(daemonDir, {
+      STRATA_DAEMON_DIR: daemonDir,
+      STRATA_DAEMON_IDLE_MS: '5000',
+      STRATA_DAEMON_BUILD_HASH: 'strata-v3',
+    });
+    const init3 = await c3.request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'v3', version: '1' } });
+    const replaceMs = performance.now() - t0;
+    c3.notify('notifications/initialized');
+    expect(init3.result?.serverInfo?.name).toBe('strata');
+    expect(replaceMs).toBeLessThan(3000);
+    const pid3Meta = JSON.parse(readFileSync(join(daemonDir, 'daemon.pid'), 'utf8')) as { pid: number; buildHash: string };
+    spawnedDaemonPids.add(pid3Meta.pid);
+    expect(pid3Meta.pid).not.toBe(pid2Meta.pid);
+    expect(pid3Meta.buildHash).toBe('strata-v3');
+    await c2.close();
+
+    process.kill(pid3Meta.pid, 'SIGKILL');
     await waitForCondition(() => {
-      try { process.kill(pid2Meta.pid, 0); return false; } catch { return true; }
+      try { process.kill(pid3Meta.pid, 0); return false; } catch { return true; }
     });
 
-    const listRes = await c2.request('tools/list', {});
+    const listRes = await c3.request('tools/list', {});
     expect(Array.isArray(listRes.result?.tools)).toBe(true);
-    const pid3 = (JSON.parse(readFileSync(join(daemonDir, 'daemon.pid'), 'utf8')) as { pid: number }).pid;
-    spawnedDaemonPids.add(pid3);
-    expect(pid3).not.toBe(pid2Meta.pid);
-    await c2.close();
+    const pid4 = (JSON.parse(readFileSync(join(daemonDir, 'daemon.pid'), 'utf8')) as { pid: number }).pid;
+    spawnedDaemonPids.add(pid4);
+    expect(pid4).not.toBe(pid3Meta.pid);
+    await c3.close();
   });
 
   it('shuts down cleanly after idle timeout when all clients disconnect', async () => {

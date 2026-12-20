@@ -75,7 +75,7 @@ describe('Audit Roadmap Remediations (Slices 1-5)', () => {
       // 1. Server 1 indexes repoA
       const resA = await client1.callTool({
         name: 'map_workspace',
-        arguments: { root: repoA, view: 'overview' },
+        arguments: { workspace_path: repoA, view: 'overview' },
       });
       expect(resA.isError).toBeFalsy();
       expect((resA.content as Array<{ text: string }>)[0]!.text).toContain(canonicalizePath(repoA));
@@ -94,7 +94,7 @@ describe('Audit Roadmap Remediations (Slices 1-5)', () => {
       // 3. Passing an absolute file path without root resolves its enclosing project even on Server 2
       const absInspect = await client2.callTool({
         name: 'inspect_file',
-        arguments: { path: fileB, resolve_types: false },
+        arguments: { file_path: fileB, resolve_types: false },
       });
       expect(absInspect.isError).toBeFalsy();
       expect((absInspect.content as Array<{ text: string }>)[0]!.text).toContain(canonicalizePath(fileB));
@@ -102,7 +102,7 @@ describe('Audit Roadmap Remediations (Slices 1-5)', () => {
       // 4. Directory or empty path in inspect_file returns VALIDATION_ERROR (not misleading NOT_FOUND)
       const dirInspect = await client1.callTool({
         name: 'inspect_file',
-        arguments: { root: repoA, path: '.' },
+        arguments: { workspace_path: repoA, file_path: '.' },
       });
       expect(dirInspect.isError).toBe(true);
       expect((dirInspect.structuredContent as { error?: { code?: string } })?.error?.code).toBe(
@@ -111,7 +111,7 @@ describe('Audit Roadmap Remediations (Slices 1-5)', () => {
 
       const emptyInspect = await client1.callTool({
         name: 'inspect_file',
-        arguments: { root: repoA, path: '' },
+        arguments: { workspace_path: repoA, file_path: '' },
       });
       expect(emptyInspect.isError).toBe(true);
       expect((emptyInspect.structuredContent as { error?: { code?: string } })?.error?.code).toBe(
@@ -154,7 +154,7 @@ describe('Audit Roadmap Remediations (Slices 1-5)', () => {
 
       const disambig = await clientMulti.callTool({
         name: 'inspect_file',
-        arguments: { path: 'src/OnlyInB.vue', resolve_types: false },
+        arguments: { file_path: 'src/OnlyInB.vue', resolve_types: false },
       });
       expect(disambig.isError).toBeFalsy();
       expect((disambig.content as Array<{ text: string }>)[0]!.text).toContain('OnlyInB.vue');

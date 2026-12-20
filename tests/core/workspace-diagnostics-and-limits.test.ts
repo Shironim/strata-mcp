@@ -126,8 +126,8 @@ ${jsxSections}
         const mcpDefault = await client.callTool({
           name: 'inspect_file',
           arguments: {
-            root,
-            path: 'src/LargeGraphView.tsx',
+            workspace_path: root,
+            file_path: 'src/LargeGraphView.tsx',
             sections: ['outline', 'contract', 'boundaries'],
             format: 'json',
           },
@@ -143,8 +143,8 @@ ${jsxSections}
         const mcpWithStructured = await client.callTool({
           name: 'inspect_file',
           arguments: {
-            root,
-            path: 'src/LargeGraphView.tsx',
+            workspace_path: root,
+            file_path: 'src/LargeGraphView.tsx',
             sections: ['outline', 'contract'],
             format: 'json',
             include_structured: true,
@@ -156,8 +156,8 @@ ${jsxSections}
         const mcpTpl = await client.callTool({
           name: 'inspect_file',
           arguments: {
-            root,
-            path: 'src/LargeGraphView.tsx',
+            workspace_path: root,
+            file_path: 'src/LargeGraphView.tsx',
             sections: ['template_outline'],
             format: 'json',
           },

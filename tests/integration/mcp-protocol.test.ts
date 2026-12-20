@@ -50,7 +50,7 @@ describe('Fase 5: MCP Protocol Integration for 5 Cognitive Tools (0.11.0)', () =
       // 2. map_workspace (Orient)
       const mapRes = await client.callTool({
         name: 'map_workspace',
-        arguments: { root: workDir, view: 'overview' },
+        arguments: { workspace_path: workDir, view: 'overview' },
       });
       expect(mapRes.isError).toBeFalsy();
       const mapText = (mapRes.content as Array<{ text: string }>)[0].text;
@@ -62,8 +62,8 @@ describe('Fase 5: MCP Protocol Integration for 5 Cognitive Tools (0.11.0)', () =
       const inspectRes = await client.callTool({
         name: 'inspect_file',
         arguments: {
-          root: workDir,
-          path: 'packages/ui/src/OrderSummaryCard.vue',
+          workspace_path: workDir,
+          file_path: 'packages/ui/src/OrderSummaryCard.vue',
           format: 'json',
         },
       });
@@ -82,9 +82,9 @@ describe('Fase 5: MCP Protocol Integration for 5 Cognitive Tools (0.11.0)', () =
       const impactRes = await client.callTool({
         name: 'query_graph',
         arguments: {
-          root: workDir,
+          workspace_path: workDir,
           query: 'impact',
-          target: { file: 'packages/ui/src/BaseButton.vue', member: 'variant' },
+          target: { file_path: 'packages/ui/src/BaseButton.vue', member: 'variant' },
         },
       });
       expect(impactRes.isError).toBeFalsy();
@@ -96,7 +96,7 @@ describe('Fase 5: MCP Protocol Integration for 5 Cognitive Tools (0.11.0)', () =
       const searchRes = await client.callTool({
         name: 'search_code',
         arguments: {
-          root: workDir,
+          workspace_path: workDir,
           query: 'formatOrderTotal',
           kind: 'symbol',
           format: 'json',
@@ -109,7 +109,7 @@ describe('Fase 5: MCP Protocol Integration for 5 Cognitive Tools (0.11.0)', () =
 
       const sliceRes = await client.callTool({
         name: 'read_slice',
-        arguments: { root: workDir, source_ref: refHandle },
+        arguments: { workspace_path: workDir, source_ref: refHandle },
       });
       expect(sliceRes.isError).toBeFalsy();
       const sliceText = (sliceRes.content as Array<{ text: string }>)[0].text;
@@ -118,7 +118,7 @@ describe('Fase 5: MCP Protocol Integration for 5 Cognitive Tools (0.11.0)', () =
       // 6. Centralized error mapping on invalid path traversal
       const errRes = await client.callTool({
         name: 'read_slice',
-        arguments: { root: workDir, path: '../../../etc/passwd' },
+        arguments: { workspace_path: workDir, file_path: '../../../etc/passwd' },
       });
       expect(errRes.isError).toBe(true);
       expect((errRes.content as Array<{ text: string }>)[0].text).toContain('WORKSPACE_BOUNDARY_ERROR');
@@ -151,8 +151,8 @@ describe('Fase 5: MCP Protocol Integration for 5 Cognitive Tools (0.11.0)', () =
       const budgetedInspect = await client.callTool({
         name: 'inspect_file',
         arguments: {
-          root: workDir,
-          path: 'packages/ui/src/OrderSummaryCard.vue',
+          workspace_path: workDir,
+          file_path: 'packages/ui/src/OrderSummaryCard.vue',
           sections: ['outline', 'contract'],
           format: 'json',
           max_bytes: 32768,
@@ -190,14 +190,14 @@ describe('Fase 5: MCP Protocol Integration for 5 Cognitive Tools (0.11.0)', () =
 
       const mapDefaultRes = await client.callTool({
         name: 'map_workspace',
-        arguments: { root: workDir },
+        arguments: { workspace_path: workDir },
       });
       expect(mapDefaultRes.isError).toBeFalsy();
       expect((mapDefaultRes as any).structuredContent?.data?.view).toBe('overview');
 
       const inspectTextRes = await client.callTool({
         name: 'inspect_file',
-        arguments: { root: workDir, path: 'packages/ui/src/OrderSummaryCard.vue', sections: ['contract'] },
+        arguments: { workspace_path: workDir, file_path: 'packages/ui/src/OrderSummaryCard.vue', sections: ['contract'] },
       });
       expect(inspectTextRes.isError).toBeFalsy();
       expect((inspectTextRes as any).structuredContent).toBeUndefined();

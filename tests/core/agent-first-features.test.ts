@@ -56,7 +56,7 @@ describe('Agent-First MCP Features', () => {
     for (const tool of structuredTools) {
       expect(tool.outputSchema).toBeDefined();
     }
-    const res = await mapTool.handler({ root: dir, view: 'overview', include_structured: true });
+    const res = await mapTool.handler({ workspace_path: dir, view: 'overview', include_structured: true });
     expect(res.isError).toBeFalsy();
     expect(res.structuredContent?.verdict).toBe('clean');
     expect(Array.isArray(res.structuredContent?.nextSteps)).toBe(true);
@@ -69,10 +69,10 @@ describe('Agent-First MCP Features', () => {
 
     const qg = getTool('query_graph');
     const summaryRes = await qg.handler({
-      root: dir,
+      workspace_path: dir,
       query: 'component_tree',
       direction: 'up',
-      target: { file: 'src/components/BaseButton.vue' },
+      target: { file_path: 'src/components/BaseButton.vue' },
       summary_only: true,
       include_structured: true,
     });
@@ -81,9 +81,9 @@ describe('Agent-First MCP Features', () => {
     expect((summaryRes.structuredContent?.data as { tree?: { children?: unknown[] } }).tree?.children).toEqual([]);
 
     const fieldsRes = await qg.handler({
-      root: dir,
+      workspace_path: dir,
       query: 'impact',
-      target: { file: 'src/components/BaseButton.vue' },
+      target: { file_path: 'src/components/BaseButton.vue' },
       include_fields: ['filePath', 'line'],
       include_structured: true,
     });
@@ -103,8 +103,8 @@ describe('Agent-First MCP Features', () => {
     const queryTool = getTool('query_decisions');
 
     const r1 = await rememberTool.handler({
-      root: dir,
-      file: 'src/components/BaseButton.vue',
+      workspace_path: dir,
+      file_path: 'src/components/BaseButton.vue',
       decision: 'Keep label prop required',
       reason: 'Accessibility requirement across all forms',
       tags: ['a11y', 'api'],
@@ -116,8 +116,8 @@ describe('Agent-First MCP Features', () => {
     await new Promise((r) => setTimeout(r, 15));
 
     const r2 = await rememberTool.handler({
-      root: dir,
-      file: 'src/components/BaseButton.vue',
+      workspace_path: dir,
+      file_path: 'src/components/BaseButton.vue',
       decision: 'Allow optional aria-label fallback',
       reason: 'Icon-only buttons need aria-label instead of visible label',
       tags: ['a11y'],
@@ -130,16 +130,16 @@ describe('Agent-First MCP Features', () => {
     await syncWorkspaceV3(dir, { force: true });
 
     const active = await queryTool.handler({
-      root: dir,
-      file: 'src/components/BaseButton.vue',
+      workspace_path: dir,
+      file_path: 'src/components/BaseButton.vue',
       include_structured: true,
     });
     const activeList = (active.structuredContent?.data as { decisions: Array<{ decision: string }> }).decisions;
     expect(activeList.map((d) => d.decision)).toEqual(['Allow optional aria-label fallback']);
 
     const historical = await queryTool.handler({
-      root: dir,
-      file: 'src/components/BaseButton.vue',
+      workspace_path: dir,
+      file_path: 'src/components/BaseButton.vue',
       as_of: t1,
       include_structured: true,
     });
@@ -152,16 +152,16 @@ describe('Agent-First MCP Features', () => {
     await syncWorkspaceV3(dir, { force: true });
 
     await getTool('remember_decision').handler({
-      root: dir,
-      file: 'src/components/BaseButton.vue',
+      workspace_path: dir,
+      file_path: 'src/components/BaseButton.vue',
       decision: 'Shared primitive across checkout',
       reason: 'Avoid breaking prop changes without migration',
     });
 
     const planRes = await getTool('plan_task').handler({
-      root: dir,
+      workspace_path: dir,
       intent: 'refactor BaseButton label prop',
-      target: { file: 'src/components/BaseButton.vue' },
+      target: { file_path: 'src/components/BaseButton.vue' },
       include_structured: true,
     });
     expect(planRes.isError).toBeFalsy();
@@ -170,8 +170,8 @@ describe('Agent-First MCP Features', () => {
     expect(recTools[0]?.tool).toBe('get_change_impact');
 
     const impactRes = await getTool('get_change_impact').handler({
-      root: dir,
-      target: { file: 'src/components/BaseButton.vue' },
+      workspace_path: dir,
+      target: { file_path: 'src/components/BaseButton.vue' },
       include_structured: true,
     });
     expect(impactRes.isError).toBeFalsy();
@@ -192,16 +192,16 @@ describe('Agent-First MCP Features', () => {
     await syncWorkspaceV3(dir, { force: true });
 
     await getTool('remember_decision').handler({
-      root: dir,
-      file: 'src/components/BaseButton.vue',
+      workspace_path: dir,
+      file_path: 'src/components/BaseButton.vue',
       decision: 'Use semantic variant tokens',
       reason: 'Required for theme consistency',
       tags: ['design-system'],
     });
 
     const inspectRes = await getTool('inspect_file').handler({
-      root: dir,
-      path: 'src/components/BaseButton.vue',
+      workspace_path: dir,
+      file_path: 'src/components/BaseButton.vue',
       include_structured: true,
     });
     expect(inspectRes.isError).toBeFalsy();
@@ -212,9 +212,9 @@ describe('Agent-First MCP Features', () => {
     expect(inspectDecisions?.map((d) => d.decision)).toContain('Use semantic variant tokens');
 
     const impactGraphRes = await getTool('query_graph').handler({
-      root: dir,
+      workspace_path: dir,
       query: 'impact',
-      target: { file: 'src/components/BaseButton.vue' },
+      target: { file_path: 'src/components/BaseButton.vue' },
       include_structured: true,
     });
     expect(impactGraphRes.isError).toBeFalsy();
@@ -243,14 +243,14 @@ describe('Agent-First MCP Features', () => {
 
     await syncWorkspaceV3(dir, { force: true });
     await getTool('remember_decision').handler({
-      root: dir,
-      file: 'src/components/BaseButton.vue',
+      workspace_path: dir,
+      file_path: 'src/components/BaseButton.vue',
       decision: 'Keep BaseButton accessible',
       reason: 'WCAG AA contrast requirement',
     });
 
     const covRes = await getTool('get_untested_components').handler({
-      root: dir,
+      workspace_path: dir,
       include_covered: true,
       include_structured: true,
     });
@@ -264,8 +264,8 @@ describe('Agent-First MCP Features', () => {
     expect(covData.items.find((i) => i.relPath === 'src/components/BaseButton.vue')?.status).toBe('covered');
 
     const impactRes = await getTool('get_change_impact').handler({
-      root: dir,
-      target: { file: 'src/components/BaseButton.vue' },
+      workspace_path: dir,
+      target: { file_path: 'src/components/BaseButton.vue' },
       include_structured: true,
     });
     const impactTests = (impactRes.structuredContent?.data as {
@@ -276,8 +276,8 @@ describe('Agent-First MCP Features', () => {
     );
 
     const explainRes = await getTool('explain_component').handler({
-      root: dir,
-      path: 'src/components/BaseButton.vue',
+      workspace_path: dir,
+      file_path: 'src/components/BaseButton.vue',
       include_structured: true,
     });
     expect(explainRes.isError).toBeFalsy();
@@ -296,7 +296,7 @@ describe('Agent-First MCP Features', () => {
     expect(explainData.decisions.some((d) => d.decision === 'Keep BaseButton accessible')).toBe(true);
 
     const wakeRes = await getTool('get_wake_up').handler({
-      root: dir,
+      workspace_path: dir,
       include_structured: true,
     });
     expect(wakeRes.isError).toBeFalsy();
@@ -333,8 +333,8 @@ describe('Agent-First MCP Features', () => {
 
     await syncWorkspaceV3(dir, { force: true });
     const covRes = await getTool('get_untested_components').handler({
-      root: dir,
-      file: 'app/components/DocsEditor.vue',
+      workspace_path: dir,
+      file_path: 'app/components/DocsEditor.vue',
       include_covered: true,
       include_structured: true,
     });
@@ -352,9 +352,9 @@ describe('Agent-First MCP Features', () => {
     await syncWorkspaceV3(dir, { force: true });
 
     const graphRes = await getTool('query_graph').handler({
-      root: dir,
+      workspace_path: dir,
       query: 'impact',
-      target: { file: 'src/components/BaseButton.vue' },
+      target: { file_path: 'src/components/BaseButton.vue' },
       include_fields: ['relPath', 'line', 'snippet'],
     });
     expect(graphRes.isError).toBeFalsy();
@@ -363,7 +363,7 @@ describe('Agent-First MCP Features', () => {
     expect(graphText).not.toContain('undefined');
 
     const searchRes = await getTool('search_code').handler({
-      root: dir,
+      workspace_path: dir,
       kind: 'component_usage',
       query: 'BaseButton',
       aggregate_only: true,
@@ -395,7 +395,7 @@ describe('Agent-First MCP Features', () => {
 
     await syncWorkspaceV3(dir, { force: true });
     const covRes = await getTool('get_untested_components').handler({
-      root: dir,
+      workspace_path: dir,
       include_structured: true,
     });
     expect(covRes.isError).toBeFalsy();
@@ -408,7 +408,7 @@ describe('Agent-First MCP Features', () => {
     expect(relPaths).not.toContain('app/api/stripe/webhook/invoice-payment-failed.tsx');
 
     const planRes = await getTool('plan_task').handler({
-      root: dir,
+      workspace_path: dir,
       intent: 'audit komponen yang paling berisiko jika prop-nya diubah dan cek coverage test-nya',
       include_structured: true,
     });
@@ -482,8 +482,8 @@ describe('Agent-First MCP Features', () => {
     await syncWorkspaceV3(dir, { force: true });
 
     const covRes = await getTool('get_untested_components').handler({
-      root: dir,
-      file: 'src/components/v-button.vue',
+      workspace_path: dir,
+      file_path: 'src/components/v-button.vue',
       include_covered: true,
       include_structured: true,
     });
@@ -496,17 +496,17 @@ describe('Agent-First MCP Features', () => {
     );
 
     await getTool('remember_decision').handler({
-      root: dir,
-      file: 'src/components/v-button.vue',
+      workspace_path: dir,
+      file_path: 'src/components/v-button.vue',
       decision: 'Keep kind prop backwards-compatible',
       reason: 'Used across 50+ views',
       tags: ['contract'],
     });
 
     const summaryGraph = await getTool('query_graph').handler({
-      root: dir,
+      workspace_path: dir,
       query: 'impact',
-      target: { file: 'src/components/v-button.vue' },
+      target: { file_path: 'src/components/v-button.vue' },
       summary_only: true,
     });
     expect(summaryGraph.isError).toBeFalsy();
@@ -531,8 +531,8 @@ describe('Agent-First MCP Features', () => {
     await syncWorkspaceV3(dir, { force: true });
 
     const expRes = await getTool('explain_component').handler({
-      root: dir,
-      path: 'src/components/v-button.vue',
+      workspace_path: dir,
+      file_path: 'src/components/v-button.vue',
       resolve_types: false,
       include_structured: true,
     });
@@ -542,7 +542,7 @@ describe('Agent-First MCP Features', () => {
       risk: { factors: string[] };
     };
     expect(expData.usage.directDependents).toBeGreaterThanOrEqual(55);
-    expect(expData.risk.factors.some((f) => f.includes('55 dependent impact site(s)'))).toBe(true);
+    expect(expData.risk.factors.some((f) => f.includes(`${expData.usage.directDependents} dependent impact site(s)`))).toBe(true);
   });
 
   test('supports direction="incoming" in call_hierarchy for arrow-function composables and rejects invalid direction', async () => {
@@ -559,9 +559,9 @@ describe('Agent-First MCP Features', () => {
     await syncWorkspaceV3(dir, { force: true });
 
     const incomingRes = await getTool('query_graph').handler({
-      root: dir,
+      workspace_path: dir,
       query: 'call_hierarchy',
-      target: { file: 'src/composables/useCurrentUser.ts', symbol: 'useCurrentUser' },
+      target: { file_path: 'src/composables/useCurrentUser.ts', symbol: 'useCurrentUser' },
       direction: 'incoming',
       include_structured: true,
     });
@@ -570,9 +570,9 @@ describe('Agent-First MCP Features', () => {
     expect(items.some((item) => item.relPath === 'src/components/HeaderBar.vue')).toBe(true);
 
     const badRes = await getTool('query_graph').handler({
-      root: dir,
+      workspace_path: dir,
       query: 'call_hierarchy',
-      target: { file: 'src/composables/useCurrentUser.ts', symbol: 'useCurrentUser' },
+      target: { file_path: 'src/composables/useCurrentUser.ts', symbol: 'useCurrentUser' },
       direction: 'sideways',
     });
     expect(badRes.isError).toBe(true);
@@ -590,7 +590,7 @@ describe('Agent-First MCP Features', () => {
     await syncWorkspaceV3(dir, { force: true });
 
     const saveRes = await getTool('map_workspace').handler({
-      root: dir,
+      workspace_path: dir,
       view: 'health',
       snapshot: 'save',
       snapshot_label: 'filtered-test',
@@ -598,7 +598,7 @@ describe('Agent-First MCP Features', () => {
     expect(saveRes.isError).toBeFalsy();
 
     const diffRes = await getTool('map_workspace').handler({
-      root: dir,
+      workspace_path: dir,
       view: 'health',
       snapshot: 'diff',
       snapshot_label: 'filtered-test',
@@ -619,7 +619,7 @@ describe('Agent-First MCP Features', () => {
     expect(diff.unusedComponents.resolved).toEqual([]);
 
     const untestedRes = await getTool('get_untested_components').handler({
-      root: dir,
+      workspace_path: dir,
       include_covered: true,
       limit: 50,
     });

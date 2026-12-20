@@ -66,7 +66,7 @@ describe('Audit v0.13.0 Remediations (P0.1, P1.3, P2.4, R1, R2)', () => {
       // 1. Default format stays compact markdown text
       const defaultRes = await client.callTool({
         name: 'read_slice',
-        arguments: { root, path: 'src/math.ts', symbol: 'add' },
+        arguments: { workspace_path: root, file_path: 'src/math.ts', symbol: 'add' },
       });
       expect(defaultRes.isError).toBeFalsy();
       const defaultText = (defaultRes.content as Array<{ text: string }>)[0]!.text;
@@ -76,7 +76,7 @@ describe('Audit v0.13.0 Remediations (P0.1, P1.3, P2.4, R1, R2)', () => {
       // 2. format="json" returns full QueryEnvelope<SourceSliceData>
       const jsonRes = await client.callTool({
         name: 'read_slice',
-        arguments: { root, path: 'src/math.ts', symbol: 'multiply', format: 'json' },
+        arguments: { workspace_path: root, file_path: 'src/math.ts', symbol: 'multiply', format: 'json' },
       });
       expect(jsonRes.isError).toBeFalsy();
       const envelope = JSON.parse((jsonRes.content as Array<{ text: string }>)[0]!.text) as {
@@ -120,7 +120,7 @@ describe('Audit v0.13.0 Remediations (P0.1, P1.3, P2.4, R1, R2)', () => {
       );
       const staleRes = await client.callTool({
         name: 'read_slice',
-        arguments: { root, source_ref: envelope.data.sourceRef, format: 'json' },
+        arguments: { workspace_path: root, source_ref: envelope.data.sourceRef, format: 'json' },
       });
       expect(staleRes.isError).toBe(true);
       expect((staleRes.structuredContent as { error?: { code?: string } })?.error?.code).toBe(

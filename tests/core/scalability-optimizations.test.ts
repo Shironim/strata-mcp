@@ -117,13 +117,14 @@ import { VButton } from '@acme/ui';
       skipSync: true,
     });
 
-    expect(fullRes.data.items).toHaveLength(3);
+    expect(fullRes.data.items).toHaveLength(4);
     expect(page1.data.items).toHaveLength(1);
     expect(page1.pagination?.hasMore).toBe(true);
-    expect(page1.pagination?.total).toBe(3);
+    expect(page1.pagination?.total).toBe(4);
     expect(page1.data.summaryByPackage).toEqual([
       { packageKey: 'apps/web', count: 2, fileCount: 2 },
       { packageKey: 'apps/admin', count: 1, fileCount: 1 },
+      { packageKey: 'packages/ui', count: 1, fileCount: 1 },
     ]);
     expect(page1.data.items![0].sourceRef).toBe(fullRes.data.items![0].sourceRef);
 
@@ -247,10 +248,10 @@ const data = await useOrdersApi();
 
       const started = performance.now();
       const results = await Promise.all([
-        supervisor.run('map_workspace', { root, view: 'overview' }, root),
-        supervisor.run('search_code', { root, kind: 'symbol', query: 'a' }, root),
-        supervisor.run('read_slice', { root, path: 'src/a.ts', lines: [1, 1] }, root),
-        supervisor.run('query_graph', { root, query: 'state_flow', target: { symbol: 'missingStore' } }, root),
+        supervisor.run('map_workspace', { workspace_path: root, view: 'overview' }, root),
+        supervisor.run('search_code', { workspace_path: root, kind: 'symbol', query: 'a' }, root),
+        supervisor.run('read_slice', { workspace_path: root, file_path: 'src/a.ts', lines: [1, 1] }, root),
+        supervisor.run('query_graph', { workspace_path: root, query: 'state_flow', target: { symbol: 'missingStore' } }, root),
       ]);
       const elapsed = performance.now() - started;
 
