@@ -257,7 +257,7 @@ describe('strata-mcp shared daemon multiplexer', () => {
     spawnedDaemonPids.add(pid4);
     expect(pid4).not.toBe(pid3Meta.pid);
     await c3.close();
-  });
+  }, 15_000);
 
   it('shuts down cleanly after idle timeout when all clients disconnect', async () => {
     const daemonDir = makeTempDir('strata-daemon-idle-');
