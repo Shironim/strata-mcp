@@ -6,7 +6,7 @@
 export const STRATA_FRONTEND_RULE = `<!-- managed-marker: strata-rule-v2 -->
 # RULE: Strata-MCP Frontend Structural Intelligence
 
-Prefer \`strata-mcp\` tools over raw grep or whole-file reads when analyzing Vue, Nuxt, React, Next.js, Inertia, Svelte, or Astro codebases:
+Prefer \`strata-mcp\` tools over raw grep or whole-file reads when analyzing Vue, Nuxt, React, Next.js, Angular, Inertia, Svelte, or Astro codebases:
 
 - **Wake up & route:** Start new sessions with \`get_wake_up\` (~300 tokens, loads active \`DECISIONS\`). Use \`plan_task\` when unsure which tools fit a task.
 - **Orient first:** \`map_workspace\` for packages, routes, file inventory (\`sort_by: "template_lines"\` for monoliths), HTTP/Inertia flows, or static health (\`snapshot: "save"|"diff"|"clear"\`).
@@ -25,7 +25,7 @@ Prefer \`strata-mcp\` tools over raw grep or whole-file reads when analyzing Vue
 export const USE_STRATA_SKILL_TEMPLATE = `---
 name: use-strata
 description: >-
-  Static and semantic analysis for frontend and fullstack JS/TS codebases via strata-mcp (get_wake_up, plan_task, map_workspace, explain_component, inspect_file, get_change_impact, query_graph, get_untested_components, remember_decision, query_decisions, search_code, read_slice). Use when orienting in Vue, Nuxt, React, Next.js, Inertia, Svelte, or Astro repos, explaining components, auditing test coverage, tracing impact/state flow, persisting decisions, or reading bounded source slices.
+  Static and semantic analysis for frontend and fullstack JS/TS codebases via strata-mcp (get_wake_up, plan_task, map_workspace, explain_component, inspect_file, get_change_impact, query_graph, get_untested_components, remember_decision, query_decisions, search_code, read_slice). Use when orienting in Vue, Nuxt, React, Next.js, Angular, Inertia, Svelte, or Astro repos, explaining components, auditing test coverage, tracing impact/state flow, persisting decisions, or reading bounded source slices.
 ---
 <!-- managed-marker: strata-skill-v2 -->
 
@@ -40,7 +40,7 @@ Strata pairs a local SQLite symbol graph (\`.strata/graph.db\`) with a lazily lo
 | Session start briefing or dynamic task routing | \`get_wake_up\`, \`plan_task\` | ~300-token orientation with active decisions; task-to-tool routing. |
 | Map packages, routes, files, HTTP/Inertia flows, or static health | \`map_workspace\` | Orient without reading bodies (\`sort_by: "template_lines"\`, \`snapshot: "save"|"diff"\`). |
 | 1-call component briefing (contract, usage, routes, tests, risk) | \`explain_component\` | Ideal before refactoring any component; auto-trims under tight \`max_bytes\`. |
-| Inspect outline, template landmarks, props/emits/slots, or HTTP boundaries | \`inspect_file\` | Isolates public contracts and \`backendTargetHint\` without ingesting bodies. |
+| Inspect outline, template landmarks, props/emits/slots, or HTTP boundaries | \`inspect_file\` | Isolates public contracts (\`enrichContractWithTypes\` for Vue, React, Svelte, Angular, Astro) and \`backendTargetHint\`. |
 | Decision-ready blast radius or cross-file graph traversal | \`get_change_impact\`, \`query_graph\` | \`impact\`, \`definition\`, \`references\`, \`call_hierarchy\`, \`component_tree\`, \`state_flow\`. |
 | Audit UI test coverage across frameworks | \`get_untested_components\` | Classifies \`covered\`, \`rendered_no_assertion\`, \`imported_not_rendered\`, \`untested\`. |
 | Persist or recall cross-session architectural decisions | \`remember_decision\`, \`query_decisions\` | Auto-attaches to \`get_wake_up\`, \`inspect_file\`, \`explain_component\`, and \`impact\`. |
